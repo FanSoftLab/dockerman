@@ -1,0 +1,149 @@
+package main
+
+import "github.com/charmbracelet/lipgloss"
+
+const (
+	ColorActiveBorder = lipgloss.Color("#7D56F4")
+	ColorRunning      = lipgloss.Color("#04B575")
+	ColorWarning      = lipgloss.Color("#FFB800")
+	ColorStopped      = lipgloss.Color("#FF5F56")
+	ColorAccent       = lipgloss.Color("#59F8E8")
+	ColorMuted        = lipgloss.Color("#626262")
+	ColorText         = lipgloss.Color("#FAFAFA")
+	ColorBgDark       = lipgloss.Color("#121212")
+	ColorSelectedBg   = lipgloss.Color("#2C2240")
+	ColorModalBg      = lipgloss.Color("#1E1A29")
+)
+
+type Styles struct {
+	Header           lipgloss.Style
+	Footer           lipgloss.Style
+	Sidebar          lipgloss.Style
+	SidebarFocused   lipgloss.Style
+	SidebarActive    lipgloss.Style
+	SidebarItem      lipgloss.Style
+	Workspace        lipgloss.Style
+	WorkspaceFocused lipgloss.Style
+	TabBar           lipgloss.Style
+	TabActive        lipgloss.Style
+	TabInactive      lipgloss.Style
+	TableHeader      lipgloss.Style
+	TableRow         lipgloss.Style
+	TableRowSelected lipgloss.Style
+	ModalBox         lipgloss.Style
+	ModalDangerBox   lipgloss.Style
+	LogsBox          lipgloss.Style
+	StatusRunning    lipgloss.Style
+	StatusStopped    lipgloss.Style
+	StatusWarning    lipgloss.Style
+	MutedText        lipgloss.Style
+	AccentText       lipgloss.Style
+	ActivePane       lipgloss.Style
+	InactivePane     lipgloss.Style
+	CleanText        lipgloss.Style
+}
+
+func DefaultStyles() Styles {
+	return Styles{
+		Header: lipgloss.NewStyle().
+			Bold(true).
+			Foreground(ColorText).
+			Background(ColorBgDark).
+			Padding(0, 1),
+
+		Footer: lipgloss.NewStyle().
+			Foreground(ColorMuted).
+			Background(ColorBgDark).
+			Padding(0, 1),
+
+		Sidebar: lipgloss.NewStyle().
+			Border(lipgloss.RoundedBorder()).
+			BorderForeground(ColorMuted).
+			Padding(0, 1),
+
+		SidebarFocused: lipgloss.NewStyle().
+			Border(lipgloss.RoundedBorder()).
+			BorderForeground(ColorActiveBorder).
+			Padding(0, 1),
+
+		SidebarActive: lipgloss.NewStyle().
+			Bold(true).
+			Foreground(ColorAccent).
+			Background(lipgloss.Color("#2A2438")),
+
+		SidebarItem: lipgloss.NewStyle().
+			Foreground(ColorText),
+
+		Workspace: lipgloss.NewStyle().
+			Border(lipgloss.RoundedBorder()).
+			BorderForeground(ColorMuted).
+			Padding(0, 1),
+
+		WorkspaceFocused: lipgloss.NewStyle().
+			Border(lipgloss.RoundedBorder()).
+			BorderForeground(ColorActiveBorder).
+			Padding(0, 1),
+
+		TabBar: lipgloss.NewStyle().
+			Border(lipgloss.NormalBorder(), false, false, true, false).
+			BorderForeground(ColorMuted).
+			MarginBottom(1),
+
+		TabActive: lipgloss.NewStyle().
+			Bold(true).
+			Foreground(ColorAccent).
+			Border(lipgloss.NormalBorder(), false, false, true, false).
+			BorderForeground(ColorAccent).
+			Padding(0, 1),
+
+		TabInactive: lipgloss.NewStyle().
+			Foreground(ColorMuted).
+			Padding(0, 1),
+
+		TableHeader: lipgloss.NewStyle().
+			Bold(true).
+			Foreground(ColorAccent).
+			Border(lipgloss.NormalBorder(), false, false, true, false).
+			BorderForeground(ColorMuted),
+
+		TableRow: lipgloss.NewStyle().
+			Foreground(ColorText),
+
+		TableRowSelected: lipgloss.NewStyle().
+			Bold(true).
+			Foreground(ColorText).
+			Background(ColorSelectedBg),
+
+		ModalBox: lipgloss.NewStyle().
+			Border(lipgloss.DoubleBorder()).
+			BorderForeground(ColorActiveBorder).
+			Background(ColorModalBg).
+			Padding(1, 2),
+
+		ModalDangerBox: lipgloss.NewStyle().
+			Border(lipgloss.DoubleBorder()).
+			BorderForeground(ColorStopped).
+			Background(ColorModalBg).
+			Padding(1, 2),
+
+		LogsBox: lipgloss.NewStyle().
+			Foreground(ColorText),
+
+		StatusRunning: lipgloss.NewStyle().Foreground(ColorRunning),
+		StatusStopped: lipgloss.NewStyle().Foreground(ColorStopped),
+		StatusWarning: lipgloss.NewStyle().Foreground(ColorWarning),
+		MutedText:     lipgloss.NewStyle().Foreground(ColorMuted),
+		AccentText:    lipgloss.NewStyle().Foreground(ColorAccent),
+		CleanText:     lipgloss.NewStyle().Foreground(ColorText),
+
+		ActivePane: lipgloss.NewStyle().
+			Border(lipgloss.RoundedBorder()).
+			BorderForeground(ColorActiveBorder).
+			Padding(0, 1),
+
+		InactivePane: lipgloss.NewStyle().
+			Border(lipgloss.RoundedBorder()).
+			BorderForeground(ColorMuted).
+			Padding(0, 1),
+	}
+}
