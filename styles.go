@@ -1,3 +1,4 @@
+// styles.go
 package main
 
 import "github.com/charmbracelet/lipgloss"
@@ -8,11 +9,20 @@ const (
 	ColorWarning      = lipgloss.Color("#FFB800")
 	ColorStopped      = lipgloss.Color("#FF5F56")
 	ColorAccent       = lipgloss.Color("#59F8E8")
-	ColorMuted        = lipgloss.Color("#626262")
+	ColorMuted        = lipgloss.Color("#555555")
+	ColorFieldKey     = lipgloss.Color("#626262")
+	ColorFieldValue   = lipgloss.Color("#FFFFFF")
 	ColorText         = lipgloss.Color("#FAFAFA")
 	ColorBgDark       = lipgloss.Color("#121212")
 	ColorSelectedBg   = lipgloss.Color("#2C2240")
 	ColorModalBg      = lipgloss.Color("#1E1A29")
+
+	// Log colors
+	ColorLogTime  = lipgloss.Color("#59F8E8")
+	ColorLogError = lipgloss.Color("#FF5F56")
+	ColorLogWarn  = lipgloss.Color("#FFB800")
+	ColorLogInfo  = lipgloss.Color("#04B575")
+	ColorLogDebug = lipgloss.Color("#7D56F4")
 )
 
 type Styles struct {
@@ -41,6 +51,13 @@ type Styles struct {
 	ActivePane       lipgloss.Style
 	InactivePane     lipgloss.Style
 	CleanText        lipgloss.Style
+	FieldKey         lipgloss.Style
+	FieldValue       lipgloss.Style
+	LogTime          lipgloss.Style
+	LogError         lipgloss.Style
+	LogWarn          lipgloss.Style
+	LogInfo          lipgloss.Style
+	LogDebug         lipgloss.Style
 }
 
 func DefaultStyles() Styles {
@@ -85,15 +102,12 @@ func DefaultStyles() Styles {
 			Padding(0, 1),
 
 		TabBar: lipgloss.NewStyle().
-			Border(lipgloss.NormalBorder(), false, false, true, false).
-			BorderForeground(ColorMuted).
 			MarginBottom(1),
 
 		TabActive: lipgloss.NewStyle().
 			Bold(true).
 			Foreground(ColorAccent).
-			Border(lipgloss.NormalBorder(), false, false, true, false).
-			BorderForeground(ColorAccent).
+			Background(lipgloss.Color("#2C2240")).
 			Padding(0, 1),
 
 		TabInactive: lipgloss.NewStyle().
@@ -135,6 +149,14 @@ func DefaultStyles() Styles {
 		MutedText:     lipgloss.NewStyle().Foreground(ColorMuted),
 		AccentText:    lipgloss.NewStyle().Foreground(ColorAccent),
 		CleanText:     lipgloss.NewStyle().Foreground(ColorText),
+		FieldKey:      lipgloss.NewStyle().Foreground(ColorFieldKey),
+		FieldValue:    lipgloss.NewStyle().Foreground(ColorFieldValue).Bold(true),
+
+		LogTime:  lipgloss.NewStyle().Foreground(ColorLogTime),
+		LogError: lipgloss.NewStyle().Foreground(ColorLogError).Bold(true),
+		LogWarn:  lipgloss.NewStyle().Foreground(ColorLogWarn).Bold(true),
+		LogInfo:  lipgloss.NewStyle().Foreground(ColorLogInfo),
+		LogDebug: lipgloss.NewStyle().Foreground(ColorLogDebug),
 
 		ActivePane: lipgloss.NewStyle().
 			Border(lipgloss.RoundedBorder()).

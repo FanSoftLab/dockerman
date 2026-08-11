@@ -1,3 +1,4 @@
+// model.go
 package main
 
 import (
@@ -41,6 +42,7 @@ type Model struct {
 
 	activeLogs         string
 	logsViewport       viewport.Model
+	inspectViewport    viewport.Model
 	activeProcesses    []ProcessItem
 	activeStats        ContainerRealtimeStats
 	localFiles         []FileItem
@@ -76,23 +78,25 @@ func NewModel() *Model {
 	styles := DefaultStyles()
 	ds, err := NewDockerService()
 
-	vp := viewport.New(80, 20)
+	logsVp := viewport.New(80, 20)
+	inspectVp := viewport.New(80, 20)
 
 	m := &Model{
-		dockerService:  ds,
-		styles:         styles,
-		tableView:      NewTableView(styles),
-		modalView:      NewModalView(styles),
-		currentSection: SectionContainers,
-		currentFocus:   FocusWorkspace,
-		currentTab:     TabDetails,
-		logsViewport:   vp,
-		localPath:      ".",
-		containerPath:  "/",
-		runForm:        RunContainerForm{ImageName: "", ContainerName: "", PortBindings: "8080:80"},
-		createNetForm:  CreateNetworkForm{Name: "my_network", Driver: "bridge"},
-		createVolForm:  CreateVolumeForm{Name: "my_volume", Driver: "local"},
-		err:            err,
+		dockerService:   ds,
+		styles:          styles,
+		tableView:       NewTableView(styles),
+		modalView:       NewModalView(styles),
+		currentSection:  SectionContainers,
+		currentFocus:    FocusWorkspace,
+		currentTab:      TabDetails,
+		logsViewport:    logsVp,
+		inspectViewport: inspectVp,
+		localPath:       ".",
+		containerPath:   "/",
+		runForm:         RunContainerForm{ImageName: "", ContainerName: "", PortBindings: "8080:80"},
+		createNetForm:   CreateNetworkForm{Name: "my_network", Driver: "bridge"},
+		createVolForm:   CreateVolumeForm{Name: "my_volume", Driver: "local"},
+		err:             err,
 	}
 
 	return m
@@ -125,18 +129,30 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.termWidth = msg.Width
 		m.termHeight = msg.Height
 
-		wsWidth := msg.Width - 28
-		wsHeight := msg.Height - 4
+		sidebarWidth := 26
+		if sidebarWidth > msg.Width/3 {
+			sidebarWidth = msg.Width / 3
+		}
+		if sidebarWidth < 15 {
+			sidebarWidth = 15
+		}
+
+		wsWidth := msg.Width - sidebarWidth - 2
 		if wsWidth < 20 {
 			wsWidth = 20
 		}
-		if wsHeight < 10 {
-			wsHeight = 10
+
+		mainHeight := msg.Height - 3
+		if mainHeight < 5 {
+			mainHeight = 5
 		}
 
-		m.tableView.SetDimensions(wsWidth, wsHeight)
-		m.logsViewport.Width = wsWidth - 2
-		m.logsViewport.Height = wsHeight - 6
+		m.tableView.SetDimensions(wsWidth-2, mainHeight-6)
+		m.logsViewport.Width = wsWidth - 4
+		m.logsViewport.Height = mainHeight - 8
+
+		m.inspectViewport.Width = msg.Width - 12
+		m.inspectViewport.Height = msg.Height - 10
 
 	case TickMsg:
 		if m.dockerService != nil {
@@ -240,6 +256,8 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					FilePath: msg.FilePath,
 					Content:  msg.Content,
 				}
+				m.inspectViewport.SetContent(msg.Content)
+				m.inspectViewport.GotoTop()
 				m.activeModal = ModalViewFile
 			}
 		}
@@ -248,6 +266,8 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if msg.Err == nil {
 			m.inspectTitle = msg.Title
 			m.inspectContent = msg.Content
+			m.inspectViewport.SetContent(msg.Content)
+			m.inspectViewport.GotoTop()
 			m.activeModal = ModalInspect
 		} else {
 			m.statusNotification = "Inspect failed: " + msg.Err.Error()
@@ -301,20 +321,25 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 
 		case "1", "2", "3", "4", "5", "6":
-			idx := int(msg.Runes[0] - '1')
-			if idx >= 0 && idx <= 5 {
-				m.currentSection = Section(idx)
-				m.selectedIdx = 0
-				m.currentFocus = FocusWorkspace
-				cmds = append(cmds, m.refreshCurrentSectionCmd())
+			if len(msg.Runes) > 0 {
+				idx := int(msg.Runes[0] - '1')
+				if idx >= 0 && idx <= 5 {
+					m.currentSection = Section(idx)
+					m.selectedIdx = 0
+					m.currentFocus = FocusWorkspace
+					cmds = append(cmds, m.refreshCurrentSectionCmd())
+				}
 			}
 
-		case "ctrl+1", "ctrl+2", "ctrl+3", "ctrl+4", "ctrl+5":
+		case "alt+1", "alt+2", "alt+3", "alt+4", "alt+5":
 			if m.currentSection == SectionContainers {
-				tabIdx := int(msg.String()[5] - '1')
-				if tabIdx >= 0 && tabIdx <= 4 {
-					m.currentTab = ContainerTab(tabIdx)
-					cmds = append(cmds, m.loadContainerTabContentCmd())
+				strKey := msg.String()
+				if len(strKey) > 0 {
+					tabIdx := int(strKey[len(strKey)-1] - '1')
+					if tabIdx >= 0 && tabIdx <= 4 {
+						m.currentTab = ContainerTab(tabIdx)
+						cmds = append(cmds, m.loadContainerTabContentCmd())
+					}
 				}
 			}
 
@@ -713,7 +738,11 @@ func (m *Model) handleModalKeys(msg tea.KeyMsg) tea.Cmd {
 	case ModalInspect, ModalViewFile:
 		if key == "q" || key == "esc" {
 			m.activeModal = ModalNone
+			return nil
 		}
+		var vpCmd tea.Cmd
+		m.inspectViewport, vpCmd = m.inspectViewport.Update(msg)
+		return vpCmd
 
 	case ModalEditEnv:
 		if key == "enter" {
@@ -1033,7 +1062,7 @@ func (m *Model) View() string {
 		case ModalCreateVolume:
 			return m.modalView.RenderCreateVolume(m.createVolForm, m.formActiveField, m.termWidth, m.termHeight)
 		case ModalInspect:
-			return m.modalView.RenderInspect(m.inspectTitle, m.inspectContent, m.termWidth, m.termHeight)
+			return m.modalView.RenderInspect(m.inspectTitle, m.inspectViewport, m.termWidth, m.termHeight)
 		case ModalLimits:
 			return m.modalView.RenderLimits(m.limitsForm, m.formActiveField, m.termWidth, m.termHeight)
 		case ModalSaveLog:
@@ -1045,7 +1074,7 @@ func (m *Model) View() string {
 		case ModalEditFile:
 			return m.modalView.RenderEditFile(m.editFileForm, m.termWidth, m.termHeight)
 		case ModalViewFile:
-			return m.modalView.RenderViewFile(m.viewFileModal, m.termWidth, m.termHeight)
+			return m.modalView.RenderViewFile(m.viewFileModal, m.inspectViewport, m.termWidth, m.termHeight)
 		case ModalMoveFile:
 			return m.modalView.RenderMoveFile(m.moveFileForm, m.termWidth, m.termHeight)
 		case ModalEditEnv:
@@ -1064,7 +1093,7 @@ func (m *Model) renderHeader() string {
 		connStatus = m.styles.StatusStopped.Render("○ Disconnected")
 	}
 
-	title := m.styles.Header.Render(fmt.Sprintf("DOCKERMAN 1.0  |  Host: %s  |  Engine: %s  |  %s",
+	title := m.styles.Header.Width(m.termWidth - 2).Render(fmt.Sprintf("DOCKERMAN 1.0  |  Host: %s  |  Engine: %s  |  %s",
 		m.systemStats.HostName, m.systemStats.EngineVer, connStatus))
 
 	return title
@@ -1084,9 +1113,22 @@ func (m *Model) renderSidebar() string {
 		{SectionSystem, "[6] System", m.counts.System},
 	}
 
+	sidebarWidth := 26
+	if sidebarWidth > m.termWidth/3 {
+		sidebarWidth = m.termWidth / 3
+	}
+	if sidebarWidth < 15 {
+		sidebarWidth = 15
+	}
+
+	mainHeight := m.termHeight - 3
+	if mainHeight < 5 {
+		mainHeight = 5
+	}
+
 	var items []string
 	for _, s := range sections {
-		label := fmt.Sprintf("%-15s (%d)", s.label, s.count)
+		label := fmt.Sprintf("%-13s (%d)", s.label, s.count)
 		if s.sec == m.currentSection {
 			items = append(items, m.styles.SidebarActive.Render("> "+label))
 		} else {
@@ -1099,10 +1141,28 @@ func (m *Model) renderSidebar() string {
 		style = m.styles.SidebarFocused
 	}
 
-	return style.Render(strings.Join(items, "\n\n"))
+	return style.Width(sidebarWidth - 2).Height(mainHeight - 2).Render(strings.Join(items, "\n\n"))
 }
 
 func (m *Model) renderWorkspace() string {
+	sidebarWidth := 26
+	if sidebarWidth > m.termWidth/3 {
+		sidebarWidth = m.termWidth / 3
+	}
+	if sidebarWidth < 15 {
+		sidebarWidth = 15
+	}
+
+	wsWidth := m.termWidth - sidebarWidth - 2
+	if wsWidth < 20 {
+		wsWidth = 20
+	}
+
+	mainHeight := m.termHeight - 3
+	if mainHeight < 5 {
+		mainHeight = 5
+	}
+
 	var body string
 	var contextMenu string
 
@@ -1133,7 +1193,7 @@ func (m *Model) renderWorkspace() string {
 	}
 
 	fullWorkspace := lipgloss.JoinVertical(lipgloss.Left, body, "", contextMenu)
-	return style.Render(fullWorkspace)
+	return style.Width(wsWidth - 2).Height(mainHeight - 2).Render(fullWorkspace)
 }
 
 func (m *Model) renderContainerContextMenu() string {
@@ -1154,6 +1214,15 @@ func (m *Model) renderContainerContextMenu() string {
 }
 
 func (m *Model) renderContainersSection() string {
+	sidebarWidth := 26
+	if sidebarWidth > m.termWidth/3 {
+		sidebarWidth = m.termWidth / 3
+	}
+	if sidebarWidth < 15 {
+		sidebarWidth = 15
+	}
+	wsWidth := m.termWidth - sidebarWidth - 6
+
 	tabs := []ContainerTab{TabDetails, TabLogs, TabTop, TabFiles, TabEnv}
 	var tabRenders []string
 
@@ -1165,7 +1234,7 @@ func (m *Model) renderContainersSection() string {
 		}
 	}
 
-	tabBar := m.styles.TabBar.Render(strings.Join(tabRenders, " "))
+	tabBar := m.styles.TabBar.Width(wsWidth).Render(strings.Join(tabRenders, " "))
 
 	var content string
 	switch m.currentTab {
@@ -1185,10 +1254,10 @@ func (m *Model) renderContainersSection() string {
 
 			statsLines := []string{
 				m.styles.TableHeader.Render(fmt.Sprintf("REAL-TIME STATS (%s):", m.containers[m.selectedIdx].Name)),
-				fmt.Sprintf("  CPU Usage:     %.2f%%", st.CPUPercent),
-				fmt.Sprintf("  Memory Usage:  %.2f MB / %.2f MB (%.2f%%)", memMB, limitMB, memPct),
-				fmt.Sprintf("  Network I/O:   Rx %.2f MB / Tx %.2f MB", rxMB, txMB),
-				fmt.Sprintf("  Block I/O:     Read %d B / Write %d B", st.BlockRead, st.BlockWrite),
+				fmt.Sprintf("  %s %s", m.styles.FieldKey.Render("CPU Usage:"), m.styles.FieldValue.Render(fmt.Sprintf("%.2f%%", st.CPUPercent))),
+				fmt.Sprintf("  %s %s", m.styles.FieldKey.Render("Memory Usage:"), m.styles.FieldValue.Render(fmt.Sprintf("%.2f MB / %.2f MB (%.2f%%)", memMB, limitMB, memPct))),
+				fmt.Sprintf("  %s %s", m.styles.FieldKey.Render("Network I/O:"), m.styles.FieldValue.Render(fmt.Sprintf("Rx %.2f MB / Tx %.2f MB", rxMB, txMB))),
+				fmt.Sprintf("  %s %s", m.styles.FieldKey.Render("Block I/O:"), m.styles.FieldValue.Render(fmt.Sprintf("Read %d B / Write %d B", st.BlockRead, st.BlockWrite))),
 			}
 
 			statsContent = strings.Join(statsLines, "\n")
@@ -1215,24 +1284,34 @@ func (m *Model) renderContainersSection() string {
 			contStyle = m.styles.ActivePane
 		}
 
-		paneWidth := (m.termWidth - 32) / 2
+		paneWidth := (wsWidth - 4) / 2
 		if paneWidth < 20 {
 			paneWidth = 20
 		}
 
-		localPane := localStyle.Render("Local Path: " + m.localPath + "\n" + m.tableView.RenderFiles(m.localFiles, m.selectedLocalIdx, paneWidth))
-		containerPane := contStyle.Render("Container Path: " + m.containerPath + "\n" + m.tableView.RenderFiles(m.containerFiles, m.selectedContIdx, paneWidth))
+		maxLines := m.termHeight - 12
+		if maxLines < 5 {
+			maxLines = 5
+		}
+
+		localPane := localStyle.Width(paneWidth).Render(fmt.Sprintf("%s %s\n%s", m.styles.FieldKey.Render("Local Path:"), m.styles.FieldValue.Render(m.localPath), m.tableView.RenderFiles(m.localFiles, m.selectedLocalIdx, paneWidth-2, maxLines)))
+		containerPane := contStyle.Width(paneWidth).Render(fmt.Sprintf("%s %s\n%s", m.styles.FieldKey.Render("Container Path:"), m.styles.FieldValue.Render(m.containerPath), m.tableView.RenderFiles(m.containerFiles, m.selectedContIdx, paneWidth-2, maxLines)))
 		content = lipgloss.JoinHorizontal(lipgloss.Top, localPane, containerPane)
 
 	case TabEnv:
 		if len(m.containers) > m.selectedIdx {
 			c := m.containers[m.selectedIdx]
-			content = fmt.Sprintf("ENVIRONMENT VARIABLES (%s)\n\n", c.Name)
+			content = fmt.Sprintf("%s %s\n\n", m.styles.FieldKey.Render("ENVIRONMENT VARIABLES FOR"), m.styles.FieldValue.Render(c.Name))
 			if len(c.Env) == 0 {
 				content += m.styles.MutedText.Render("No environment variables found.")
 			} else {
 				for _, envVar := range c.Env {
-					content += fmt.Sprintf("%s\n", envVar)
+					parts := strings.SplitN(envVar, "=", 2)
+					if len(parts) == 2 {
+						content += fmt.Sprintf("%s=%s\n", m.styles.FieldKey.Render(parts[0]), m.styles.FieldValue.Render(parts[1]))
+					} else {
+						content += fmt.Sprintf("%s\n", m.styles.CleanText.Render(envVar))
+					}
 				}
 			}
 		} else {
@@ -1245,18 +1324,20 @@ func (m *Model) renderContainersSection() string {
 
 func (m *Model) renderSystemSection() string {
 	return fmt.Sprintf(
-		"SYSTEM RESOURCE & DISK USAGE OVERVIEW\n\n"+
-			"Total Disk Usage: %d MB\n"+
-			"Images Size:      %d MB\n"+
-			"Containers Size:  %d MB\n"+
-			"Volumes Size:     %d MB\n"+
-			"Reclaimable Space: %d MB\n\n"+
-			"Press [p] to Prune Unused Docker Objects",
-		m.diskUsage.LayersSize/(1024*1024),
-		m.diskUsage.ImagesSize/(1024*1024),
-		m.diskUsage.ContainersSize/(1024*1024),
-		m.diskUsage.VolumesSize/(1024*1024),
-		m.diskUsage.ReclaimableSpace/(1024*1024),
+		"%s\n\n"+
+			"%s %s\n"+
+			"%s %s\n"+
+			"%s %s\n"+
+			"%s %s\n"+
+			"%s %s\n\n"+
+			"%s",
+		m.styles.TableHeader.Render("SYSTEM RESOURCE & DISK USAGE OVERVIEW"),
+		m.styles.FieldKey.Render("Total Disk Usage:"), m.styles.FieldValue.Render(fmt.Sprintf("%d MB", m.diskUsage.LayersSize/(1024*1024))),
+		m.styles.FieldKey.Render("Images Size:"), m.styles.FieldValue.Render(fmt.Sprintf("%d MB", m.diskUsage.ImagesSize/(1024*1024))),
+		m.styles.FieldKey.Render("Containers Size:"), m.styles.FieldValue.Render(fmt.Sprintf("%d MB", m.diskUsage.ContainersSize/(1024*1024))),
+		m.styles.FieldKey.Render("Volumes Size:"), m.styles.FieldValue.Render(fmt.Sprintf("%d MB", m.diskUsage.VolumesSize/(1024*1024))),
+		m.styles.FieldKey.Render("Reclaimable Space:"), m.styles.FieldValue.Render(fmt.Sprintf("%d MB", m.diskUsage.ReclaimableSpace/(1024*1024))),
+		m.styles.AccentText.Render("Press [p] to Prune Unused Docker Objects"),
 	)
 }
 
@@ -1266,6 +1347,6 @@ func (m *Model) renderFooter() string {
 		status = "Ready"
 	}
 
-	shortcuts := "[Tab] Focus | [1-6] Section | [q] Quit"
-	return m.styles.Footer.Render(fmt.Sprintf("%s | Status: %s", shortcuts, status))
+	shortcuts := "[Tab] Focus | [1-6] Section | [Alt+1..5] Tabs | [q] Quit"
+	return m.styles.Footer.Width(m.termWidth - 2).Render(fmt.Sprintf("%s | Status: %s", shortcuts, status))
 }

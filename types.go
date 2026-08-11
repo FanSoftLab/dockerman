@@ -58,15 +58,15 @@ const (
 func (t ContainerTab) String() string {
 	switch t {
 	case TabDetails:
-		return "[Ctrl+1] Details & Stats"
+		return "[Alt+1] Details & Stats"
 	case TabLogs:
-		return "[Ctrl+2] Logs"
+		return "[Alt+2] Logs"
 	case TabTop:
-		return "[Ctrl+3] Top Processes"
+		return "[Alt+3] Top Processes"
 	case TabFiles:
-		return "[Ctrl+4] File Manager"
+		return "[Alt+4] File Manager"
 	case TabEnv:
-		return "[Ctrl+5] Environment"
+		return "[Alt+5] Environment"
 	default:
 		return ""
 	}
@@ -89,8 +89,8 @@ const (
 	ModalViewFile
 	ModalMoveFile
 	ModalEditEnv
-	ModalSelectContainer
 	ModalKillProcess
+	ModalSelectContainer
 )
 
 type ActionType int
@@ -273,6 +273,7 @@ type MoveFileForm struct {
 type EditEnvForm struct {
 	ContainerID string
 	EnvContent  string
+	CursorPos   int
 }
 
 type LogViewport struct {

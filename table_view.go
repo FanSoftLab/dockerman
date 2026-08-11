@@ -1,3 +1,4 @@
+// table_view.go
 package main
 
 import (
@@ -20,6 +21,24 @@ func (t *TableView) SetDimensions(width, height int) {
 	t.height = height
 }
 
+func calculateScrollOffset(selectedIdx, totalItems, maxLines int) int {
+	if totalItems <= maxLines || maxLines <= 0 {
+		return 0
+	}
+	if selectedIdx < 0 {
+		return 0
+	}
+	if selectedIdx >= totalItems {
+		selectedIdx = totalItems - 1
+	}
+
+	offset := 0
+	if selectedIdx >= maxLines {
+		offset = selectedIdx - maxLines + 1
+	}
+	return offset
+}
+
 func (t *TableView) RenderContainers(containers []ContainerItem, selectedIdx int) string {
 	if len(containers) == 0 {
 		return t.styles.MutedText.Render("No containers found.")
@@ -34,11 +53,14 @@ func (t *TableView) RenderContainers(containers []ContainerItem, selectedIdx int
 		maxLines = 10
 	}
 
-	for i, c := range containers {
-		if len(lines) >= maxLines {
-			break
-		}
+	startIdx := calculateScrollOffset(selectedIdx, len(containers), maxLines)
+	endIdx := startIdx + maxLines
+	if endIdx > len(containers) {
+		endIdx = len(containers)
+	}
 
+	for i := startIdx; i < endIdx; i++ {
+		c := containers[i]
 		stateStyle := t.styles.StatusStopped
 		if c.State == "running" {
 			stateStyle = t.styles.StatusRunning
@@ -79,11 +101,14 @@ func (t *TableView) RenderImages(images []ImageItem, selectedIdx int) string {
 		maxLines = 10
 	}
 
-	for i, img := range images {
-		if len(lines) >= maxLines {
-			break
-		}
+	startIdx := calculateScrollOffset(selectedIdx, len(images), maxLines)
+	endIdx := startIdx + maxLines
+	if endIdx > len(images) {
+		endIdx = len(images)
+	}
 
+	for i := startIdx; i < endIdx; i++ {
+		img := images[i]
 		rowStr := fmt.Sprintf("%-14s %-40s %-15s %s",
 			img.ID,
 			truncateString(img.Tag, 38),
@@ -115,11 +140,14 @@ func (t *TableView) RenderNetworks(networks []NetworkItem, selectedIdx int) stri
 		maxLines = 10
 	}
 
-	for i, n := range networks {
-		if len(lines) >= maxLines {
-			break
-		}
+	startIdx := calculateScrollOffset(selectedIdx, len(networks), maxLines)
+	endIdx := startIdx + maxLines
+	if endIdx > len(networks) {
+		endIdx = len(networks)
+	}
 
+	for i := startIdx; i < endIdx; i++ {
+		n := networks[i]
 		rowStr := fmt.Sprintf("%-14s %-25s %-12s %-10s %-18s %s",
 			n.ID,
 			truncateString(n.Name, 23),
@@ -153,11 +181,14 @@ func (t *TableView) RenderVolumes(volumes []VolumeItem, selectedIdx int) string 
 		maxLines = 10
 	}
 
-	for i, v := range volumes {
-		if len(lines) >= maxLines {
-			break
-		}
+	startIdx := calculateScrollOffset(selectedIdx, len(volumes), maxLines)
+	endIdx := startIdx + maxLines
+	if endIdx > len(volumes) {
+		endIdx = len(volumes)
+	}
 
+	for i := startIdx; i < endIdx; i++ {
+		v := volumes[i]
 		rowStr := fmt.Sprintf("%-30s %-12s %-10s %s",
 			truncateString(v.Name, 28),
 			v.Driver,
@@ -189,11 +220,14 @@ func (t *TableView) RenderCompose(stacks []ComposeStackItem, selectedIdx int) st
 		maxLines = 10
 	}
 
-	for i, st := range stacks {
-		if len(lines) >= maxLines {
-			break
-		}
+	startIdx := calculateScrollOffset(selectedIdx, len(stacks), maxLines)
+	endIdx := startIdx + maxLines
+	if endIdx > len(stacks) {
+		endIdx = len(stacks)
+	}
 
+	for i := startIdx; i < endIdx; i++ {
+		st := stacks[i]
 		var cNames []string
 		for _, c := range st.Containers {
 			cNames = append(cNames, c.Name)
@@ -230,11 +264,14 @@ func (t *TableView) RenderProcesses(procs []ProcessItem, selectedIdx int) string
 		maxLines = 10
 	}
 
-	for i, p := range procs {
-		if len(lines) >= maxLines {
-			break
-		}
+	startIdx := calculateScrollOffset(selectedIdx, len(procs), maxLines)
+	endIdx := startIdx + maxLines
+	if endIdx > len(procs) {
+		endIdx = len(procs)
+	}
 
+	for i := startIdx; i < endIdx; i++ {
+		p := procs[i]
 		rowStr := fmt.Sprintf("%-10s %-12s %-10s %-10s %s",
 			p.PID,
 			truncateString(p.User, 10),
@@ -253,7 +290,7 @@ func (t *TableView) RenderProcesses(procs []ProcessItem, selectedIdx int) string
 	return strings.Join(lines, "\n")
 }
 
-func (t *TableView) RenderFiles(files []FileItem, selectedIdx int, paneWidth int) string {
+func (t *TableView) RenderFiles(files []FileItem, selectedIdx int, paneWidth, maxLines int) string {
 	if len(files) == 0 {
 		return t.styles.MutedText.Render("Directory is empty.")
 	}
@@ -266,16 +303,18 @@ func (t *TableView) RenderFiles(files []FileItem, selectedIdx int, paneWidth int
 	var lines []string
 	lines = append(lines, t.styles.TableHeader.Render(truncateString(headers, paneWidth)))
 
-	maxLines := t.height - 4
 	if maxLines < 1 {
 		maxLines = 8
 	}
 
-	for i, f := range files {
-		if len(lines) >= maxLines {
-			break
-		}
+	startIdx := calculateScrollOffset(selectedIdx, len(files), maxLines)
+	endIdx := startIdx + maxLines
+	if endIdx > len(files) {
+		endIdx = len(files)
+	}
 
+	for i := startIdx; i < endIdx; i++ {
+		f := files[i]
 		name := f.Name
 		if f.IsDir && name != ".." {
 			name += "/"
