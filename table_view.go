@@ -3,6 +3,7 @@ package main
 
 import (
 	"fmt"
+	"strconv"
 	"strings"
 )
 
@@ -272,10 +273,16 @@ func (t *TableView) RenderProcesses(procs []ProcessItem, selectedIdx int) string
 
 	for i := startIdx; i < endIdx; i++ {
 		p := procs[i]
+		cpuDisplay := p.CPU
+		if cpuVal, err := strconv.ParseFloat(p.CPU, 64); err == nil {
+			cpuDisplay = fmt.Sprintf("%.1f%%", cpuVal)
+		} else if !strings.HasSuffix(p.CPU, "%") {
+			cpuDisplay = p.CPU + "%"
+		}
 		rowStr := fmt.Sprintf("%-10s %-12s %-10s %-10s %s",
 			p.PID,
 			truncateString(p.User, 10),
-			p.CPU,
+			cpuDisplay,
 			p.Mem,
 			p.Command,
 		)
@@ -342,6 +349,11 @@ func (t *TableView) RenderFiles(files []FileItem, selectedIdx int, paneWidth, ma
 		} else {
 			lines = append(lines, t.styles.TableRow.Render(truncateString(rowStr, paneWidth)))
 		}
+	}
+
+	// Pad with empty lines to ensure consistent height
+	for len(lines) < maxLines+1 { // +1 for header
+		lines = append(lines, strings.Repeat(" ", paneWidth))
 	}
 
 	return strings.Join(lines, "\n")

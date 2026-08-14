@@ -20,12 +20,23 @@ echo "────────────────────────�
 echo "Building $APP_NAME via Docker BuildKit..."
 echo "──────────────────────────────────────────────────"
 
-trap 'docker image prune -f --filter "label=stage=builder" > /dev/null 2>&1 || true' EXIT
+# Track whether the build succeeded so cleanup only removes the exported
+# artifacts when the build failed (a successful run must leave the binary).
+BUILD_OK=false
+cleanup() {
+	# Drop any dangling images left behind by the builder stage.
+	docker image prune -f >/dev/null 2>&1 || true
+	if [ "$BUILD_OK" != "true" ]; then
+		rm -f "$APP_NAME" test_results.log
+	fi
+}
+trap cleanup EXIT INT TERM
 
 rm -f "$APP_NAME" test_results.log
 
 export DOCKER_BUILDKIT=1
 docker build \
+  --no-cache \
   --build-arg RUN_TESTS="$RUN_TESTS" \
   --build-arg APP_NAME="$APP_NAME" \
   --target exporter \
@@ -35,6 +46,7 @@ chown "${TARGET_UID}:${TARGET_GID}" "$APP_NAME" test_results.log 2>/dev/null || 
 
 if [ -f "$APP_NAME" ]; then
     chmod +x "$APP_NAME"
+    BUILD_OK=true
     echo "──────────────────────────────────────────────────"
     echo "Build complete: $(pwd)/$APP_NAME"
     echo "──────────────────────────────────────────────────"

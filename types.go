@@ -2,8 +2,6 @@ package main
 
 import (
 	"time"
-
-	"github.com/charmbracelet/bubbles/viewport"
 )
 
 type Section int
@@ -58,15 +56,15 @@ const (
 func (t ContainerTab) String() string {
 	switch t {
 	case TabDetails:
-		return "[Alt+1] Details & Stats"
+		return "Details"
 	case TabLogs:
-		return "[Alt+2] Logs"
+		return "Logs"
 	case TabTop:
-		return "[Alt+3] Top Processes"
+		return "Top"
 	case TabFiles:
-		return "[Alt+4] File Manager"
+		return "Files"
 	case TabEnv:
-		return "[Alt+5] Environment"
+		return "Env"
 	default:
 		return ""
 	}
@@ -89,8 +87,8 @@ const (
 	ModalViewFile
 	ModalMoveFile
 	ModalEditEnv
-	ModalKillProcess
 	ModalSelectContainer
+	ModalCleanup
 )
 
 type ActionType int
@@ -106,12 +104,13 @@ const (
 )
 
 type ConfirmModalData struct {
-	Title       string
-	Message     string
-	Action      ActionType
-	TargetID    string
-	TargetName  string
-	IsDangerous bool
+	Title        string
+	Message      string
+	Action       ActionType
+	TargetID     string
+	TargetName   string
+	IsDangerous  bool
+	ActiveButton int
 }
 
 type SystemStats struct {
@@ -138,6 +137,51 @@ type SidebarCounts struct {
 	Volumes    int
 	Compose    int
 	System     int
+}
+
+// SortState describes how a single list is sorted. Column is the zero-based
+// column index of the table and Asc selects ascending/descending order.
+type SortState struct {
+	Column int
+	Asc    bool
+}
+
+// SortPrefs holds the per-section sort selection. It is persisted to
+// ~/.config/dockerman/prefs.json so column choices survive restarts.
+type SortPrefs struct {
+	Containers SortState
+	Images     SortState
+	Networks   SortState
+	Volumes    SortState
+	Compose    SortState
+	Processes  SortState
+}
+
+// nameColumn returns the default column used for the "Name ASC" sort that the
+// plan mandates as the default (prevents lists from jumping on refresh).
+func (s *SortPrefs) nameColumn(sec Section) int {
+	switch sec {
+	case SectionContainers, SectionNetworks:
+		return 1 // NAME
+	case SectionImages:
+		return 1 // TAG
+	case SectionVolumes, SectionCompose:
+		return 0 // NAME
+	default:
+		return 0
+	}
+}
+
+func defaultSortPrefs() SortPrefs {
+	mk := func(col int) SortState { return SortState{Column: col, Asc: true} }
+	return SortPrefs{
+		Containers: mk(1),
+		Images:     mk(1),
+		Networks:   mk(1),
+		Volumes:    mk(0),
+		Compose:    mk(0),
+		Processes:  mk(0),
+	}
 }
 
 type ContainerItem struct {
@@ -276,6 +320,16 @@ type EditEnvForm struct {
 	CursorPos   int
 }
 
-type LogViewport struct {
-	VP viewport.Model
+// CleanupForm holds the parameters for the disk-cleanup modal.
+type CleanupForm struct {
+	ProjectName      string // --project-name (for compose down)
+	ReservedSpace    string // buildx --reserved-space, default "5g"
+	BuildCacheMaxAge string // buildx --filter until=, default "168h"
+	Until            string // system/container prune --filter until=, default "24h"
+
+	RunBuildxReserve   bool // docker buildx prune --reserved-space -f
+	RunBuildxUntil     bool // docker buildx prune --filter "until=..." -f
+	RunSystemPrune     bool // docker system prune -f --filter "until=..." (no -v)
+	RunContainersPrune bool // docker container prune -f --filter "until=..."
+	RunComposeDown     bool // docker compose --project-name X down --remove-orphans -v --rmi local
 }

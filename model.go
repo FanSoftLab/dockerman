@@ -2,17 +2,38 @@
 package main
 
 import (
+	"encoding/json"
 	"fmt"
+	"os"
 	"path/filepath"
+	"sort"
+	"strconv"
 	"strings"
 	"time"
 
+	"github.com/charmbracelet/bubbles/key"
+	"github.com/charmbracelet/bubbles/textinput"
+	"github.com/charmbracelet/bubbles/textarea"
 	"github.com/charmbracelet/bubbles/viewport"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 )
 
+// userHomeDir returns the current user's home directory, falling back to "."
+// when it cannot be determined (used as the default for file-manager and
+// save/download paths so relative paths and "~" resolve sensibly).
+func userHomeDir() string {
+	if h, err := os.UserHomeDir(); err == nil && h != "" {
+		return h
+	}
+	return "."
+}
+
 type TickMsg time.Time
+
+// ListTickMsg drives the slower container-list refresh (every ~10s), separate
+// from the 3s stats heartbeat, to avoid hammering the Docker API.
+type ListTickMsg time.Time
 
 type Model struct {
 	dockerService *DockerService
@@ -29,6 +50,7 @@ type Model struct {
 
 	systemStats SystemStats
 	counts      SidebarCounts
+	sortPrefs   SortPrefs
 	diskUsage   DiskUsageInfo
 
 	containers []ContainerItem
@@ -39,14 +61,40 @@ type Model struct {
 
 	selectedIdx     int
 	selectedProcIdx int
+	// selectedContainerID is the stable identity of the chosen container. It
+	// is preferred over selectedIdx when resolving which container the
+	// Details/Logs/Top/Files/Env tabs act on, so the choice does not jump to
+	// a different container after a refresh or re-sort.
+	selectedContainerID string
 
 	activeLogs         string
+	logLines           []string
+	logFollow          bool
+	logStreamCh        <-chan LogChunkMsg
+	logStreamContainer string
+	logGen             int
+	logStopCh          chan struct{}
+	logGotoMode        bool
+	logGotoInput       string
+	logSearchMode      bool
+	logSearchInput     string
+	logSearchQuery     string
+	logSearchMatches   []int
+	logSearchIdx       int
+	logCursorLine      int
+	modalInputs        []textinput.Model
+	modalTextArea      textarea.Model
+	lastModalInit      ModalType
 	logsViewport       viewport.Model
 	inspectViewport    viewport.Model
 	activeProcesses    []ProcessItem
 	activeStats        ContainerRealtimeStats
 	localFiles         []FileItem
 	containerFiles     []FileItem
+	// containerFileCache caches directory listings by "containerID\x00path" so
+	// that toggling back to a previously viewed container/path avoids a fresh
+	// `ls` exec round-trip.
+	containerFileCache map[string][]FileItem
 	localPath          string
 	containerPath      string
 	selectedLocalIdx   int
@@ -70,13 +118,14 @@ type Model struct {
 	editEnvForm          EditEnvForm
 	modalContainerSelect int
 	formActiveField      int
+	cleanupForm          CleanupForm
 
 	err error
 }
 
 func NewModel() *Model {
 	styles := DefaultStyles()
-	ds, err := NewDockerService()
+	ds, err := DefaultDockerService()
 
 	logsVp := viewport.New(80, 20)
 	inspectVp := viewport.New(80, 20)
@@ -90,16 +139,74 @@ func NewModel() *Model {
 		currentFocus:    FocusWorkspace,
 		currentTab:      TabDetails,
 		logsViewport:    logsVp,
+		logFollow:       true,
 		inspectViewport: inspectVp,
-		localPath:       ".",
+		localPath:       userHomeDir(),
 		containerPath:   "/",
+		containerFileCache: make(map[string][]FileItem),
+		sortPrefs:       defaultSortPrefs(),
 		runForm:         RunContainerForm{ImageName: "", ContainerName: "", PortBindings: "8080:80"},
 		createNetForm:   CreateNetworkForm{Name: "my_network", Driver: "bridge"},
 		createVolForm:   CreateVolumeForm{Name: "my_volume", Driver: "local"},
 		err:             err,
 	}
 
+	m.loadPrefs()
 	return m
+}
+
+// prefsPath returns the per-user preferences file location, creating the
+// containing directory if needed.
+func prefsPath() (string, error) {
+	dir, err := os.UserConfigDir()
+	if err != nil {
+		return "", err
+	}
+	dir = filepath.Join(dir, "dockerman")
+	if err := os.MkdirAll(dir, 0755); err != nil {
+		return "", err
+	}
+	return filepath.Join(dir, "prefs.json"), nil
+}
+
+// loadPrefs restores the saved sort preferences and last section.
+func (m *Model) loadPrefs() {
+	path, err := prefsPath()
+	if err != nil {
+		return
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return
+	}
+	var p struct {
+		Sort    SortPrefs `json:"sort"`
+		Section Section   `json:"section"`
+	}
+	if err := json.Unmarshal(data, &p); err != nil {
+		return
+	}
+	m.sortPrefs = p.Sort
+	if p.Section >= SectionContainers && p.Section <= SectionSystem {
+		m.currentSection = p.Section
+	}
+}
+
+// savePrefs persists the current sort preferences and active section.
+func (m *Model) savePrefs() {
+	path, err := prefsPath()
+	if err != nil {
+		return
+	}
+	p := struct {
+		Sort    SortPrefs `json:"sort"`
+		Section Section   `json:"section"`
+	}{Sort: m.sortPrefs, Section: m.currentSection}
+	data, err := json.MarshalIndent(p, "", "  ")
+	if err != nil {
+		return
+	}
+	_ = os.WriteFile(path, data, 0644)
 }
 
 func (m *Model) Init() tea.Cmd {
@@ -112,6 +219,7 @@ func (m *Model) Init() tea.Cmd {
 		m.dockerService.FetchContainersCmd(),
 		m.dockerService.FetchDiskUsageCmd(),
 		m.tickEvery(),
+		m.listTickEvery(),
 	)
 }
 
@@ -119,6 +227,46 @@ func (m *Model) tickEvery() tea.Cmd {
 	return tea.Every(3*time.Second, func(t time.Time) tea.Msg {
 		return TickMsg(t)
 	})
+}
+
+func (m *Model) listTickEvery() tea.Cmd {
+	return tea.Every(10*time.Second, func(t time.Time) tea.Msg {
+		return ListTickMsg(t)
+	})
+}
+
+func (m *Model) activeContainerID() string {
+	if m.currentSection == SectionContainers && m.selectedIdx >= 0 && m.selectedIdx < len(m.containers) {
+		return m.containers[m.selectedIdx].ID
+	}
+	return ""
+}
+
+// syncContainerSelection keeps selectedIdx and selectedContainerID aligned.
+// When an explicit container is selected (by ID) the index follows it across
+// sorts and refreshes; otherwise the ID is (re)derived from the index.
+func (m *Model) syncContainerSelection() {
+	if m.selectedContainerID != "" {
+		for i, c := range m.containers {
+			if c.ID == m.selectedContainerID {
+				m.selectedIdx = i
+				return
+			}
+		}
+		// Selected container is gone (removed/renamed): fall through to
+		// derive the ID from the (clamped) index below.
+	}
+	if len(m.containers) > 0 && m.selectedIdx >= 0 && m.selectedIdx < len(m.containers) {
+		m.selectedContainerID = m.containers[m.selectedIdx].ID
+	}
+}
+
+// refreshSelectedContainerID updates the stable container ID from the current
+// index after list navigation.
+func (m *Model) refreshSelectedContainerID() {
+	if m.currentSection == SectionContainers && m.selectedIdx >= 0 && m.selectedIdx < len(m.containers) {
+		m.selectedContainerID = m.containers[m.selectedIdx].ID
+	}
 }
 
 func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
@@ -129,23 +277,9 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.termWidth = msg.Width
 		m.termHeight = msg.Height
 
-		sidebarWidth := 26
-		if sidebarWidth > msg.Width/3 {
-			sidebarWidth = msg.Width / 3
-		}
-		if sidebarWidth < 15 {
-			sidebarWidth = 15
-		}
-
-		wsWidth := msg.Width - sidebarWidth - 2
-		if wsWidth < 20 {
-			wsWidth = 20
-		}
-
-		mainHeight := msg.Height - 3
-		if mainHeight < 5 {
-			mainHeight = 5
-		}
+		layout := m.computeLayout()
+		wsWidth := layout.WorkspaceWidth
+		mainHeight := layout.MainHeight
 
 		m.tableView.SetDimensions(wsWidth-2, mainHeight-6)
 		m.logsViewport.Width = wsWidth - 4
@@ -154,21 +288,66 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.inspectViewport.Width = msg.Width - 12
 		m.inspectViewport.Height = msg.Height - 10
 
+	case tea.MouseMsg:
+		return m.handleMouseMsg(msg)
+
 	case TickMsg:
-		if m.dockerService != nil {
-			cmds = append(cmds, m.dockerService.FetchSystemStatsCmd(), m.refreshCurrentSectionCmd())
-			if m.currentSection == SectionContainers {
-				cmds = append(cmds, m.loadContainerTabContentCmd())
+		// Keep the heartbeat alive, but pause background data fetching while a
+		// modal is open so the UI doesn't perform redundant API work.
+		if m.dockerService != nil && m.activeModal == ModalNone {
+			cmds = append(cmds, m.dockerService.FetchSystemStatsCmd())
+			switch m.currentSection {
+			case SectionContainers:
+				// Container list is refreshed on its own slower timer. On the 3s
+				// tick we only refresh live stats/top; logs, env and files are
+				// loaded on selection/tab change to avoid viewport jumps.
+				if id := m.activeContainerID(); id != "" {
+					if m.currentTab == TabDetails {
+						cmds = append(cmds, m.dockerService.FetchContainerStatsCmd(id))
+					} else if m.currentTab == TabTop {
+						cmds = append(cmds, m.dockerService.FetchContainerTopCmd(id))
+					}
+				}
+			case SectionSystem:
+				// Disk usage is relatively expensive, so it is refreshed on the
+				// slower 10s timer (ListTickMsg) and on section entry instead of
+				// on every 3s stats tick.
+			default:
+				cmds = append(cmds, m.refreshCurrentSectionCmd())
 			}
 		}
 		cmds = append(cmds, m.tickEvery())
+
+	case ListTickMsg:
+		// Slower cadence: refresh the (potentially expensive) container list
+		// and the system disk-usage snapshot.
+		if m.dockerService != nil && m.activeModal == ModalNone {
+			if m.currentSection == SectionContainers {
+				cmds = append(cmds, m.dockerService.FetchContainersCmd())
+			} else if m.currentSection == SectionSystem {
+				cmds = append(cmds, m.dockerService.FetchDiskUsageCmd())
+			}
+		}
+		cmds = append(cmds, m.listTickEvery())
+
+	case ContainerEnvLoadedMsg:
+		if msg.Err == nil {
+			for i := range m.containers {
+				if m.containers[i].ID == msg.ContainerID {
+					m.containers[i].Env = msg.Env
+					break
+				}
+			}
+		}
 
 	case SystemStatsMsg:
 		if msg.Err != nil {
 			m.err = msg.Err
 		} else {
 			m.systemStats = msg.Stats
-			m.counts = msg.Counts
+			// Sidebar counts are derived from already-loaded slices rather
+			// than re-fetched on every stats tick (see FetchSystemStatsCmd).
+			m.updateCounts()
 		}
 
 	case DiskUsageMsg:
@@ -180,8 +359,23 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if msg.Err != nil {
 			m.statusNotification = "Error loading containers: " + msg.Err.Error()
 		} else {
+			// Preserve already-loaded per-container details (e.g. Env) that are
+			// not part of the lightweight list payload, keyed by container ID,
+			// so a refresh doesn't wipe data the user is currently viewing.
+			oldEnv := make(map[string][]string, len(m.containers))
+			for _, c := range m.containers {
+				oldEnv[c.ID] = c.Env
+			}
 			m.containers = msg.Containers
+			for i := range m.containers {
+				if env, ok := oldEnv[m.containers[i].ID]; ok {
+					m.containers[i].Env = env
+				}
+			}
+			m.applySort(SectionContainers)
+			m.syncContainerSelection()
 			m.clampSelection(len(m.containers))
+			m.updateCounts()
 		}
 
 	case ImagesLoadedMsg:
@@ -189,7 +383,9 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.statusNotification = "Error loading images: " + msg.Err.Error()
 		} else {
 			m.images = msg.Images
+			m.applySort(SectionImages)
 			m.clampSelection(len(m.images))
+			m.updateCounts()
 		}
 
 	case NetworksLoadedMsg:
@@ -197,7 +393,9 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.statusNotification = "Error loading networks: " + msg.Err.Error()
 		} else {
 			m.networks = msg.Networks
+			m.applySort(SectionNetworks)
 			m.clampSelection(len(m.networks))
+			m.updateCounts()
 		}
 
 	case VolumesLoadedMsg:
@@ -205,7 +403,9 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.statusNotification = "Error loading volumes: " + msg.Err.Error()
 		} else {
 			m.volumes = msg.Volumes
+			m.applySort(SectionVolumes)
 			m.clampSelection(len(m.volumes))
+			m.updateCounts()
 		}
 
 	case ComposeStacksLoadedMsg:
@@ -213,14 +413,48 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.statusNotification = "Error loading compose stacks: " + msg.Err.Error()
 		} else {
 			m.compose = msg.Stacks
+			m.applySort(SectionCompose)
 			m.clampSelection(len(m.compose))
+			m.updateCounts()
 		}
 
 	case ContainerLogsLoadedMsg:
 		if msg.Err == nil {
 			m.activeLogs = msg.Logs
-			m.logsViewport.SetContent(m.activeLogs)
-			m.logsViewport.GotoBottom()
+			m.logLines = splitLogLines(msg.Logs)
+			m.setLogsContent()
+		}
+
+	case LogStreamStartedMsg:
+		m.logStreamCh = msg.Ch
+		m.logStreamContainer = msg.ContainerID
+		m.logGen = msg.Gen
+		m.logLines = nil
+		m.activeLogs = ""
+		m.setLogsContent()
+		cmds = append(cmds, listenLogStream(msg.Ch))
+
+	case LogChunkMsg:
+		if msg.Gen != m.logGen {
+			return m, tea.Batch(cmds...)
+		}
+		if msg.Err != nil {
+			m.statusNotification = "Log stream error: " + msg.Err.Error()
+			return m, tea.Batch(cmds...)
+		}
+		m.logLines = append(m.logLines, msg.Lines...)
+		if len(m.logLines) > 5000 {
+			m.logLines = m.logLines[len(m.logLines)-5000:]
+		}
+		if m.logSearchQuery != "" {
+			m.recomputeLogSearch()
+		}
+		m.setLogsContent()
+		cmds = append(cmds, listenLogStream(m.logStreamCh))
+
+	case LogStreamEndedMsg:
+		if msg.Gen == m.logGen {
+			m.logStreamCh = nil
 		}
 
 	case ContainerStatsLoadedMsg:
@@ -231,6 +465,12 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case ContainerTopLoadedMsg:
 		if msg.Err == nil {
 			m.activeProcesses = msg.Processes
+			if m.selectedProcIdx >= len(m.activeProcesses) {
+				m.selectedProcIdx = len(m.activeProcesses) - 1
+			}
+			if m.selectedProcIdx < 0 {
+				m.selectedProcIdx = 0
+			}
 		}
 
 	case LocalFilesLoadedMsg:
@@ -243,6 +483,9 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if msg.Err == nil {
 			m.containerPath = msg.Path
 			m.containerFiles = msg.Files
+			if msg.ContainerID != "" {
+				m.containerFileCache[containerFileCacheKey(msg.ContainerID, msg.Path)] = msg.Files
+			}
 		}
 
 	case FileContentLoadedMsg:
@@ -251,6 +494,9 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		} else {
 			if m.activeModal == ModalEditFile {
 				m.editFileForm.Content = msg.Content
+				if m.lastModalInit == ModalEditFile {
+					m.modalTextArea.SetValue(msg.Content)
+				}
 			} else {
 				m.viewFileModal = ViewFileModal{
 					FilePath: msg.FilePath,
@@ -294,6 +540,107 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 
 		if m.currentSection == SectionContainers && m.currentTab == TabLogs && m.currentFocus == FocusWorkspace {
+			// Goto-line prompt takes over the keyboard entirely.
+			if m.logGotoMode {
+				switch msg.String() {
+				case "enter":
+					if n, err := strconv.Atoi(m.logGotoInput); err == nil {
+						m.gotoLogLine(n)
+						m.logFollow = false
+					}
+					m.logGotoMode = false
+					m.logGotoInput = ""
+				case "esc":
+					m.logGotoMode = false
+					m.logGotoInput = ""
+				case "backspace":
+					if len(m.logGotoInput) > 0 {
+						m.logGotoInput = m.logGotoInput[:len(m.logGotoInput)-1]
+					}
+				default:
+					if len(msg.Runes) == 1 && msg.Runes[0] >= '0' && msg.Runes[0] <= '9' {
+						m.logGotoInput += string(msg.Runes[0])
+					}
+				}
+				return m, tea.Batch(cmds...)
+			}
+
+			// Search prompt also takes over the keyboard entirely.
+			if m.logSearchMode {
+				switch msg.String() {
+				case "enter":
+					m.runLogSearch()
+					m.logSearchMode = false
+					m.logSearchInput = ""
+				case "esc":
+					m.logSearchMode = false
+					m.logSearchInput = ""
+				case "backspace":
+					if len(m.logSearchInput) > 0 {
+						m.logSearchInput = m.logSearchInput[:len(m.logSearchInput)-1]
+					}
+				default:
+					if len(msg.Runes) == 1 && msg.Runes[0] >= 32 && msg.Runes[0] != 127 {
+						m.logSearchInput += string(msg.Runes[0])
+					}
+				}
+				return m, tea.Batch(cmds...)
+			}
+			// Esc clears an active search; other keys keep the highlight
+			// (and the cursor) so next/prev navigation stays usable.
+			if m.logSearchQuery != "" && msg.String() == "esc" {
+				m.logSearchQuery = ""
+				m.logSearchMatches = nil
+				m.logSearchIdx = 0
+				m.logCursorLine = 0
+				return m, nil
+			}
+
+			switch msg.String() {
+			case "up", "k":
+				if m.logCursorLine > 0 {
+					m.logCursorLine--
+					m.logFollow = false
+				}
+			case "down", "j":
+				if m.logCursorLine < len(m.logLines)-1 {
+					m.logCursorLine++
+					m.logFollow = false
+				}
+			case "home":
+				m.logCursorLine = 0
+				m.logFollow = false
+				m.logsViewport.GotoTop()
+			case "end":
+				if len(m.logLines) > 0 {
+					m.logCursorLine = len(m.logLines) - 1
+				} else {
+					m.logCursorLine = 0
+				}
+				m.logFollow = false
+				m.logsViewport.GotoBottom()
+			case "f":
+				m.logFollow = !m.logFollow
+				if m.logFollow {
+					m.logsViewport.GotoBottom()
+				}
+				return m, tea.Batch(cmds...)
+			case "g":
+				m.logGotoMode = true
+				m.logGotoInput = ""
+				return m, tea.Batch(cmds...)
+			case "/":
+				m.logSearchMode = true
+				m.logSearchInput = ""
+				return m, tea.Batch(cmds...)
+			case "n":
+				m.nextLogSearch(1)
+				return m, tea.Batch(cmds...)
+			case "N":
+				m.nextLogSearch(-1)
+				return m, tea.Batch(cmds...)
+			}
+
 			var vpCmd tea.Cmd
 			m.logsViewport, vpCmd = m.logsViewport.Update(msg)
 			if vpCmd != nil {
@@ -323,12 +670,17 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		case "1", "2", "3", "4", "5", "6":
 			if len(msg.Runes) > 0 {
 				idx := int(msg.Runes[0] - '1')
-				if idx >= 0 && idx <= 5 {
-					m.currentSection = Section(idx)
-					m.selectedIdx = 0
-					m.currentFocus = FocusWorkspace
-					cmds = append(cmds, m.refreshCurrentSectionCmd())
+			if idx >= 0 && idx <= 5 {
+				m.currentSection = Section(idx)
+				m.selectedIdx = 0
+				m.currentFocus = FocusWorkspace
+				if m.currentSection != SectionContainers {
+					m.stopLogStream()
+				} else {
+					m.syncContainerSelection()
 				}
+				cmds = append(cmds, m.refreshCurrentSectionCmd())
+			}
 			}
 
 		case "alt+1", "alt+2", "alt+3", "alt+4", "alt+5":
@@ -371,6 +723,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					}
 				} else if m.selectedIdx > 0 {
 					m.selectedIdx--
+					m.refreshSelectedContainerID()
 					if m.currentSection == SectionContainers {
 						cmds = append(cmds, m.loadContainerTabContentCmd())
 					}
@@ -401,6 +754,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					maxLen := m.getCurrentSectionListLength()
 					if m.selectedIdx < maxLen-1 {
 						m.selectedIdx++
+						m.refreshSelectedContainerID()
 						if m.currentSection == SectionContainers {
 							cmds = append(cmds, m.loadContainerTabContentCmd())
 						}
@@ -428,10 +782,18 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 						m.selectedContIdx = 0
 						if len(m.containers) > m.selectedIdx {
 							c := m.containers[m.selectedIdx]
-							cmds = append(cmds, m.dockerService.FetchContainerFilesCmd(c.ID, m.containerPath))
+							cmds = append(cmds, m.dockerService.ListContainerDirCmd(c.ID, m.containerPath))
 						}
 					}
 				}
+			} else if m.currentSection == SectionImages && len(m.images) > m.selectedIdx {
+				img := m.images[m.selectedIdx]
+				m.runForm = RunContainerForm{ImageName: img.Tag, ContainerName: "", PortBindings: "8080:80"}
+				m.formActiveField = 0
+				m.activeModal = ModalRunContainer
+			} else if m.currentSection == SectionCompose && len(m.compose) > m.selectedIdx {
+				st := m.compose[m.selectedIdx]
+				cmds = append(cmds, m.dockerService.ComposeInspectCmd(st.Name))
 			}
 
 		case "u":
@@ -441,7 +803,14 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					lf := m.localFiles[m.selectedLocalIdx]
 					localFile := filepath.Join(m.localPath, lf.Name)
 					cmds = append(cmds, m.dockerService.UploadToContainerCmd(c.ID, localFile, m.containerPath))
+					cmds = append(cmds, m.setStatus(fmt.Sprintf("Uploading %s...", lf.Name)))
+					// Refresh container files after upload
+					cmds = append(cmds, m.dockerService.ListContainerDirCmd(c.ID, m.containerPath))
+					cmds = append(cmds, m.setStatus(fmt.Sprintf("Uploaded %s to container", lf.Name)))
 				}
+			} else if m.currentSection == SectionCompose && len(m.compose) > m.selectedIdx {
+				st := m.compose[m.selectedIdx]
+				cmds = append(cmds, m.dockerService.ComposeUpCmd(st.Name))
 			}
 
 		case "v":
@@ -512,6 +881,11 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.activeModal = ModalConfirm
 			}
 
+		case "ctrl+r":
+			if m.currentSection == SectionContainers && m.currentTab == TabFiles {
+				cmds = append(cmds, m.loadContainerTabContent(true))
+			}
+
 		case "e":
 			if m.currentSection == SectionContainers && m.currentTab == TabFiles {
 				if m.currentFocus == FocusFilePaneLocal && len(m.localFiles) > m.selectedLocalIdx {
@@ -541,6 +915,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.editEnvForm = EditEnvForm{
 					ContainerID: c.ID,
 					EnvContent:  strings.Join(c.Env, "\n"),
+					CursorPos:   0,
 				}
 				m.activeModal = ModalEditEnv
 			} else if m.currentSection == SectionContainers && len(m.containers) > m.selectedIdx {
@@ -559,6 +934,9 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				}
 				m.formActiveField = 0
 				m.activeModal = ModalLimits
+			} else if m.currentSection == SectionCompose && len(m.compose) > m.selectedIdx {
+				st := m.compose[m.selectedIdx]
+				cmds = append(cmds, m.dockerService.ComposeLogsCmd(st.Name))
 			}
 
 		case "d":
@@ -568,12 +946,16 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					cf := m.containerFiles[m.selectedContIdx]
 					cPath := filepath.Join(m.containerPath, cf.Name)
 					cmds = append(cmds, m.dockerService.DownloadFromContainerCmd(c.ID, cPath, m.localPath))
+					cmds = append(cmds, m.setStatus(fmt.Sprintf("Downloading %s...", cf.Name)))
+					// Refresh local files after download
+					cmds = append(cmds, m.dockerService.FetchLocalFilesCmd(m.localPath))
+					cmds = append(cmds, m.setStatus(fmt.Sprintf("Downloaded %s", cf.Name)))
 				}
 			} else if m.currentSection == SectionContainers && m.currentTab == TabLogs && len(m.containers) > m.selectedIdx {
 				c := m.containers[m.selectedIdx]
 				m.saveLogForm = SaveLogForm{
 					ContainerID: c.ID,
-					Directory:   "./logs",
+					Directory:   userHomeDir(),
 					FileName:    fmt.Sprintf("%s.log", c.Name),
 				}
 				m.formActiveField = 0
@@ -611,6 +993,9 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					IsDangerous: true,
 				}
 				m.activeModal = ModalConfirm
+			} else if m.currentSection == SectionCompose && len(m.compose) > m.selectedIdx {
+				st := m.compose[m.selectedIdx]
+				cmds = append(cmds, m.dockerService.ComposeDownCmd(st.Name))
 			}
 
 		case "s":
@@ -618,7 +1003,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				c := m.containers[m.selectedIdx]
 				m.saveLogForm = SaveLogForm{
 					ContainerID: c.ID,
-					Directory:   ".",
+					Directory:   userHomeDir(),
 					FileName:    fmt.Sprintf("%s.env", c.Name),
 				}
 				m.formActiveField = 0
@@ -635,12 +1020,28 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				}
 				m.formActiveField = 0
 				m.activeModal = ModalScaleCompose
+			} else if m.currentSection == SectionImages && len(m.images) > m.selectedIdx {
+				img := m.images[m.selectedIdx]
+				safe := strings.NewReplacer("/", "_", ":", "_", " ", "_").Replace(img.Tag)
+				fileName := normalizeUserPath(filepath.Join(".", safe+".tar"))
+				cmds = append(cmds, m.dockerService.SaveImageCmd(img.ID, fileName))
+				cmds = append(cmds, m.setStatus(fmt.Sprintf("Saving image to %s...", fileName)))
 			}
 
 		case "t":
 			if m.currentSection == SectionContainers && len(m.containers) > m.selectedIdx {
 				c := m.containers[m.selectedIdx]
 				cmds = append(cmds, m.dockerService.StopContainerCmd(c.ID))
+			}
+
+		case "R":
+			if m.currentSection == SectionContainers && len(m.containers) > m.selectedIdx {
+				c := m.containers[m.selectedIdx]
+				cmds = append(cmds, m.dockerService.RestartContainerCmd(c.ID))
+				cmds = append(cmds, m.setStatus(fmt.Sprintf("Restarting container %s...", c.Name)))
+			} else if m.currentSection == SectionCompose && len(m.compose) > m.selectedIdx {
+				st := m.compose[m.selectedIdx]
+				cmds = append(cmds, m.dockerService.ComposeRestartCmd(st.Name))
 			}
 
 		case "p":
@@ -651,7 +1052,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			} else if m.currentSection == SectionSystem {
 				m.confirmData = ConfirmModalData{
 					Title:       "Prune System",
-					Message:     "This will remove all stopped containers and unused networks.",
+					Message:     "This will remove stopped containers, unused networks and images older than 24h. Volumes are preserved (no -v).",
 					Action:      ActionPruneSystem,
 					TargetID:    "system",
 					TargetName:  "System Prune",
@@ -666,6 +1067,14 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				cmds = append(cmds, cmd)
 			}
 
+		case "r":
+			// Reverse the sort direction of the current list (or toggle via a
+			// column header click with the mouse — see hitTest).
+			if m.currentSection != SectionSystem {
+				m.toggleSortDir(m.currentSection)
+				m.clampSelection(m.getCurrentSectionListLength())
+			}
+
 		case "c":
 			m.formActiveField = 0
 			if m.currentSection == SectionContainers {
@@ -674,6 +1083,18 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.activeModal = ModalCreateNetwork
 			} else if m.currentSection == SectionVolumes {
 				m.activeModal = ModalCreateVolume
+			} else if m.currentSection == SectionSystem {
+				m.cleanupForm = CleanupForm{
+					ReservedSpace:      "5g",
+					BuildCacheMaxAge:   "168h",
+					Until:              "24h",
+					RunBuildxReserve:   true,
+					RunBuildxUntil:     true,
+					RunSystemPrune:     true,
+					RunContainersPrune: true,
+					RunComposeDown:     true,
+				}
+				m.activeModal = ModalCleanup
 			}
 		}
 	}
@@ -681,17 +1102,545 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	return m, tea.Batch(cmds...)
 }
 
+// formField links a label/placeholder to a string field of a form struct so
+// the generic text-input machinery can read and write values without a
+// per-modal switch.
+type formField struct {
+	label       string
+	placeholder string
+	value       *string
+}
+
+func (m *Model) formFields() []formField {
+	switch m.activeModal {
+	case ModalRunContainer:
+		return []formField{
+			{"Image Name:*", "e.g. nginx:latest", &m.runForm.ImageName},
+			{"Container Name:", "optional", &m.runForm.ContainerName},
+			{"Ports (e.g. 8080:80):", "", &m.runForm.PortBindings},
+			{"Env Vars (A=1,B=2):", "", &m.runForm.EnvVars},
+			{"Volumes (host:cont):", "", &m.runForm.VolumeMount},
+		}
+	case ModalCreateNetwork:
+		return []formField{
+			{"Name:*", "my-net", &m.createNetForm.Name},
+			{"Driver:", "bridge", &m.createNetForm.Driver},
+			{"Subnet:", "172.20.0.0/16", &m.createNetForm.Subnet},
+		}
+	case ModalCreateVolume:
+		return []formField{
+			{"Name:*", "my-vol", &m.createVolForm.Name},
+			{"Driver:", "local", &m.createVolForm.Driver},
+		}
+	case ModalLimits:
+		return []formField{
+			{"CPU Limit (cores):", "1.0", &m.limitsForm.CPUInput},
+			{"Memory Limit:", "512M", &m.limitsForm.MemoryInput},
+		}
+	case ModalSaveLog:
+		return []formField{
+			{"Directory:*", "~/logs or /abs/path", &m.saveLogForm.Directory},
+			{"File Name:*", "container.log", &m.saveLogForm.FileName},
+		}
+	case ModalPullImage:
+		return []formField{
+			{"Image Name:*", "nginx:latest", &m.pullImageForm.ImageName},
+		}
+	case ModalScaleCompose:
+		return []formField{
+			{"Stack Name:", "", &m.scaleComposeForm.StackName},
+			{"Service Name:", "", &m.scaleComposeForm.ServiceName},
+			{"Replicas:", "1", &m.scaleComposeForm.Replicas},
+		}
+	case ModalMoveFile:
+		return []formField{
+			{"New Name:*", "file.txt", &m.moveFileForm.NewName},
+		}
+	}
+	return nil
+}
+
+func buildModalInputs(fields []formField) []textinput.Model {
+	inputs := make([]textinput.Model, 0, len(fields))
+	for _, f := range fields {
+		ti := textinput.New()
+		ti.SetValue(*f.value)
+		ti.Placeholder = f.placeholder
+		ti.Width = 50
+		inputs = append(inputs, ti)
+	}
+	if len(inputs) > 0 {
+		inputs[0].Focus()
+	}
+	return inputs
+}
+
+func newModalTextArea(content string) textarea.Model {
+	ta := textarea.New()
+	ta.SetValue(content)
+	ta.SetWidth(70)
+	ta.SetHeight(18)
+	ta.Focus()
+	ta.KeyMap.InsertNewline = key.NewBinding(key.WithKeys("ctrl+enter"), key.WithKeys("shift+enter"))
+	return ta
+}
+
+func (m *Model) isTextInputModal() bool {
+	switch m.activeModal {
+	case ModalRunContainer, ModalCreateNetwork, ModalCreateVolume, ModalLimits,
+		ModalSaveLog, ModalPullImage, ModalScaleCompose, ModalMoveFile:
+		return true
+	}
+	return false
+}
+
+func (m *Model) isTextAreaModal() bool {
+	return m.activeModal == ModalEditEnv || m.activeModal == ModalEditFile
+}
+
+func (m *Model) initModalInputs() {
+	m.formActiveField = 0
+	m.lastModalInit = m.activeModal
+	if fields := m.formFields(); fields != nil {
+		m.modalInputs = buildModalInputs(fields)
+		m.modalTextArea = textarea.Model{}
+		return
+	}
+	if m.isTextAreaModal() {
+		content := ""
+		if m.activeModal == ModalEditEnv {
+			content = m.editEnvForm.EnvContent
+		} else if m.activeModal == ModalEditFile {
+			content = m.editFileForm.Content
+		}
+		m.modalTextArea = newModalTextArea(content)
+		m.modalInputs = nil
+	}
+}
+
+func (m *Model) syncInputsToForm() {
+	fields := m.formFields()
+	for i := range fields {
+		if i < len(m.modalInputs) {
+			*fields[i].value = m.modalInputs[i].Value()
+		}
+	}
+}
+
+func (m *Model) handleFormModalKeys(msg tea.KeyMsg) tea.Cmd {
+	key := msg.String()
+	switch key {
+	case "tab", "down":
+		if len(m.modalInputs) > 0 {
+			m.modalInputs[m.formActiveField].Blur()
+			m.formActiveField = (m.formActiveField + 1) % len(m.modalInputs)
+			m.modalInputs[m.formActiveField].Focus()
+		}
+		return nil
+	case "up":
+		if len(m.modalInputs) > 0 {
+			m.modalInputs[m.formActiveField].Blur()
+			m.formActiveField = (m.formActiveField - 1 + len(m.modalInputs)) % len(m.modalInputs)
+			m.modalInputs[m.formActiveField].Focus()
+		}
+		return nil
+	case "enter":
+		m.syncInputsToForm()
+		return m.submitModal()
+	case "esc":
+		m.activeModal = ModalNone
+		m.modalInputs = nil
+		m.lastModalInit = ModalNone
+		return nil
+	default:
+		if len(m.modalInputs) > 0 {
+			var cmd tea.Cmd
+			m.modalInputs[m.formActiveField], cmd = m.modalInputs[m.formActiveField].Update(msg)
+			m.syncInputsToForm()
+			return cmd
+		}
+		return nil
+	}
+}
+
+func (m *Model) handleTextAreaModalKeys(msg tea.KeyMsg) tea.Cmd {
+	key := msg.String()
+	switch key {
+	case "enter", "ctrl+enter":
+		return m.submitTextArea()
+	}
+	var cmd tea.Cmd
+	m.modalTextArea, cmd = m.modalTextArea.Update(msg)
+	return cmd
+}
+
+// focusModalField blurs all inputs and focuses the one at index i. It lazily
+// initializes the inputs if the modal was just opened.
+func (m *Model) focusModalField(i int) {
+	if i < 0 {
+		return
+	}
+	if m.lastModalInit != m.activeModal {
+		m.initModalInputs()
+	}
+	if i >= len(m.modalInputs) {
+		return
+	}
+	for j := range m.modalInputs {
+		m.modalInputs[j].Blur()
+	}
+	m.formActiveField = i
+	m.modalInputs[i].Focus()
+}
+
+// handleMouseMsg routes mouse input to the appropriate UI region. The
+// container/list layout is fixed: terminal row 0 is the app header, row 1 the
+// panel borders, row 2 the first content line. For container tabs the content
+// starts with the tab bar (row 2) + a blank margin (row 3) + the table header
+// (rows 4-5), so data rows begin at terminal row 6. Plain list sections
+// (images/networks/volumes/compose) have no tab bar, so their data rows begin
+// at row 4.
+func (m *Model) handleMouseMsg(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
+	var cmds []tea.Cmd
+
+	// Mouse wheel (and any non-left button) is forwarded to the active
+	// scrollable viewport so logs / inspect panes can be scrolled with the
+	// wheel. This also prevents a stray container selection while scrolling.
+	if msg.Button != tea.MouseButtonLeft {
+		switch {
+		case m.activeModal == ModalInspect || m.activeModal == ModalViewFile:
+			m.inspectViewport, _ = m.inspectViewport.Update(msg)
+		case m.currentSection == SectionContainers && m.currentTab == TabLogs && m.currentFocus == FocusWorkspace:
+			m.logsViewport, _ = m.logsViewport.Update(msg)
+		}
+		return m, tea.Batch(cmds...)
+	}
+	if msg.Action != tea.MouseActionPress {
+		return m, tea.Batch(cmds...)
+	}
+
+	x, y := msg.X, msg.Y
+	layout := m.computeLayout()
+
+	if m.activeModal != ModalNone {
+		m.handleModalMouse(x, y)
+		return m, tea.Batch(cmds...)
+	}
+
+	// Sidebar: each section occupies two terminal rows (item + blank line),
+	// starting at terminal row 2.
+	if x < layout.SidebarWidth {
+		secIdx := (y - 2) / 2
+		if secIdx >= 0 && secIdx <= 5 {
+			m.currentSection = Section(secIdx)
+			m.currentFocus = FocusSidebar
+			m.selectedIdx = 0
+			cmds = append(cmds, m.refreshCurrentSectionCmd())
+		}
+		return m, tea.Batch(cmds...)
+	}
+
+	wx := x - layout.SidebarWidth - 2 // workspace content x (after border + padding)
+
+	if m.currentSection == SectionContainers {
+		// Container tabs sit on terminal row 2.
+		if y == 2 {
+			m.handleContainerTabClick(wx)
+			return m, tea.Batch(cmds...)
+		}
+		switch m.currentTab {
+		case TabDetails:
+			if idx := m.visibleListIndex(len(m.containers), y, 6); idx >= 0 {
+				m.currentFocus = FocusWorkspace
+				m.selectedIdx = idx
+				m.refreshSelectedContainerID()
+				m.clampSelection(len(m.containers))
+				cmds = append(cmds, m.loadContainerTabContentCmd())
+			}
+		case TabTop:
+			if idx := m.visibleListIndex(len(m.activeProcesses), y, 6); idx >= 0 {
+				m.currentFocus = FocusWorkspace
+				m.selectedProcIdx = idx
+			}
+		case TabFiles:
+			paneWidth := (layout.WorkspaceWidth - 4) / 2
+			if wx < paneWidth {
+				m.currentFocus = FocusFilePaneLocal
+				if idx := m.visibleListIndex(len(m.localFiles), y, 6); idx >= 0 {
+					m.selectedLocalIdx = idx
+				}
+			} else {
+				m.currentFocus = FocusFilePaneContainer
+				if idx := m.visibleListIndex(len(m.containerFiles), y, 6); idx >= 0 {
+					m.selectedContIdx = idx
+				}
+			}
+		default:
+			m.currentFocus = FocusWorkspace
+		}
+		return m, tea.Batch(cmds...)
+	}
+
+	// Plain list sections: table header occupies rows 2-3, data rows from 4.
+	n := 0
+	switch m.currentSection {
+	case SectionImages:
+		n = len(m.images)
+	case SectionNetworks:
+		n = len(m.networks)
+	case SectionVolumes:
+		n = len(m.volumes)
+	case SectionCompose:
+		n = len(m.compose)
+	}
+	if idx := m.visibleListIndex(n, y, 4); idx >= 0 {
+		m.currentFocus = FocusWorkspace
+		m.selectedIdx = idx
+	}
+	return m, tea.Batch(cmds...)
+}
+
+// visibleListIndex maps a terminal row inside a table to the corresponding
+// item index, accounting for the list's current scroll offset. dataTop is the
+// terminal row of the first visible data row. It returns -1 when the click is
+// above the data area or outside the list bounds.
+func (m *Model) visibleListIndex(total, y, dataTop int) int {
+	if total <= 0 || y < dataTop {
+		return -1
+	}
+	maxLines := m.tableView.height - 2
+	if maxLines < 1 {
+		maxLines = 10
+	}
+	startIdx := calculateScrollOffset(m.selectedIdx, total, maxLines)
+	idx := startIdx + (y - dataTop)
+	if idx < 0 || idx >= total {
+		return -1
+	}
+	return idx
+}
+
+// handleContainerTabClick selects the container tab whose rendered label
+// contains the workspace-content-relative x coordinate.
+func (m *Model) handleContainerTabClick(wx int) {
+	if wx < 0 {
+		return
+	}
+	tabs := []ContainerTab{TabDetails, TabLogs, TabTop, TabFiles, TabEnv}
+	pos := 0
+	for _, t := range tabs {
+		var w int
+		if t == m.currentTab {
+			w = lipgloss.Width(m.styles.TabActive.Render(t.String()))
+		} else {
+			w = lipgloss.Width(m.styles.TabInactive.Render(t.String()))
+		}
+		if wx >= pos && wx < pos+w {
+			m.currentTab = t
+			return
+		}
+		pos += w + 1
+	}
+}
+
+// handleModalMouse handles clicks inside an open modal. Confirm modals get
+// distinct Confirm/Cancel halves; text-input modals focus the clicked field.
+func (m *Model) handleModalMouse(x, y int) {
+	switch m.activeModal {
+	case ModalConfirm:
+		if x < m.termWidth/2 {
+			m.confirmData.ActiveButton = 0
+			m.activeModal = ModalNone
+			m.executeConfirmAction()
+		} else {
+			m.confirmData.ActiveButton = 1
+			m.activeModal = ModalNone
+		}
+	case ModalRunContainer, ModalCreateNetwork, ModalCreateVolume, ModalLimits,
+		ModalSaveLog, ModalPullImage, ModalScaleCompose, ModalMoveFile:
+		if m.lastModalInit != m.activeModal {
+			m.initModalInputs()
+		}
+		n := len(m.modalInputs)
+		if n == 0 {
+			return
+		}
+		// The form content is vertically centered. It is composed of: a title
+		// line, a blank line, the N field lines, a blank line and the hint
+		// line, i.e. N+4 lines total.
+		boxTop := (m.termHeight - (n + 4)) / 2
+		fieldTop := boxTop + 2
+		if y >= fieldTop && y < fieldTop+n {
+			m.focusModalField(y - fieldTop)
+		}
+	case ModalEditFile, ModalEditEnv:
+		// Focus the textarea so keyboard editing works after a mouse click.
+		if m.lastModalInit != m.activeModal {
+			m.initModalInputs()
+		}
+		m.modalTextArea.Focus()
+	}
+}
+
+// executeConfirmAction performs the action stored in confirmData (mirrors the
+// Enter/Confirm path of handleModalKeys for the ModalConfirm case).
+func (m *Model) executeConfirmAction() tea.Cmd {
+	switch m.confirmData.Action {
+	case ActionRemoveContainer:
+		return m.dockerService.RemoveContainerCmd(m.confirmData.TargetID)
+	case ActionRemoveImage:
+		return m.dockerService.RemoveImageCmd(m.confirmData.TargetID)
+	case ActionRemoveVolume:
+		return m.dockerService.RemoveVolumeCmd(m.confirmData.TargetID)
+	case ActionPruneSystem:
+		return m.dockerService.PruneSystemCmd()
+	case ActionDeleteLocalFile:
+		return m.dockerService.DeleteLocalPathCmd(m.confirmData.TargetID)
+	case ActionDeleteContainerFile:
+		parts := strings.SplitN(m.confirmData.TargetID, ":", 2)
+		if len(parts) == 2 {
+			return m.dockerService.DeleteContainerPathCmd(parts[0], parts[1])
+		}
+	case ActionKillProcess:
+		if len(m.containers) > m.selectedIdx {
+			c := m.containers[m.selectedIdx]
+			return m.dockerService.KillContainerProcessCmd(c.ID, m.confirmData.TargetID)
+		}
+	}
+	return nil
+}
+
+func (m *Model) submitModal() tea.Cmd {
+	switch m.activeModal {
+	case ModalRunContainer:
+		m.activeModal = ModalNone
+		m.modalInputs = nil
+		m.lastModalInit = ModalNone
+		return m.dockerService.RunContainerCmd(m.runForm)
+	case ModalCreateNetwork:
+		m.activeModal = ModalNone
+		m.modalInputs = nil
+		m.lastModalInit = ModalNone
+		return m.dockerService.CreateNetworkCmd(m.createNetForm)
+	case ModalCreateVolume:
+		m.activeModal = ModalNone
+		m.modalInputs = nil
+		m.lastModalInit = ModalNone
+		return m.dockerService.CreateVolumeCmd(m.createVolForm)
+	case ModalLimits:
+		m.activeModal = ModalNone
+		m.modalInputs = nil
+		m.lastModalInit = ModalNone
+		return m.dockerService.UpdateContainerLimitsCmd(m.limitsForm, m.systemStats.TotalMemory)
+	case ModalSaveLog:
+		m.activeModal = ModalNone
+		m.modalInputs = nil
+		m.lastModalInit = ModalNone
+		expandedDir := normalizeUserPath(m.saveLogForm.Directory)
+		expandedFile := normalizeUserPath(m.saveLogForm.FileName)
+		fullPath := filepath.Join(expandedDir, expandedFile)
+		return m.dockerService.SaveContainerLogsToFileCmd(m.saveLogForm.ContainerID, fullPath)
+	case ModalPullImage:
+		m.activeModal = ModalNone
+		m.modalInputs = nil
+		m.lastModalInit = ModalNone
+		return m.dockerService.PullImageCmd(m.pullImageForm)
+	case ModalScaleCompose:
+		m.activeModal = ModalNone
+		m.modalInputs = nil
+		m.lastModalInit = ModalNone
+		return m.dockerService.ScaleComposeServiceCmd(m.scaleComposeForm)
+	case ModalMoveFile:
+		m.activeModal = ModalNone
+		m.modalInputs = nil
+		m.lastModalInit = ModalNone
+		oldName := filepath.Base(m.moveFileForm.OldPath)
+		newName := m.moveFileForm.NewName
+		cmd := m.dockerService.RenameLocalPathCmd(normalizeUserPath(m.moveFileForm.OldPath), newName)
+		statusMsg := m.setStatus(fmt.Sprintf("Moved %s → %s", oldName, newName))
+		// Refresh the appropriate pane after move
+		if m.moveFileForm.IsContainer {
+			if len(m.containers) > m.selectedIdx {
+				c := m.containers[m.selectedIdx]
+				return tea.Batch(cmd, m.dockerService.ListContainerDirCmd(c.ID, m.containerPath), statusMsg)
+			}
+			return tea.Batch(cmd, statusMsg)
+		}
+		return tea.Batch(cmd, m.dockerService.FetchLocalFilesCmd(m.localPath), statusMsg)
+	}
+	return nil
+}
+
+func (m *Model) submitTextArea() tea.Cmd {
+	switch m.activeModal {
+	case ModalEditEnv:
+		m.activeModal = ModalNone
+		m.modalTextArea = textarea.Model{}
+		m.lastModalInit = ModalNone
+		content := m.modalTextArea.Value()
+		if len(m.containers) > m.selectedIdx {
+			c := m.containers[m.selectedIdx]
+			fileName := fmt.Sprintf("%s.env", c.Name)
+			if err := os.WriteFile(fileName, []byte(strings.TrimSpace(content)), 0644); err != nil {
+				return func() tea.Msg { return ActionResultMsg{Err: fmt.Errorf("failed to save env: %w", err)} }
+			}
+			return func() tea.Msg { return ActionResultMsg{Message: "Environment saved to " + fileName} }
+		}
+		return func() tea.Msg { return ActionResultMsg{Message: "No container selected; environment not saved"} }
+	case ModalEditFile:
+		m.activeModal = ModalNone
+		m.modalTextArea = textarea.Model{}
+		m.lastModalInit = ModalNone
+		cID := ""
+		if m.editFileForm.IsContainer && len(m.containers) > m.selectedIdx {
+			cID = m.containers[m.selectedIdx].ID
+		}
+		return m.dockerService.SaveFileContentCmd(m.editFileForm.FilePath, m.modalTextArea.Value(), m.editFileForm.IsContainer, cID)
+	}
+	return nil
+}
+
 func (m *Model) handleModalKeys(msg tea.KeyMsg) tea.Cmd {
 	key := msg.String()
 
 	if key == "esc" {
 		m.activeModal = ModalNone
+		m.modalInputs = nil
+		m.modalTextArea = textarea.Model{}
+		m.lastModalInit = ModalNone
 		return nil
+	}
+
+	if m.isTextInputModal() {
+		if m.lastModalInit != m.activeModal {
+			m.initModalInputs()
+		}
+		return m.handleFormModalKeys(msg)
+	}
+	if m.isTextAreaModal() {
+		if m.lastModalInit != m.activeModal {
+			m.initModalInputs()
+		}
+		return m.handleTextAreaModalKeys(msg)
 	}
 
 	switch m.activeModal {
 	case ModalConfirm:
-		if key == "enter" || key == "y" {
+		switch key {
+		case "left", "h", "right", "l":
+			if m.confirmData.ActiveButton == 0 {
+				m.confirmData.ActiveButton = 1
+			} else {
+				m.confirmData.ActiveButton = 0
+			}
+		case "n":
+			m.confirmData.ActiveButton = 1
+			m.activeModal = ModalNone
+		case "enter", "y":
+			if m.confirmData.ActiveButton == 1 {
+				m.activeModal = ModalNone
+				return nil
+			}
 			m.activeModal = ModalNone
 			switch m.confirmData.Action {
 			case ActionRemoveContainer:
@@ -703,11 +1652,13 @@ func (m *Model) handleModalKeys(msg tea.KeyMsg) tea.Cmd {
 			case ActionPruneSystem:
 				return m.dockerService.PruneSystemCmd()
 			case ActionDeleteLocalFile:
-				return m.dockerService.DeleteLocalPathCmd(m.confirmData.TargetID)
+				cmd := m.dockerService.DeleteLocalPathCmd(m.confirmData.TargetID)
+				return tea.Batch(cmd, m.dockerService.FetchLocalFilesCmd(m.localPath))
 			case ActionDeleteContainerFile:
 				parts := strings.SplitN(m.confirmData.TargetID, ":", 2)
 				if len(parts) == 2 {
-					return m.dockerService.DeleteContainerPathCmd(parts[0], parts[1])
+					cmd := m.dockerService.DeleteContainerPathCmd(parts[0], parts[1])
+					return tea.Batch(cmd, m.dockerService.ListContainerDirCmd(parts[0], filepath.Dir(parts[1])))
 				}
 			case ActionKillProcess:
 				if len(m.containers) > m.selectedIdx {
@@ -715,8 +1666,6 @@ func (m *Model) handleModalKeys(msg tea.KeyMsg) tea.Cmd {
 					return m.dockerService.KillContainerProcessCmd(c.ID, m.confirmData.TargetID)
 				}
 			}
-		} else if key == "n" {
-			m.activeModal = ModalNone
 		}
 
 	case ModalSelectContainer:
@@ -731,8 +1680,39 @@ func (m *Model) handleModalKeys(msg tea.KeyMsg) tea.Cmd {
 			}
 		case "enter":
 			m.selectedIdx = m.modalContainerSelect
+			if m.selectedIdx >= 0 && m.selectedIdx < len(m.containers) {
+				m.selectedContainerID = m.containers[m.selectedIdx].ID
+			}
 			m.activeModal = ModalNone
 			return m.loadContainerTabContentCmd()
+		}
+
+	case ModalCleanup:
+		switch key {
+		case "tab", "down":
+			m.formActiveField = (m.formActiveField + 1) % 9
+		case "up":
+			m.formActiveField = (m.formActiveField + 8) % 9
+		case "enter":
+			return m.executeCleanup()
+		case "space":
+			if m.formActiveField >= 4 {
+				m.toggleCleanupField()
+			} else {
+				m.updateFormField(&m.cleanupForm.ProjectName, &m.cleanupForm.ReservedSpace, &m.cleanupForm.BuildCacheMaxAge, &m.cleanupForm.Until, nil, " ", false)
+			}
+		case "backspace":
+			if m.formActiveField <= 3 {
+				m.updateFormField(&m.cleanupForm.ProjectName, &m.cleanupForm.ReservedSpace, &m.cleanupForm.BuildCacheMaxAge, &m.cleanupForm.Until, nil, "", true)
+			}
+		default:
+			if len([]rune(key)) == 1 && m.formActiveField <= 3 {
+				char := key
+				if key == "space" {
+					char = " "
+				}
+				m.updateFormField(&m.cleanupForm.ProjectName, &m.cleanupForm.ReservedSpace, &m.cleanupForm.BuildCacheMaxAge, &m.cleanupForm.Until, nil, char, false)
+			}
 		}
 
 	case ModalInspect, ModalViewFile:
@@ -745,20 +1725,103 @@ func (m *Model) handleModalKeys(msg tea.KeyMsg) tea.Cmd {
 		return vpCmd
 
 	case ModalEditEnv:
-		if key == "enter" {
+		switch key {
+		case "enter":
+			// Persist the edited environment variables to a <container>.env file
+			// on disk (the in-memory copy is overwritten by the next refresh).
 			m.activeModal = ModalNone
 			if len(m.containers) > m.selectedIdx {
-				m.containers[m.selectedIdx].Env = strings.Split(m.editEnvForm.EnvContent, "\n")
+				c := m.containers[m.selectedIdx]
+				fileName := fmt.Sprintf("%s.env", c.Name)
+				if err := os.WriteFile(fileName, []byte(strings.TrimSpace(m.editEnvForm.EnvContent)), 0644); err != nil {
+					return func() tea.Msg {
+						return ActionResultMsg{Err: fmt.Errorf("failed to save env: %w", err)}
+					}
+				}
+				return func() tea.Msg {
+					return ActionResultMsg{Message: "Environment saved to " + fileName}
+				}
 			}
 			return func() tea.Msg {
-				return ActionResultMsg{Message: "Environment variables updated locally"}
+				return ActionResultMsg{Message: "No container selected; environment not saved"}
 			}
-		} else if key == "backspace" {
-			if len(m.editEnvForm.EnvContent) > 0 {
-				m.editEnvForm.EnvContent = m.editEnvForm.EnvContent[:len(m.editEnvForm.EnvContent)-1]
+		case "ctrl+enter":
+			// Insert newline at cursor position
+			content := []rune(m.editEnvForm.EnvContent)
+			if m.editEnvForm.CursorPos > len(content) {
+				m.editEnvForm.CursorPos = len(content)
 			}
-		} else if len([]rune(key)) == 1 {
-			m.editEnvForm.EnvContent += key
+			before := string(content[:m.editEnvForm.CursorPos])
+			after := string(content[m.editEnvForm.CursorPos:])
+			m.editEnvForm.EnvContent = before + "\n" + after
+			m.editEnvForm.CursorPos++
+		case "backspace":
+			// Delete character before cursor
+			if m.editEnvForm.CursorPos > 0 {
+				content := []rune(m.editEnvForm.EnvContent)
+				if m.editEnvForm.CursorPos > len(content) {
+					m.editEnvForm.CursorPos = len(content)
+				}
+				before := string(content[:m.editEnvForm.CursorPos-1])
+				after := string(content[m.editEnvForm.CursorPos:])
+				m.editEnvForm.EnvContent = before + after
+				m.editEnvForm.CursorPos--
+			}
+		case "delete":
+			// Delete character at cursor
+			content := []rune(m.editEnvForm.EnvContent)
+			if m.editEnvForm.CursorPos < len(content) {
+				before := string(content[:m.editEnvForm.CursorPos])
+				after := string(content[m.editEnvForm.CursorPos+1:])
+				m.editEnvForm.EnvContent = before + after
+			}
+		case "left":
+			// Move cursor left
+			if m.editEnvForm.CursorPos > 0 {
+				m.editEnvForm.CursorPos--
+			}
+		case "right":
+			// Move cursor right
+			content := []rune(m.editEnvForm.EnvContent)
+			if m.editEnvForm.CursorPos < len(content) {
+				m.editEnvForm.CursorPos++
+			}
+		case "up":
+			// Move cursor up one line
+			m.editEnvForm.CursorPos = m.getCursorPosUp(m.editEnvForm.EnvContent, m.editEnvForm.CursorPos)
+		case "down":
+			// Move cursor down one line
+			m.editEnvForm.CursorPos = m.getCursorPosDown(m.editEnvForm.EnvContent, m.editEnvForm.CursorPos)
+		case "home":
+			// Move cursor to beginning of line
+			content := []rune(m.editEnvForm.EnvContent)
+			if m.editEnvForm.CursorPos > len(content) {
+				m.editEnvForm.CursorPos = len(content)
+			}
+			// Find beginning of current line
+			lineStart := m.getLineStart(m.editEnvForm.EnvContent, m.editEnvForm.CursorPos)
+			m.editEnvForm.CursorPos = lineStart
+		case "end":
+			// Move cursor to end of line
+			content := []rune(m.editEnvForm.EnvContent)
+			if m.editEnvForm.CursorPos > len(content) {
+				m.editEnvForm.CursorPos = len(content)
+			}
+			// Find end of current line
+			lineEnd := m.getLineEnd(m.editEnvForm.EnvContent, m.editEnvForm.CursorPos)
+			m.editEnvForm.CursorPos = lineEnd
+		default:
+			if len([]rune(key)) == 1 {
+				// Insert character at cursor position
+				content := []rune(m.editEnvForm.EnvContent)
+				if m.editEnvForm.CursorPos > len(content) {
+					m.editEnvForm.CursorPos = len(content)
+				}
+				before := string(content[:m.editEnvForm.CursorPos])
+				after := string(content[m.editEnvForm.CursorPos:])
+				m.editEnvForm.EnvContent = before + key + after
+				m.editEnvForm.CursorPos++
+			}
 		}
 
 	case ModalEditFile:
@@ -780,7 +1843,7 @@ func (m *Model) handleModalKeys(msg tea.KeyMsg) tea.Cmd {
 	case ModalMoveFile:
 		if key == "enter" {
 			m.activeModal = ModalNone
-			return m.dockerService.RenameLocalPathCmd(m.moveFileForm.OldPath, m.moveFileForm.NewName)
+			return m.dockerService.RenameLocalPathCmd(normalizeUserPath(m.moveFileForm.OldPath), m.moveFileForm.NewName)
 		} else if key == "backspace" {
 			if len(m.moveFileForm.NewName) > 0 {
 				m.moveFileForm.NewName = m.moveFileForm.NewName[:len(m.moveFileForm.NewName)-1]
@@ -810,7 +1873,9 @@ func (m *Model) handleModalKeys(msg tea.KeyMsg) tea.Cmd {
 			m.formActiveField = (m.formActiveField + 1) % 2
 		case "enter":
 			m.activeModal = ModalNone
-			fullPath := filepath.Join(m.saveLogForm.Directory, m.saveLogForm.FileName)
+			expandedDir := normalizeUserPath(m.saveLogForm.Directory)
+			expandedFileName := normalizeUserPath(m.saveLogForm.FileName)
+			fullPath := filepath.Join(expandedDir, expandedFileName)
 			return m.dockerService.SaveContainerLogsToFileCmd(m.saveLogForm.ContainerID, fullPath)
 		case "backspace":
 			m.updateFormField(&m.saveLogForm.Directory, &m.saveLogForm.FileName, nil, nil, nil, "", true)
@@ -942,6 +2007,50 @@ func (m *Model) updateFormField(f1, f2, f3, f4, f5 *string, char string, backspa
 	}
 }
 
+func (m *Model) toggleCleanupField() {
+	switch m.formActiveField {
+	case 4:
+		m.cleanupForm.RunBuildxReserve = !m.cleanupForm.RunBuildxReserve
+	case 5:
+		m.cleanupForm.RunBuildxUntil = !m.cleanupForm.RunBuildxUntil
+	case 6:
+		m.cleanupForm.RunSystemPrune = !m.cleanupForm.RunSystemPrune
+	case 7:
+		m.cleanupForm.RunContainersPrune = !m.cleanupForm.RunContainersPrune
+	case 8:
+		m.cleanupForm.RunComposeDown = !m.cleanupForm.RunComposeDown
+	}
+}
+
+func (m *Model) executeCleanup() tea.Cmd {
+	m.activeModal = ModalNone
+	f := m.cleanupForm
+	var cmds []tea.Cmd
+
+	if f.RunBuildxReserve {
+		cmds = append(cmds, m.dockerService.BuildxPruneReserveCmd(f.ReservedSpace))
+	}
+	if f.RunBuildxUntil {
+		cmds = append(cmds, m.dockerService.BuildxPruneUntilCmd(f.BuildCacheMaxAge))
+	}
+	if f.RunSystemPrune {
+		cmds = append(cmds, m.dockerService.SystemPruneUntilCmd(f.Until))
+	}
+	if f.RunContainersPrune {
+		cmds = append(cmds, m.dockerService.ContainersPruneUntilCmd(f.Until))
+	}
+	if f.RunComposeDown {
+		cmds = append(cmds, m.dockerService.ComposeDownPruneCmd(f.ProjectName, f.Until))
+	}
+
+	if len(cmds) == 0 {
+		return func() tea.Msg {
+			return ActionResultMsg{Message: "No cleanup tasks selected"}
+		}
+	}
+	return tea.Batch(cmds...)
+}
+
 func (m *Model) refreshCurrentSectionCmd() tea.Cmd {
 	switch m.currentSection {
 	case SectionContainers:
@@ -960,29 +2069,278 @@ func (m *Model) refreshCurrentSectionCmd() tea.Cmd {
 	return nil
 }
 
+// containerIndexBySelection resolves the container acting as the current
+// selection. It prefers the stable selectedContainerID so the choice does not
+// drift after a refresh or re-sort, falling back to the raw index.
+func (m *Model) containerIndexBySelection() int {
+	if m.selectedContainerID != "" {
+		for i, c := range m.containers {
+			if c.ID == m.selectedContainerID {
+				return i
+			}
+		}
+	}
+	return m.selectedIdx
+}
+
+// containerFileCacheKey builds the cache key for a container directory listing.
+func containerFileCacheKey(containerID, path string) string {
+	return containerID + "\x00" + path
+}
+
 func (m *Model) loadContainerTabContentCmd() tea.Cmd {
-	if len(m.containers) == 0 || m.selectedIdx >= len(m.containers) {
+	return m.loadContainerTabContent(false)
+}
+
+// loadContainerTabContent loads the content for the active container tab. When
+// force is false and a container directory listing is already cached for the
+// current (containerID, path), it is served from cache to avoid a redundant
+// `ls` exec round-trip (e.g. when toggling back to a previously viewed
+// container). force=true (ctrl+r) always re-fetches.
+func (m *Model) loadContainerTabContent(force bool) tea.Cmd {
+	idx := m.containerIndexBySelection()
+	if len(m.containers) == 0 || idx >= len(m.containers) {
 		return nil
 	}
-	c := m.containers[m.selectedIdx]
+	c := m.containers[idx]
+
+	if m.currentSection != SectionContainers {
+		return nil
+	}
+	// Only stop an active log stream when we are switching away from Logs;
+	// other tabs should still be loaded below.
+	if m.currentTab != TabLogs {
+		m.stopLogStream()
+	}
 
 	switch m.currentTab {
 	case TabDetails:
 		return m.dockerService.FetchContainerStatsCmd(c.ID)
 	case TabLogs:
-		return m.dockerService.FetchContainerLogsCmd(c.ID, c.Name)
+		return m.startLogStream(c.ID, c.Name)
 	case TabTop:
 		return m.dockerService.FetchContainerTopCmd(c.ID)
 	case TabFiles:
-		return tea.Batch(
-			m.dockerService.FetchLocalFilesCmd(m.localPath),
-			m.dockerService.FetchContainerFilesCmd(c.ID, m.containerPath),
-		)
+		var cmds []tea.Cmd
+		if !force {
+			if cached, ok := m.containerFileCache[containerFileCacheKey(c.ID, m.containerPath)]; ok {
+				m.containerFiles = cached
+				if len(m.localFiles) == 0 {
+					cmds = append(cmds, m.dockerService.FetchLocalFilesCmd(m.localPath))
+				}
+				return tea.Batch(cmds...)
+			}
+		}
+		// The container listing depends on the selected container + path, so it
+		// must be refreshed here. The local pane is host-side and only changes
+		// on local navigation (which already re-fetches it), so avoid scanning
+		// the host filesystem on every container selection / tab switch.
+		cmds = append(cmds, m.dockerService.ListContainerDirCmd(c.ID, m.containerPath))
+		if len(m.localFiles) == 0 {
+			cmds = append(cmds, m.dockerService.FetchLocalFilesCmd(m.localPath))
+		}
+		return tea.Batch(cmds...)
 	case TabEnv:
-		return nil
+		return m.dockerService.FetchContainerEnvCmd(c.ID)
 	}
 	return nil
 }
+
+// stopLogStream closes the active log stream's stop channel (if any), which
+// signals the reader goroutine to cancel its Docker request and exit.
+func (m *Model) stopLogStream() {
+	if m.logStopCh != nil {
+		select {
+		case <-m.logStopCh:
+		default:
+			close(m.logStopCh)
+		}
+		m.logStopCh = nil
+	}
+}
+
+func (m *Model) startLogStream(id, name string) tea.Cmd {
+	m.stopLogStream()
+	m.logGen++
+	gen := m.logGen
+	stop := make(chan struct{})
+	m.logStopCh = stop
+	return m.dockerService.StreamContainerLogsCmd(id, name, stop, gen)
+}
+
+// setLogsContent re-renders the gutter + colorized log lines into the viewport
+// and jumps to the bottom when following.
+func (m *Model) setLogsContent() {
+	content := m.renderLogLines()
+	m.logsViewport.SetContent(content)
+	m.activeLogs = content
+	if m.logFollow {
+		m.logsViewport.GotoBottom()
+	}
+}
+
+// setStatus sets a temporary status notification message.
+func (m *Model) setStatus(msg string) tea.Cmd {
+	return func() tea.Msg {
+		m.statusNotification = msg
+		return nil
+	}
+}
+
+func (m *Model) renderLogLines() string {
+	var b strings.Builder
+	curMatch := -1
+	if m.logSearchQuery != "" && len(m.logSearchMatches) > 0 {
+		curMatch = m.logSearchMatches[m.logSearchIdx]
+	}
+	for i, line := range m.logLines {
+		gutter := fmt.Sprintf("%5d ", i+1)
+		// Whole-line highlight for the active search match and for the
+		// user's current line, so they stand out at a glance.
+		if i == curMatch {
+			b.WriteString(m.styles.LogSearchHit.Render(gutter + colorizeLogLine(line, m.styles)))
+		} else if i == m.logCursorLine {
+			b.WriteString(m.styles.LogCursor.Render(gutter + colorizeLogLine(line, m.styles)))
+		} else {
+			b.WriteString(m.styles.LogGutter.Render(gutter))
+			if m.logSearchQuery != "" {
+				b.WriteString(m.renderLogLineWithSearch(line, m.logSearchQuery))
+			} else {
+				b.WriteString(colorizeLogLine(line, m.styles))
+			}
+		}
+		b.WriteString("\n")
+	}
+	return strings.TrimRight(b.String(), "\n")
+}
+
+// logLineRow returns the cumulative number of wrapped viewport rows above the
+// given logical line index. The gutter (gutterW chars) is rendered once per
+// logical line and the whole "gutter + text" string is wrapped by the viewport
+// at its own width, so the row count is ceil((gutterW + textWidth) / vpWidth).
+func (m *Model) logLineRow(lineIdx int) int {
+	vw := m.logsViewport.Width
+	if vw < 1 {
+		vw = 1
+	}
+	row := 0
+	for i := 0; i < lineIdx && i < len(m.logLines); i++ {
+		total := gutterW + lipgloss.Width(m.logLines[i])
+		rows := (total + vw - 1) / vw
+		if rows < 1 {
+			rows = 1
+		}
+		row += rows
+	}
+	return row
+}
+
+func (m *Model) gotoLogLine(n int) {
+	if n < 1 || n > len(m.logLines) {
+		return
+	}
+	height := m.logsViewport.Height
+	if height < 1 {
+		height = 1
+	}
+	target := m.logLineRow(n - 1)
+	maxRow := m.logLineRow(len(m.logLines))
+	// Center the target line vertically for easier reading.
+	target -= height / 2
+	if target > maxRow-height {
+		target = maxRow - height
+	}
+	if target < 0 {
+		target = 0
+	}
+	m.logsViewport.YOffset = target
+}
+
+// recomputeLogSearch rebuilds the list of matching line indices for the active
+// query over the current log buffer, clamping the active match index. The
+// viewport is left untouched so streaming updates don't yank the user's scroll.
+func (m *Model) recomputeLogSearch() {
+	if m.logSearchQuery == "" {
+		m.logSearchMatches = nil
+		return
+	}
+	q := m.logSearchQuery
+	m.logSearchMatches = nil
+	for i, line := range m.logLines {
+		if strings.Contains(strings.ToLower(line), q) {
+			m.logSearchMatches = append(m.logSearchMatches, i)
+		}
+	}
+	if m.logSearchIdx >= len(m.logSearchMatches) {
+		m.logSearchIdx = 0
+	}
+}
+
+// runLogSearch commits the typed query, recomputes matches and jumps to the
+// first one (if any), turning off follow mode.
+func (m *Model) runLogSearch() {
+	m.logSearchQuery = strings.ToLower(m.logSearchInput)
+	m.logSearchIdx = 0
+	m.recomputeLogSearch()
+	if len(m.logSearchMatches) > 0 {
+		m.logFollow = false
+		m.gotoLogLine(m.logSearchMatches[0] + 1)
+	}
+}
+
+// nextLogSearch moves to the next (dir=+1) or previous (dir=-1) match and jumps.
+func (m *Model) nextLogSearch(dir int) {
+	if len(m.logSearchMatches) == 0 {
+		return
+	}
+	m.logSearchIdx += dir
+	if m.logSearchIdx < 0 {
+		m.logSearchIdx = len(m.logSearchMatches) - 1
+	}
+	if m.logSearchIdx >= len(m.logSearchMatches) {
+		m.logSearchIdx = 0
+	}
+	m.logFollow = false
+	m.gotoLogLine(m.logSearchMatches[m.logSearchIdx] + 1)
+}
+
+// renderLogLineWithSearch colorizes a log line for severity and wraps every
+// case-insensitive occurrence of query in the search-highlight style.
+func (m *Model) renderLogLineWithSearch(line, query string) string {
+	lower := strings.ToLower(line)
+	ql := len(query)
+	if ql == 0 {
+		return colorizeLogLine(line, m.styles)
+	}
+	var b strings.Builder
+	start := 0
+	for {
+		idx := strings.Index(lower[start:], query)
+		if idx < 0 {
+			b.WriteString(colorizeLogLine(line[start:], m.styles))
+			break
+		}
+		abs := start + idx
+		if idx > 0 {
+			b.WriteString(colorizeLogLine(line[start:abs], m.styles))
+		}
+		b.WriteString(m.styles.LogSearchHit.Render(line[abs : abs+ql]))
+		start = abs + ql
+	}
+	return b.String()
+}
+
+func listenLogStream(ch <-chan LogChunkMsg) tea.Cmd {
+	return func() tea.Msg {
+		msg, ok := <-ch
+		if !ok {
+			return LogStreamEndedMsg{}
+		}
+		return msg
+	}
+}
+
+const gutterW = 6
 
 func (m *Model) triggerInspectForSelected() tea.Cmd {
 	switch m.currentSection {
@@ -1005,6 +2363,11 @@ func (m *Model) triggerInspectForSelected() tea.Cmd {
 		if len(m.volumes) > m.selectedIdx {
 			vol := m.volumes[m.selectedIdx]
 			return m.dockerService.InspectObjectCmd("Volume: "+vol.Name, "volume", vol.Name)
+		}
+	case SectionCompose:
+		if len(m.compose) > m.selectedIdx {
+			st := m.compose[m.selectedIdx]
+			return m.dockerService.ComposeInspectCmd(st.Name)
 		}
 	}
 	return nil
@@ -1038,6 +2401,286 @@ func (m *Model) clampSelection(length int) {
 	}
 }
 
+// updateCounts derives the sidebar counters from the slices already loaded
+// into the model. This avoids re-querying the Docker API on every 3s stats
+// tick just to recompute the numbers.
+func (m *Model) updateCounts() {
+	m.counts = SidebarCounts{
+		Containers: len(m.containers),
+		Images:     len(m.images),
+		Networks:   len(m.networks),
+		Volumes:    len(m.volumes),
+		Compose:    len(m.compose),
+		System:     1,
+	}
+}
+
+// applySort reorders the slice for the given section according to its saved
+// SortState. Sorting on load (rather than letting the API order drift) keeps
+// the highlight stable across refreshes.
+func (m *Model) applySort(sec Section) {
+	switch sec {
+	case SectionContainers:
+		m.sortContainers()
+	case SectionImages:
+		m.sortImages()
+	case SectionNetworks:
+		m.sortNetworks()
+	case SectionVolumes:
+		m.sortVolumes()
+	case SectionCompose:
+		m.sortCompose()
+	case SectionSystem:
+		// No list to sort.
+	}
+}
+
+func (m *Model) toggleSortDir(sec Section) {
+	switch sec {
+	case SectionContainers:
+		m.sortPrefs.Containers.Asc = !m.sortPrefs.Containers.Asc
+		m.sortContainers()
+	case SectionImages:
+		m.sortPrefs.Images.Asc = !m.sortPrefs.Images.Asc
+		m.sortImages()
+	case SectionNetworks:
+		m.sortPrefs.Networks.Asc = !m.sortPrefs.Networks.Asc
+		m.sortNetworks()
+	case SectionVolumes:
+		m.sortPrefs.Volumes.Asc = !m.sortPrefs.Volumes.Asc
+		m.sortVolumes()
+	case SectionCompose:
+		m.sortPrefs.Compose.Asc = !m.sortPrefs.Compose.Asc
+		m.sortCompose()
+	}
+}
+
+// tableColumnNames provides human-readable names for each sort column, aligned
+// by index with the table renderers.
+var tableColumnNames = map[Section][]string{
+	SectionContainers: {"ID", "Name", "Image", "State", "Ports", "IP"},
+	SectionImages:     {"ID", "Tag", "Size", "Created"},
+	SectionNetworks:   {"ID", "Name", "Driver", "Scope", "Subnet", "Gateway"},
+	SectionVolumes:    {"Name", "Driver", "Scope", "Mount"},
+	SectionCompose:    {"Name", "Running"},
+}
+
+// sortStateFor returns a pointer to the SortState for the given section, or nil
+// if the section is not sortable.
+func (m *Model) sortStateFor(sec Section) *SortState {
+	switch sec {
+	case SectionContainers:
+		return &m.sortPrefs.Containers
+	case SectionImages:
+		return &m.sortPrefs.Images
+	case SectionNetworks:
+		return &m.sortPrefs.Networks
+	case SectionVolumes:
+		return &m.sortPrefs.Volumes
+	case SectionCompose:
+		return &m.sortPrefs.Compose
+	}
+	return nil
+}
+
+func strLess(a, b string, asc bool) bool {
+	if asc {
+		return a < b
+	}
+	return a > b
+}
+
+func (m *Model) sortContainers() {
+	st := m.sortPrefs.Containers
+	sort.SliceStable(m.containers, func(i, j int) bool {
+		var a, b string
+		switch st.Column {
+		case 0:
+			a, b = m.containers[i].ID, m.containers[j].ID
+		case 2:
+			a, b = m.containers[i].Image, m.containers[j].Image
+		case 3:
+			a, b = m.containers[i].State, m.containers[j].State
+		case 4:
+			a, b = m.containers[i].Ports, m.containers[j].Ports
+		case 5:
+			a, b = m.containers[i].IPAddress, m.containers[j].IPAddress
+		default:
+			a, b = m.containers[i].Name, m.containers[j].Name
+		}
+		return strLess(a, b, st.Asc)
+	})
+}
+
+func (m *Model) sortImages() {
+	st := m.sortPrefs.Images
+	sort.SliceStable(m.images, func(i, j int) bool {
+		var a, b string
+		switch st.Column {
+		case 0:
+			a, b = m.images[i].ID, m.images[j].ID
+		case 2:
+			a, b = m.images[i].Size, m.images[j].Size
+		case 3:
+			a, b = m.images[i].CreatedAt, m.images[j].CreatedAt
+		default:
+			a, b = m.images[i].Tag, m.images[j].Tag
+		}
+		return strLess(a, b, st.Asc)
+	})
+}
+
+func (m *Model) sortNetworks() {
+	st := m.sortPrefs.Networks
+	sort.SliceStable(m.networks, func(i, j int) bool {
+		var a, b string
+		switch st.Column {
+		case 0:
+			a, b = m.networks[i].ID, m.networks[j].ID
+		case 2:
+			a, b = m.networks[i].Driver, m.networks[j].Driver
+		case 3:
+			a, b = m.networks[i].Scope, m.networks[j].Scope
+		case 4:
+			a, b = m.networks[i].Subnet, m.networks[j].Subnet
+		case 5:
+			a, b = m.networks[i].Gateway, m.networks[j].Gateway
+		default:
+			a, b = m.networks[i].Name, m.networks[j].Name
+		}
+		return strLess(a, b, st.Asc)
+	})
+}
+
+func (m *Model) sortVolumes() {
+	st := m.sortPrefs.Volumes
+	sort.SliceStable(m.volumes, func(i, j int) bool {
+		var a, b string
+		switch st.Column {
+		case 1:
+			a, b = m.volumes[i].Driver, m.volumes[j].Driver
+		case 2:
+			a, b = m.volumes[i].Scope, m.volumes[j].Scope
+		case 3:
+			a, b = m.volumes[i].MountPoint, m.volumes[j].MountPoint
+		case 4:
+			a, b = m.volumes[i].CreatedAt, m.volumes[j].CreatedAt
+		default:
+			a, b = m.volumes[i].Name, m.volumes[j].Name
+		}
+		return strLess(a, b, st.Asc)
+	})
+}
+
+func (m *Model) sortCompose() {
+	st := m.sortPrefs.Compose
+	sort.SliceStable(m.compose, func(i, j int) bool {
+		var a, b string
+		switch st.Column {
+		case 1:
+			a, b = fmt.Sprintf("%d", m.compose[i].RunningCount), fmt.Sprintf("%d", m.compose[j].RunningCount)
+		default:
+			a, b = m.compose[i].Name, m.compose[j].Name
+		}
+		return strLess(a, b, st.Asc)
+	})
+}
+
+// Helper functions for cursor positioning in EditEnvForm
+func (m *Model) getLineStart(text string, pos int) int {
+	if pos > len(text) {
+		pos = len(text)
+	}
+	// Convert to runes to handle Unicode correctly
+	runes := []rune(text)
+	if pos > len(runes) {
+		pos = len(runes)
+	}
+	// Find start of current line (after last newline or start of string)
+	for i := pos - 1; i >= 0; i-- {
+		if runes[i] == '\n' {
+			return i + 1
+		}
+	}
+	return 0
+}
+
+func (m *Model) getLineEnd(text string, pos int) int {
+	if pos > len(text) {
+		pos = len(text)
+	}
+	// Convert to runes to handle Unicode correctly
+	runes := []rune(text)
+	if pos > len(runes) {
+		pos = len(runes)
+	}
+	// Find end of current line (before next newline or end of string)
+	for i := pos; i < len(runes); i++ {
+		if runes[i] == '\n' {
+			return i
+		}
+	}
+	return len(runes)
+}
+
+func (m *Model) getCursorPosUp(text string, pos int) int {
+	if pos > len(text) {
+		pos = len(text)
+	}
+	// Convert to runes to handle Unicode correctly
+	runes := []rune(text)
+	if pos > len(runes) {
+		pos = len(runes)
+	}
+	// Get current line start
+	lineStart := m.getLineStart(text, pos)
+	// Get previous line start
+	if lineStart == 0 {
+		return 0 // Already at first line
+	}
+	// Find start of previous line
+	prevLineStart := m.getLineStart(text, lineStart-1)
+	// Calculate column position in current line
+	column := pos - lineStart
+	// Return position in previous line at same column, or end of previous line if shorter
+	prevLineEnd := m.getLineEnd(text, prevLineStart)
+	targetPos := prevLineStart + column
+	if targetPos > prevLineEnd {
+		return prevLineEnd
+	}
+	return targetPos
+}
+
+func (m *Model) getCursorPosDown(text string, pos int) int {
+	if pos > len(text) {
+		pos = len(text)
+	}
+	// Convert to runes to handle Unicode correctly
+	runes := []rune(text)
+	if pos > len(runes) {
+		pos = len(runes)
+	}
+	// Get current line start
+	lineStart := m.getLineStart(text, pos)
+	// Get current line end
+	lineEnd := m.getLineEnd(text, lineStart)
+	// Calculate column position in current line
+	column := pos - lineStart
+	// Find start of next line
+	nextLineStart := lineEnd + 1
+	if nextLineStart >= len(runes) {
+		return len(runes) // Already at last line
+	}
+	// Find end of next line
+	nextLineEnd := m.getLineEnd(text, nextLineStart)
+	// Return position in next line at same column, or end of next line if shorter
+	targetPos := nextLineStart + column
+	if targetPos > nextLineEnd {
+		return nextLineEnd
+	}
+	return targetPos
+}
+
 func (m *Model) View() string {
 	if m.err != nil {
 		return fmt.Sprintf("\n  Error: %v\n\n  Press q to exit.\n", m.err)
@@ -1056,31 +2699,33 @@ func (m *Model) View() string {
 		case ModalConfirm:
 			return m.modalView.RenderConfirm(m.confirmData, m.termWidth, m.termHeight)
 		case ModalRunContainer:
-			return m.modalView.RenderRunContainer(m.runForm, m.formActiveField, m.termWidth, m.termHeight)
+			return m.modalView.RenderRunContainer(m.runForm, m.modalInputs, m.termWidth, m.termHeight)
 		case ModalCreateNetwork:
-			return m.modalView.RenderCreateNetwork(m.createNetForm, m.formActiveField, m.termWidth, m.termHeight)
+			return m.modalView.RenderCreateNetwork(m.createNetForm, m.modalInputs, m.termWidth, m.termHeight)
 		case ModalCreateVolume:
-			return m.modalView.RenderCreateVolume(m.createVolForm, m.formActiveField, m.termWidth, m.termHeight)
+			return m.modalView.RenderCreateVolume(m.createVolForm, m.modalInputs, m.termWidth, m.termHeight)
 		case ModalInspect:
 			return m.modalView.RenderInspect(m.inspectTitle, m.inspectViewport, m.termWidth, m.termHeight)
 		case ModalLimits:
-			return m.modalView.RenderLimits(m.limitsForm, m.formActiveField, m.termWidth, m.termHeight)
+			return m.modalView.RenderLimits(m.limitsForm, m.modalInputs, m.termWidth, m.termHeight)
 		case ModalSaveLog:
-			return m.modalView.RenderSaveLog(m.saveLogForm, m.formActiveField, m.termWidth, m.termHeight)
+			return m.modalView.RenderSaveLog(m.saveLogForm, m.modalInputs, m.termWidth, m.termHeight)
 		case ModalPullImage:
-			return m.modalView.RenderPullImage(m.pullImageForm, m.termWidth, m.termHeight)
+			return m.modalView.RenderPullImage(m.pullImageForm, m.modalInputs, m.termWidth, m.termHeight)
 		case ModalScaleCompose:
-			return m.modalView.RenderScaleCompose(m.scaleComposeForm, m.formActiveField, m.termWidth, m.termHeight)
+			return m.modalView.RenderScaleCompose(m.scaleComposeForm, m.modalInputs, m.termWidth, m.termHeight)
 		case ModalEditFile:
-			return m.modalView.RenderEditFile(m.editFileForm, m.termWidth, m.termHeight)
+			return m.modalView.RenderEditFile(m.editFileForm, m.modalTextArea, m.termWidth, m.termHeight)
 		case ModalViewFile:
 			return m.modalView.RenderViewFile(m.viewFileModal, m.inspectViewport, m.termWidth, m.termHeight)
 		case ModalMoveFile:
-			return m.modalView.RenderMoveFile(m.moveFileForm, m.termWidth, m.termHeight)
+			return m.modalView.RenderMoveFile(m.moveFileForm, m.modalInputs, m.termWidth, m.termHeight)
 		case ModalEditEnv:
-			return m.modalView.RenderEditEnv(m.editEnvForm, m.termWidth, m.termHeight)
+			return m.modalView.RenderEditEnv(m.editEnvForm, m.modalTextArea, m.termWidth, m.termHeight)
 		case ModalSelectContainer:
 			return m.modalView.RenderSelectContainer(m.containers, m.modalContainerSelect, m.termWidth, m.termHeight)
+		case ModalCleanup:
+			return m.modalView.RenderCleanup(m.cleanupForm, m.formActiveField, m.termWidth, m.termHeight)
 		}
 	}
 
@@ -1093,8 +2738,16 @@ func (m *Model) renderHeader() string {
 		connStatus = m.styles.StatusStopped.Render("○ Disconnected")
 	}
 
-	title := m.styles.Header.Width(m.termWidth - 2).Render(fmt.Sprintf("DOCKERMAN 1.0  |  Host: %s  |  Engine: %s  |  %s",
-		m.systemStats.HostName, m.systemStats.EngineVer, connStatus))
+	active := ""
+	if m.currentSection == SectionContainers && len(m.containers) > 0 {
+		idx := m.containerIndexBySelection()
+		if idx >= 0 && idx < len(m.containers) {
+			active = m.styles.AccentText.Render("  |  Active: " + m.containers[idx].Name)
+		}
+	}
+
+	title := m.styles.Header.Width(m.termWidth - 2).Render(fmt.Sprintf("DOCKERMAN 1.0  |  Host: %s  |  Engine: %s  |  %s%s",
+		m.systemStats.HostName, m.systemStats.EngineVer, connStatus, active))
 
 	return title
 }
@@ -1113,18 +2766,9 @@ func (m *Model) renderSidebar() string {
 		{SectionSystem, "[6] System", m.counts.System},
 	}
 
-	sidebarWidth := 26
-	if sidebarWidth > m.termWidth/3 {
-		sidebarWidth = m.termWidth / 3
-	}
-	if sidebarWidth < 15 {
-		sidebarWidth = 15
-	}
-
-	mainHeight := m.termHeight - 3
-	if mainHeight < 5 {
-		mainHeight = 5
-	}
+	layout := m.computeLayout()
+	sidebarWidth := layout.SidebarWidth
+	mainHeight := layout.MainHeight
 
 	var items []string
 	for _, s := range sections {
@@ -1145,23 +2789,9 @@ func (m *Model) renderSidebar() string {
 }
 
 func (m *Model) renderWorkspace() string {
-	sidebarWidth := 26
-	if sidebarWidth > m.termWidth/3 {
-		sidebarWidth = m.termWidth / 3
-	}
-	if sidebarWidth < 15 {
-		sidebarWidth = 15
-	}
-
-	wsWidth := m.termWidth - sidebarWidth - 2
-	if wsWidth < 20 {
-		wsWidth = 20
-	}
-
-	mainHeight := m.termHeight - 3
-	if mainHeight < 5 {
-		mainHeight = 5
-	}
+	layout := m.computeLayout()
+	wsWidth := layout.WorkspaceWidth
+	mainHeight := layout.MainHeight
 
 	var body string
 	var contextMenu string
@@ -1171,7 +2801,7 @@ func (m *Model) renderWorkspace() string {
 		contextMenu = m.renderContainerContextMenu()
 		body = m.renderContainersSection()
 	case SectionImages:
-		contextMenu = m.styles.AccentText.Render("Actions: [c] Run | [p] Pull | [d] Remove | [i] Inspect")
+		contextMenu = m.styles.AccentText.Render("Actions: [Enter] Run | [p] Pull | [s] Save | [d] Remove | [i] Inspect")
 		body = m.tableView.RenderImages(m.images, m.selectedIdx)
 	case SectionNetworks:
 		contextMenu = m.styles.AccentText.Render("Actions: [c] Create | [d] Remove | [i] Inspect")
@@ -1180,10 +2810,10 @@ func (m *Model) renderWorkspace() string {
 		contextMenu = m.styles.AccentText.Render("Actions: [c] Create | [d] Remove | [i] Inspect")
 		body = m.tableView.RenderVolumes(m.volumes, m.selectedIdx)
 	case SectionCompose:
-		contextMenu = m.styles.AccentText.Render("Actions: [s] Scale Service")
+		contextMenu = m.styles.AccentText.Render("Actions: [Enter] Inspect | [u] Up | [d] Down | [R] Restart | [s] Scale | [l] Logs")
 		body = m.tableView.RenderCompose(m.compose, m.selectedIdx)
 	case SectionSystem:
-		contextMenu = m.styles.AccentText.Render("Actions: [p] Prune System")
+		contextMenu = m.styles.AccentText.Render("Actions: [c] Disk Cleanup | [p] Prune System")
 		body = m.renderSystemSection()
 	}
 
@@ -1193,15 +2823,15 @@ func (m *Model) renderWorkspace() string {
 	}
 
 	fullWorkspace := lipgloss.JoinVertical(lipgloss.Left, body, "", contextMenu)
-	return style.Width(wsWidth - 2).Height(mainHeight - 2).Render(fullWorkspace)
+	return style.Width(wsWidth + 2).Height(mainHeight - 2).Render(fullWorkspace)
 }
 
 func (m *Model) renderContainerContextMenu() string {
 	switch m.currentTab {
 	case TabDetails:
-		return m.styles.AccentText.Render("Actions: [o] Select Container | [c] Run | [s] Start | [t] Stop | [e] Shell | [l] Limits | [d] Remove | [i] Inspect")
+		return m.styles.AccentText.Render("Actions: [o] Select Container | [c] Run | [s] Start | [t] Stop | [R] Restart | [e] Shell | [l] Limits | [d] Remove | [i] Inspect")
 	case TabLogs:
-		return m.styles.AccentText.Render("Actions: [o] Select Container | [d] Save Logs to File | [↑/↓] Scroll Logs")
+		return m.styles.AccentText.Render("Actions: [o] Select Container | [f] Toggle Follow | [g] Goto Line | [/] Search | [n/N] Next/Prev | [d] Save Logs to File | [↑/↓] Scroll Logs")
 	case TabTop:
 		return m.styles.AccentText.Render("Actions: [o] Select Container | [x] Kill Process | [↑/↓] Select Process")
 	case TabFiles:
@@ -1214,14 +2844,8 @@ func (m *Model) renderContainerContextMenu() string {
 }
 
 func (m *Model) renderContainersSection() string {
-	sidebarWidth := 26
-	if sidebarWidth > m.termWidth/3 {
-		sidebarWidth = m.termWidth / 3
-	}
-	if sidebarWidth < 15 {
-		sidebarWidth = 15
-	}
-	wsWidth := m.termWidth - sidebarWidth - 6
+	layout := m.computeLayout()
+	wsWidth := layout.WorkspaceWidth
 
 	tabs := []ContainerTab{TabDetails, TabLogs, TabTop, TabFiles, TabEnv}
 	var tabRenders []string
@@ -1241,6 +2865,7 @@ func (m *Model) renderContainersSection() string {
 	case TabDetails:
 		tableContent := m.tableView.RenderContainers(m.containers, m.selectedIdx)
 		statsContent := ""
+		divider := ""
 		if len(m.containers) > m.selectedIdx {
 			st := m.activeStats
 			memMB := float64(st.MemoryUsage) / (1024 * 1024)
@@ -1252,21 +2877,73 @@ func (m *Model) renderContainersSection() string {
 			rxMB := float64(st.NetworkRx) / (1024 * 1024)
 			txMB := float64(st.NetworkTx) / (1024 * 1024)
 
-			statsLines := []string{
-				m.styles.TableHeader.Render(fmt.Sprintf("REAL-TIME STATS (%s):", m.containers[m.selectedIdx].Name)),
+			sel := m.containers[m.selectedIdx]
+			cid := sel.ID
+			if len(cid) > 12 {
+				cid = cid[:12]
+			}
+			stateStyle := m.styles.StatusStopped
+			if sel.State == "running" {
+				stateStyle = m.styles.StatusRunning
+			} else if sel.State == "restarting" || sel.State == "paused" {
+				stateStyle = m.styles.StatusWarning
+			}
+			divider = m.styles.MutedText.Render(strings.Repeat("─", max(20, wsWidth-6)))
+
+			selectedBlock := []string{
+				m.styles.AccentText.Render(fmt.Sprintf("● SELECTED: %s (%s)", sel.Name, cid)),
+			}
+			containerBlock := []string{
+				m.styles.TableHeader.Render(fmt.Sprintf("CONTAINER (%s):", sel.Name)),
+				fmt.Sprintf("  %s %s   %s %s", m.styles.FieldKey.Render("State:"), stateStyle.Render(sel.State), m.styles.FieldKey.Render("Status:"), m.styles.FieldValue.Render(truncateString(sel.Status, 40))),
+				fmt.Sprintf("  %s %s", m.styles.FieldKey.Render("Image:"), m.styles.FieldValue.Render(truncateString(sel.Image, 40))),
+				fmt.Sprintf("  %s %s", m.styles.FieldKey.Render("Created:"), m.styles.FieldValue.Render(sel.CreatedAt)),
+				fmt.Sprintf("  %s %s", m.styles.FieldKey.Render("Ports:"), m.styles.FieldValue.Render(truncateString(sel.Ports, 40))),
+			}
+			statsBlock := []string{
+				m.styles.TableHeader.Render(fmt.Sprintf("REAL-TIME STATS (%s):", sel.Name)),
 				fmt.Sprintf("  %s %s", m.styles.FieldKey.Render("CPU Usage:"), m.styles.FieldValue.Render(fmt.Sprintf("%.2f%%", st.CPUPercent))),
 				fmt.Sprintf("  %s %s", m.styles.FieldKey.Render("Memory Usage:"), m.styles.FieldValue.Render(fmt.Sprintf("%.2f MB / %.2f MB (%.2f%%)", memMB, limitMB, memPct))),
 				fmt.Sprintf("  %s %s", m.styles.FieldKey.Render("Network I/O:"), m.styles.FieldValue.Render(fmt.Sprintf("Rx %.2f MB / Tx %.2f MB", rxMB, txMB))),
 				fmt.Sprintf("  %s %s", m.styles.FieldKey.Render("Block I/O:"), m.styles.FieldValue.Render(fmt.Sprintf("Read %d B / Write %d B", st.BlockRead, st.BlockWrite))),
 			}
 
-			statsContent = strings.Join(statsLines, "\n")
+			var sb strings.Builder
+			sb.WriteString(strings.Join(selectedBlock, "\n"))
+			sb.WriteString("\n")
+			sb.WriteString(divider)
+			sb.WriteString("\n")
+			sb.WriteString(strings.Join(containerBlock, "\n"))
+			sb.WriteString("\n")
+			sb.WriteString(divider)
+			sb.WriteString("\n")
+			sb.WriteString(strings.Join(statsBlock, "\n"))
+			statsContent = sb.String()
 		}
-		content = lipgloss.JoinVertical(lipgloss.Left, tableContent, "", statsContent)
+		content = lipgloss.JoinVertical(lipgloss.Left, tableContent, "", divider, statsContent)
 
 	case TabLogs:
-		if m.activeLogs != "" {
-			content = m.styles.LogsBox.Render(m.logsViewport.View())
+		if len(m.logLines) > 0 {
+			follow := m.styles.MutedText.Render("follow:off")
+			if m.logFollow {
+				follow = m.styles.StatusRunning.Render("follow:on")
+			}
+			status := fmt.Sprintf("%s | lines:%d", follow, len(m.logLines))
+			if m.logGotoMode {
+				status = fmt.Sprintf("GOTO LINE: %s", m.logGotoInput)
+			} else if m.logSearchMode {
+				status = fmt.Sprintf("SEARCH: %s", m.logSearchInput)
+			} else if m.logSearchQuery != "" {
+				total := len(m.logSearchMatches)
+				cur := 0
+				if total > 0 {
+					cur = m.logSearchIdx + 1
+				}
+				status = fmt.Sprintf("match %d/%d | /%s  (n/N to move)", cur, total, m.logSearchQuery)
+			}
+			content = m.styles.LogsBox.Render(
+				lipgloss.JoinVertical(lipgloss.Left, m.logsViewport.View(), m.styles.MutedText.Render(status)),
+			)
 		} else {
 			content = m.styles.MutedText.Render("Select a container to view logs...")
 		}
@@ -1284,18 +2961,32 @@ func (m *Model) renderContainersSection() string {
 			contStyle = m.styles.ActivePane
 		}
 
+		// Each pane has a border (1) + padding (1) on each side = 4 chars
+		// horizontal overhead. Truncate the path labels to the available inner
+		// width so a long path cannot wrap and break the two-pane layout.
 		paneWidth := (wsWidth - 4) / 2
 		if paneWidth < 20 {
 			paneWidth = 20
 		}
+		innerWidth := paneWidth - 4
+		if innerWidth < 16 {
+			innerWidth = 16
+		}
+
+		pathMax := innerWidth - len("Local Path: ") - 1
+		if pathMax < 6 {
+			pathMax = 6
+		}
+		localPath := truncateString(m.localPath, pathMax)
+		contPath := truncateString(m.containerPath, pathMax)
 
 		maxLines := m.termHeight - 12
 		if maxLines < 5 {
 			maxLines = 5
 		}
 
-		localPane := localStyle.Width(paneWidth).Render(fmt.Sprintf("%s %s\n%s", m.styles.FieldKey.Render("Local Path:"), m.styles.FieldValue.Render(m.localPath), m.tableView.RenderFiles(m.localFiles, m.selectedLocalIdx, paneWidth-2, maxLines)))
-		containerPane := contStyle.Width(paneWidth).Render(fmt.Sprintf("%s %s\n%s", m.styles.FieldKey.Render("Container Path:"), m.styles.FieldValue.Render(m.containerPath), m.tableView.RenderFiles(m.containerFiles, m.selectedContIdx, paneWidth-2, maxLines)))
+		localPane := localStyle.Width(paneWidth).Render(fmt.Sprintf("%s %s\n%s", m.styles.FieldKey.Render("Local Path:"), m.styles.FieldValue.Render(localPath), m.tableView.RenderFiles(m.localFiles, m.selectedLocalIdx, innerWidth, maxLines)))
+		containerPane := contStyle.Width(paneWidth).Render(fmt.Sprintf("%s %s\n%s", m.styles.FieldKey.Render("Container Path:"), m.styles.FieldValue.Render(contPath), m.tableView.RenderFiles(m.containerFiles, m.selectedContIdx, innerWidth, maxLines)))
 		content = lipgloss.JoinHorizontal(lipgloss.Top, localPane, containerPane)
 
 	case TabEnv:
@@ -1323,22 +3014,44 @@ func (m *Model) renderContainersSection() string {
 }
 
 func (m *Model) renderSystemSection() string {
-	return fmt.Sprintf(
-		"%s\n\n"+
-			"%s %s\n"+
-			"%s %s\n"+
-			"%s %s\n"+
-			"%s %s\n"+
-			"%s %s\n\n"+
-			"%s",
-		m.styles.TableHeader.Render("SYSTEM RESOURCE & DISK USAGE OVERVIEW"),
-		m.styles.FieldKey.Render("Total Disk Usage:"), m.styles.FieldValue.Render(fmt.Sprintf("%d MB", m.diskUsage.LayersSize/(1024*1024))),
-		m.styles.FieldKey.Render("Images Size:"), m.styles.FieldValue.Render(fmt.Sprintf("%d MB", m.diskUsage.ImagesSize/(1024*1024))),
-		m.styles.FieldKey.Render("Containers Size:"), m.styles.FieldValue.Render(fmt.Sprintf("%d MB", m.diskUsage.ContainersSize/(1024*1024))),
-		m.styles.FieldKey.Render("Volumes Size:"), m.styles.FieldValue.Render(fmt.Sprintf("%d MB", m.diskUsage.VolumesSize/(1024*1024))),
-		m.styles.FieldKey.Render("Reclaimable Space:"), m.styles.FieldValue.Render(fmt.Sprintf("%d MB", m.diskUsage.ReclaimableSpace/(1024*1024))),
-		m.styles.AccentText.Render("Press [p] to Prune Unused Docker Objects"),
+	hostLoad := fmt.Sprintf(
+		"%s %s\n%s %s",
+		m.styles.FieldKey.Render("Host CPU Load:"), m.styles.FieldValue.Render(fmt.Sprintf("%.1f%%", m.systemStats.CPUUsagePct)),
+		m.styles.FieldKey.Render("Host Memory:"), m.styles.FieldValue.Render(fmt.Sprintf("%.1f%% of %d MB", m.systemStats.RAMUsagePct, m.systemStats.TotalMemory/(1024*1024))),
 	)
+
+	diskLines := []string{
+		fmt.Sprintf("%s %s", m.styles.FieldKey.Render("Total Disk Usage:"), m.styles.FieldValue.Render(fmt.Sprintf("%d MB", m.diskUsage.LayersSize/(1024*1024)))),
+		fmt.Sprintf("%s %s", m.styles.FieldKey.Render("Images Size:"), m.styles.FieldValue.Render(fmt.Sprintf("%d MB", m.diskUsage.ImagesSize/(1024*1024)))),
+		fmt.Sprintf("%s %s", m.styles.FieldKey.Render("Containers Size:"), m.styles.FieldValue.Render(fmt.Sprintf("%d MB", m.diskUsage.ContainersSize/(1024*1024)))),
+		fmt.Sprintf("%s %s", m.styles.FieldKey.Render("Volumes Size:"), m.styles.FieldValue.Render(fmt.Sprintf("%d MB", m.diskUsage.VolumesSize/(1024*1024)))),
+		fmt.Sprintf("%s %s", m.styles.FieldKey.Render("Reclaimable Space:"), m.styles.FieldValue.Render(fmt.Sprintf("%d MB", m.diskUsage.ReclaimableSpace/(1024*1024)))),
+	}
+
+	return fmt.Sprintf(
+		"%s\n\n%s\n\n%s\n\n%s",
+		m.styles.TableHeader.Render("SYSTEM RESOURCE & DISK USAGE OVERVIEW"),
+		hostLoad,
+		strings.Join(diskLines, "\n"),
+		m.styles.AccentText.Render("Press [c] for Disk Cleanup  |  [p] to Prune Unused Docker Objects"),
+	)
+}
+
+func (m *Model) sortIndicator() string {
+	st := m.sortStateFor(m.currentSection)
+	if st == nil {
+		return ""
+	}
+	names := tableColumnNames[m.currentSection]
+	colName := "?"
+	if st.Column >= 0 && st.Column < len(names) {
+		colName = names[st.Column]
+	}
+	dir := "↓"
+	if st.Asc {
+		dir = "↑"
+	}
+	return fmt.Sprintf(" | Sort: %s %s", colName, dir)
 }
 
 func (m *Model) renderFooter() string {
@@ -1348,5 +3061,5 @@ func (m *Model) renderFooter() string {
 	}
 
 	shortcuts := "[Tab] Focus | [1-6] Section | [Alt+1..5] Tabs | [q] Quit"
-	return m.styles.Footer.Width(m.termWidth - 2).Render(fmt.Sprintf("%s | Status: %s", shortcuts, status))
+	return m.styles.Footer.Width(m.termWidth - 2).Render(fmt.Sprintf("%s%s | Status: %s", shortcuts, m.sortIndicator(), status))
 }

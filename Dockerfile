@@ -26,9 +26,14 @@ COPY . .
 
 RUN go mod tidy && go mod verify
 
+# The -race detector needs cgo (a C toolchain). The golang:alpine base ships
+# without gcc, so install build-base and enable CGO only for the test stage.
+# The final binary is still built with CGO_ENABLED=0 below for a static binary.
+RUN apk add --no-cache build-base >/dev/null 2>&1 || true
+
 RUN touch test_results.log && \
     if [ "$RUN_TESTS" = "true" ]; then \
-        go test -v -race ./... 2>&1 | tee test_results.log; \
+        CGO_ENABLED=1 go test -v -race ./... 2>&1 | tee test_results.log; \
     else \
         echo "Tests skipped" > test_results.log; \
     fi

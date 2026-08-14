@@ -17,22 +17,25 @@ func main() {
 
 	go func() {
 		<-sigChan
+		model.savePrefs()
 		if model.dockerService != nil && model.dockerService.cli != nil {
 			ResetAllContainerLimits(model.dockerService.cli)
 		}
 		os.Exit(0)
 	}()
 
-	p := tea.NewProgram(model, tea.WithAltScreen())
+	p := tea.NewProgram(model, tea.WithAltScreen(), tea.WithMouseCellMotion())
 
 	if _, err := p.Run(); err != nil {
 		fmt.Printf("Error running dockerman application: %v\n", err)
+		model.savePrefs()
 		if model.dockerService != nil && model.dockerService.cli != nil {
 			ResetAllContainerLimits(model.dockerService.cli)
 		}
 		os.Exit(1)
 	}
 
+	model.savePrefs()
 	if model.dockerService != nil && model.dockerService.cli != nil {
 		ResetAllContainerLimits(model.dockerService.cli)
 	}

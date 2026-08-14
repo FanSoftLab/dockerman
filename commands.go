@@ -1,0 +1,325 @@
+package main
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"os/exec"
+	"os/user"
+	"path/filepath"
+	"regexp"
+	"strconv"
+	"strings"
+	"time"
+
+	tea "github.com/charmbracelet/bubbletea"
+	"github.com/docker/docker/api/types"
+	"github.com/docker/go-units"
+)
+
+// normalizeLogNewlines converts Docker's CRLF (and lone CR) line endings to LF
+// so saved/logged output is free of stray carriage-return artifacts.
+func normalizeLogNewlines(s string) string {
+	s = strings.ReplaceAll(s, "\r\n", "\n")
+	s = strings.ReplaceAll(s, "\r", "\n")
+	return s
+}
+
+func sanitizeDockerLogs(data []byte) string {
+	var result strings.Builder
+	i := 0
+	for i+8 <= len(data) {
+		header := data[i : i+8]
+		size := int(header[4])<<24 | int(header[5])<<16 | int(header[6])<<8 | int(header[7])
+		i += 8
+		if i+size > len(data) {
+			// Incomplete trailing frame: stop to avoid writing raw/multiplexed bytes.
+			break
+		}
+		result.Write(data[i : i+size])
+		i += size
+	}
+	return normalizeLogNewlines(result.String())
+}
+
+var logTimeRe = regexp.MustCompile(`^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d+Z?)\s*(.*)$`)
+
+// colorizeLogLine colorizes a single log line based on its leading timestamp
+// and severity keywords. Empty lines are returned unchanged.
+func colorizeLogLine(line string, styles Styles) string {
+	content := line
+
+	if matches := logTimeRe.FindStringSubmatch(line); len(matches) == 3 {
+		content = styles.LogTime.Render(matches[1]) + " " + matches[2]
+	}
+
+	upperContent := strings.ToUpper(content)
+	switch {
+	case strings.Contains(upperContent, "ERROR") || strings.Contains(upperContent, "ERR") || strings.Contains(upperContent, "FATAL"):
+		content = styles.LogError.Render(content)
+	case strings.Contains(upperContent, "WARN") || strings.Contains(upperContent, "WARNING"):
+		content = styles.LogWarn.Render(content)
+	case strings.Contains(upperContent, "INFO"):
+		content = styles.LogInfo.Render(content)
+	case strings.Contains(upperContent, "DEBUG") || strings.Contains(upperContent, "TRACE"):
+		content = styles.LogDebug.Render(content)
+	default:
+		content = styles.CleanText.Render(content)
+	}
+
+	return content
+}
+
+// colorizeLogLines colorizes each line. Empty lines are preserved (not
+// dropped) so line numbering and visual rhythm stay intact.
+func colorizeLogLines(logs string, styles Styles) string {
+	lines := strings.Split(logs, "\n")
+	out := make([]string, len(lines))
+	for i, line := range lines {
+		out[i] = colorizeLogLine(line, styles)
+	}
+	return strings.Join(out, "\n")
+}
+
+func calculateCPUPercentUnix(v *types.StatsJSON) float64 {
+	var (
+		cpuPercent  = 0.0
+		cpuDelta    = float64(v.CPUStats.CPUUsage.TotalUsage) - float64(v.PreCPUStats.CPUUsage.TotalUsage)
+		systemDelta = float64(v.CPUStats.SystemUsage) - float64(v.PreCPUStats.SystemUsage)
+		onlineCPUs  = float64(v.CPUStats.OnlineCPUs)
+	)
+
+	if onlineCPUs == 0.0 {
+		onlineCPUs = float64(len(v.CPUStats.CPUUsage.PercpuUsage))
+	}
+	if onlineCPUs == 0.0 {
+		onlineCPUs = 1.0
+	}
+
+	if systemDelta > 0.0 && cpuDelta > 0.0 {
+		cpuPercent = (cpuDelta / systemDelta) * onlineCPUs * 100.0
+	}
+	return cpuPercent
+}
+
+func calculateBlockIO(v *types.StatsJSON) (read, write uint64) {
+	for _, entry := range v.BlkioStats.IoServiceBytesRecursive {
+		switch entry.Op {
+		case "Read":
+			read += entry.Value
+		case "Write":
+			write += entry.Value
+		}
+	}
+	return read, write
+}
+
+func expandPath(path string) string {
+	if path == "" || !strings.HasPrefix(path, "~") {
+		return path
+	}
+
+	home := os.Getenv("HOME")
+	if home == "" {
+		usr, err := user.Current()
+		if err != nil {
+			return path // fallback to original path on error
+		}
+		home = usr.HomeDir
+	}
+	if home == "" {
+		return path // fallback to original path if still empty
+	}
+
+	return filepath.Join(home, strings.TrimPrefix(path, "~"))
+}
+
+// normalizeUserPath expands a leading "~" and resolves the result to an
+// absolute path (relative to the current working directory). It is used for
+// every path the user types so that "~" and relative paths both resolve
+// consistently across SaveLog, MoveFile, RunContainer volume mounts and the
+// local file manager.
+func normalizeUserPath(p string) string {
+	if p == "" {
+		return p
+	}
+	p = expandPath(p)
+	if !filepath.IsAbs(p) {
+		if abs, err := filepath.Abs(p); err == nil {
+			p = abs
+		}
+	}
+	return p
+}
+
+func ParseMemoryBytes(input string, totalRAM uint64) (int64, error) {
+	input = strings.TrimSpace(input)
+	if input == "" {
+		return 0, nil
+	}
+
+	if strings.HasSuffix(input, "%") {
+		pctStr := strings.TrimSuffix(input, "%")
+		pct, err := strconv.ParseFloat(pctStr, 64)
+		if err != nil {
+			return 0, err
+		}
+		return int64((pct / 100.0) * float64(totalRAM)), nil
+	}
+
+	bytes, err := units.RAMInBytes(input)
+	if err != nil {
+		return 0, err
+	}
+	return bytes, nil
+}
+
+func ParseNanoCPUs(input string) (int64, error) {
+	input = strings.TrimSpace(input)
+	if input == "" {
+		return 0, nil
+	}
+
+	if strings.HasSuffix(input, "%") {
+		pctStr := strings.TrimSuffix(input, "%")
+		pct, err := strconv.ParseFloat(pctStr, 64)
+		if err != nil {
+			return 0, err
+		}
+		return int64((pct / 100.0) * 1e9), nil
+	}
+
+	cores, err := strconv.ParseFloat(input, 64)
+	if err != nil {
+		return 0, err
+	}
+	return int64(cores * 1e9), nil
+}
+
+// parseVolumeMounts parses a VolumeMount spec of the form
+// "host:container[:mode],host2:container2[:mode]". Each entry becomes a
+// docker bind mount string. Invalid entries (fewer than 2 colon-separated
+// parts) are skipped.
+
+func parseVolumeMounts(spec string) []string {
+	spec = strings.TrimSpace(spec)
+	if spec == "" {
+		return nil
+	}
+	var binds []string
+	for _, part := range strings.Split(spec, ",") {
+		part = strings.TrimSpace(part)
+		if part == "" {
+			continue
+		}
+		fields := strings.Split(part, ":")
+		if len(fields) < 2 {
+			continue
+		}
+		host := fields[0]
+		cont := fields[1]
+		if host == "" || cont == "" {
+			continue
+		}
+		// The host side of a bind mount is a local path the user typed, so
+		// resolve "~" and relative paths to an absolute location.
+		host = normalizeUserPath(host)
+		mode := ""
+		if len(fields) > 2 {
+			mode = strings.Join(fields[2:], ":")
+		}
+		b := host + ":" + cont
+		if mode != "" {
+			b += ":" + mode
+		}
+		binds = append(binds, b)
+	}
+	return binds
+}
+
+func (d *DockerService) BuildxPruneReserveCmd(reserved string) tea.Cmd {
+	return func() tea.Msg {
+		if strings.TrimSpace(reserved) == "" {
+			reserved = "5g"
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+		defer cancel()
+
+		cmd := exec.CommandContext(ctx, "docker", "buildx", "prune", "--reserved-space", reserved, "-f")
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			return ActionResultMsg{Err: fmt.Errorf("buildx prune (reserved %s): %v: %s", reserved, err, string(out))}
+		}
+		return ActionResultMsg{Message: fmt.Sprintf("Buildx cache pruned (reserved %s)", reserved)}
+	}
+}
+
+func (d *DockerService) BuildxPruneUntilCmd(until string) tea.Cmd {
+	return func() tea.Msg {
+		if strings.TrimSpace(until) == "" {
+			until = "168h"
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+		defer cancel()
+
+		cmd := exec.CommandContext(ctx, "docker", "buildx", "prune", "--filter", "until="+until, "-f")
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			return ActionResultMsg{Err: fmt.Errorf("buildx prune (until %s): %v: %s", until, err, string(out))}
+		}
+		return ActionResultMsg{Message: fmt.Sprintf("Buildx cache pruned (until %s)", until)}
+	}
+}
+
+func (d *DockerService) SystemPruneUntilCmd(until string) tea.Cmd {
+	return func() tea.Msg {
+		if strings.TrimSpace(until) == "" {
+			until = "24h"
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+
+		cmd := exec.CommandContext(ctx, "docker", "system", "prune", "-f", "--filter", "until="+until)
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			return ActionResultMsg{Err: fmt.Errorf("system prune (until %s): %v: %s", until, err, string(out))}
+		}
+		return ActionResultMsg{Message: fmt.Sprintf("System pruned (until %s, no volumes)", until)}
+	}
+}
+
+func (d *DockerService) ContainersPruneUntilCmd(until string) tea.Cmd {
+	return func() tea.Msg {
+		if strings.TrimSpace(until) == "" {
+			until = "24h"
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+
+		cmd := exec.CommandContext(ctx, "docker", "container", "prune", "-f", "--filter", "until="+until)
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			return ActionResultMsg{Err: fmt.Errorf("container prune (until %s): %v: %s", until, err, string(out))}
+		}
+		return ActionResultMsg{Message: fmt.Sprintf("Stopped containers pruned (until %s)", until)}
+	}
+}
+
+func (d *DockerService) ComposeDownPruneCmd(project, until string) tea.Cmd {
+	return func() tea.Msg {
+		if strings.TrimSpace(project) == "" {
+			return ActionResultMsg{Err: fmt.Errorf("compose down requires a project name")}
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+		defer cancel()
+
+		// NOTE: `docker compose down` does NOT support `--filter`. We apply
+		// remove-orphans + volumes + local-image removal to the whole project.
+		cmd := exec.CommandContext(ctx, "docker", "compose", "--project-name", project, "down", "--remove-orphans", "-v", "--rmi", "local")
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			return ActionResultMsg{Err: fmt.Errorf("compose down (%s): %v: %s", project, err, string(out))}
+		}
+		return ActionResultMsg{Message: fmt.Sprintf("Compose project '%s' brought down", project)}
+	}
+}

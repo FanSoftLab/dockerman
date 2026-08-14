@@ -3,9 +3,12 @@ package main
 
 import (
 	"fmt"
-	"path/filepath"
+	"reflect"
+	"regexp"
 	"strings"
 
+	"github.com/charmbracelet/bubbles/textarea"
+	"github.com/charmbracelet/bubbles/textinput"
 	"github.com/charmbracelet/bubbles/viewport"
 	"github.com/charmbracelet/lipgloss"
 )
@@ -22,312 +25,275 @@ func (m *ModalView) formatField(key, val string) string {
 	return fmt.Sprintf("%s %s", m.styles.FieldKey.Render(key), m.styles.FieldValue.Render(val))
 }
 
-func (m *ModalView) RenderConfirm(data ConfirmModalData, termWidth, termHeight int) string {
-	style := m.styles.ModalBox
-	if data.IsDangerous {
-		style = m.styles.ModalDangerBox
+// textFormContent renders the inner body of a single-line form modal. When
+// inputs is nil (e.g. in tests) it builds display inputs from the values;
+// otherwise the live textinput.Model slice is rendered so the real cursor is
+// shown.
+func (m *ModalView) textFormContent(title string, labels, values []string, inputs []textinput.Model, hint string, termWidth int) string {
+	if inputs == nil {
+		inputs = make([]textinput.Model, len(values))
+		for i, v := range values {
+			ti := textinput.New()
+			ti.SetValue(v)
+			ti.Width = 50
+			inputs[i] = ti
+		}
 	}
 
-	content := fmt.Sprintf("%s\n\n%s\n\nTarget: %s\n\n[ Y / Enter ] Confirm  |  [ N / Esc ] Cancel",
+	// Make each input's field width fit the terminal so long forms never
+	// overflow the modal box and wrap awkwardly.
+	avail := termWidth - 36 // 2 box padding + 2 mark + 28 label + 4 spacing
+	if avail < 20 {
+		avail = 20
+	}
+	if avail > 50 {
+		avail = 50
+	}
+	for i := range inputs {
+		inputs[i].Width = avail
+	}
+
+	var lines []string
+	for i, label := range labels {
+		mark := "  "
+		if i < len(inputs) && inputs[i].Focused() {
+			mark = "> "
+		}
+		val := ""
+		if i < len(inputs) {
+			val = inputs[i].View()
+		}
+		lines = append(lines, fmt.Sprintf("%s%-28s %s", mark, m.styles.FieldKey.Render(label), val))
+	}
+
+	return fmt.Sprintf("%s\n\n%s\n\n%s",
+		m.styles.TableHeader.Render(title),
+		strings.Join(lines, "\n"),
+		m.renderKeyHints(hint),
+	)
+}
+
+func (m *ModalView) centerBox(content string, termWidth, termHeight int) string {
+	return centerModal(m.modalBox(termWidth).Render(content), termWidth, termHeight)
+}
+
+func (m *ModalView) RenderConfirm(data ConfirmModalData, termWidth, termHeight int) string {
+	style := m.modalBox(termWidth)
+	if data.IsDangerous {
+		style = m.dangerBox(termWidth)
+	}
+
+	buttons := m.renderButtonRow([]string{"Confirm", "Cancel"}, data.ActiveButton)
+	content := fmt.Sprintf("%s\n\n%s\n\nTarget: %s\n\n%s",
 		m.styles.TableHeader.Render(data.Title),
 		data.Message,
 		m.styles.AccentText.Render(data.TargetName),
+		buttons,
 	)
 
 	return centerModal(style.Render(content), termWidth, termHeight)
 }
 
-func (m *ModalView) RenderRunContainer(form RunContainerForm, activeField, termWidth, termHeight int) string {
-	fields := []struct {
-		label string
-		value string
-	}{
-		{"Image Name:*", form.ImageName},
-		{"Container Name:", form.ContainerName},
-		{"Ports (e.g. 8080:80):", form.PortBindings},
-		{"Env Vars (A=1,B=2):", form.EnvVars},
-		{"Volumes (host:cont):", form.VolumeMount},
+// renderButton draws a single modal action button, highlighted when active.
+func (m *ModalView) renderButton(label string, active bool) string {
+	if active {
+		return m.styles.ButtonActive.Render(" " + label + " ")
 	}
-
-	var formLines []string
-	for i, f := range fields {
-		prefix := "  "
-		valDisplay := f.value
-		if i == activeField {
-			prefix = "> "
-			valDisplay += "█"
-		}
-		line := fmt.Sprintf("%s%-20s [%s]", prefix, m.styles.FieldKey.Render(f.label), m.styles.FieldValue.Render(valDisplay))
-		formLines = append(formLines, line)
-	}
-
-	content := fmt.Sprintf("%s\n\n%s\n\n[ Tab / Down ] Next Field  |  [ Enter ] Submit  |  [ Esc ] Cancel",
-		m.styles.TableHeader.Render("Run New Container"),
-		strings.Join(formLines, "\n"),
-	)
-
-	return centerModal(m.styles.ModalBox.Render(content), termWidth, termHeight)
+	return m.styles.Button.Render(" " + label + " ")
 }
 
-func (m *ModalView) RenderCreateNetwork(form CreateNetworkForm, activeField, termWidth, termHeight int) string {
-	fields := []struct {
-		label string
-		value string
-	}{
-		{"Network Name:*", form.Name},
-		{"Driver (bridge/overlay):", form.Driver},
-		{"Subnet (e.g. 172.28.0.0/16):", form.Subnet},
+// renderButtonRow joins labeled buttons with the given index marked active.
+func (m *ModalView) renderButtonRow(labels []string, active int) string {
+	btns := make([]string, len(labels))
+	for i, l := range labels {
+		btns[i] = m.renderButton(l, i == active)
 	}
-
-	var formLines []string
-	for i, f := range fields {
-		prefix := "  "
-		valDisplay := f.value
-		if i == activeField {
-			prefix = "> "
-			valDisplay += "█"
-		}
-		line := fmt.Sprintf("%s%-25s [%s]", prefix, m.styles.FieldKey.Render(f.label), m.styles.FieldValue.Render(valDisplay))
-		formLines = append(formLines, line)
-	}
-
-	content := fmt.Sprintf("%s\n\n%s\n\n[ Tab / Down ] Next Field  |  [ Enter ] Create  |  [ Esc ] Cancel",
-		m.styles.TableHeader.Render("Create Network"),
-		strings.Join(formLines, "\n"),
-	)
-
-	return centerModal(m.styles.ModalBox.Render(content), termWidth, termHeight)
+	return lipgloss.JoinHorizontal(lipgloss.Center, btns...)
 }
 
-func (m *ModalView) RenderCreateVolume(form CreateVolumeForm, activeField, termWidth, termHeight int) string {
-	fields := []struct {
-		label string
-		value string
-	}{
-		{"Volume Name:*", form.Name},
-		{"Driver:", form.Driver},
-	}
+// renderKeyHints wraps every [ ... ] key token in the hint as a styled chip.
+var keyHintRe = regexp.MustCompile(`\[[^\]]+\]`)
 
-	var formLines []string
-	for i, f := range fields {
-		prefix := "  "
-		valDisplay := f.value
-		if i == activeField {
-			prefix = "> "
-			valDisplay += "█"
-		}
-		line := fmt.Sprintf("%s%-20s [%s]", prefix, m.styles.FieldKey.Render(f.label), m.styles.FieldValue.Render(valDisplay))
-		formLines = append(formLines, line)
-	}
-
-	content := fmt.Sprintf("%s\n\n%s\n\n[ Tab / Down ] Next Field  |  [ Enter ] Create  |  [ Esc ] Cancel",
-		m.styles.TableHeader.Render("Create Volume"),
-		strings.Join(formLines, "\n"),
-	)
-
-	return centerModal(m.styles.ModalBox.Render(content), termWidth, termHeight)
+func (m *ModalView) renderKeyHints(hint string) string {
+	return keyHintRe.ReplaceAllStringFunc(hint, func(s string) string {
+		return m.styles.KeyHint.Render(s)
+	})
 }
 
-func (m *ModalView) RenderInspect(title string, vp viewport.Model, termWidth, termHeight int) string {
-	content := fmt.Sprintf("%s\n\n%s\n\n[ ↑/↓/PgUp/PgDn ] Scroll  |  [ Esc / q ] Close Inspector",
-		m.styles.TableHeader.Render("Inspect: "+title),
-		vp.View(),
-	)
-
-	return centerModal(m.styles.ModalBox.Render(content), termWidth, termHeight)
+func (m *ModalView) RenderRunContainer(form RunContainerForm, inputs []textinput.Model, termWidth, termHeight int) string {
+	labels := []string{"Image Name:*", "Container Name:", "Ports (e.g. 8080:80):", "Env Vars (A=1,B=2):", "Volumes (host:cont):"}
+	values := []string{form.ImageName, form.ContainerName, form.PortBindings, form.EnvVars, form.VolumeMount}
+	hint := "[ Tab / Down ] Next Field  |  [ Enter ] Submit  |  [ Esc ] Cancel"
+	return m.centerBox(m.textFormContent("Run New Container", labels, values, inputs, hint, termWidth), termWidth, termHeight)
 }
 
-func (m *ModalView) RenderLimits(form LimitsForm, activeField, termWidth, termHeight int) string {
-	f1Prefix, f2Prefix := "  ", "  "
-	cpuVal, memVal := form.CPUInput, form.MemoryInput
-	if activeField == 0 {
-		f1Prefix = "> "
-		cpuVal += "█"
-	} else {
-		f2Prefix = "> "
-		memVal += "█"
+func (m *ModalView) RenderCreateNetwork(form CreateNetworkForm, inputs []textinput.Model, termWidth, termHeight int) string {
+	labels := []string{"Network Name:*", "Driver (bridge/overlay):", "Subnet (e.g. 172.28.0.0/16):"}
+	values := []string{form.Name, form.Driver, form.Subnet}
+	hint := "[ Tab / Down ] Next Field  |  [ Enter ] Create  |  [ Esc ] Cancel"
+	return m.centerBox(m.textFormContent("Create Network", labels, values, inputs, hint, termWidth), termWidth, termHeight)
+}
+
+func (m *ModalView) RenderCreateVolume(form CreateVolumeForm, inputs []textinput.Model, termWidth, termHeight int) string {
+	labels := []string{"Volume Name:*", "Driver:"}
+	values := []string{form.Name, form.Driver}
+	hint := "[ Tab / Down ] Next Field  |  [ Enter ] Create  |  [ Esc ] Cancel"
+	return m.centerBox(m.textFormContent("Create Volume", labels, values, inputs, hint, termWidth), termWidth, termHeight)
+}
+
+func (m *ModalView) RenderLimits(form LimitsForm, inputs []textinput.Model, termWidth, termHeight int) string {
+	labels := []string{"CPU Limit (cores):", "Memory Limit:"}
+	values := []string{form.CPUInput, form.MemoryInput}
+	name := form.ContainerName
+	if len(name) > 24 {
+		name = name[:24] + "..."
 	}
-
-	content := fmt.Sprintf(
-		"%s\n\n%s: %s\n\n"+
-			"%s%s: [%s]\n"+
-			"%s%s: [%s]\n\n"+
-			"[ Tab / Arrows ] Switch  |  [ Enter ] Save Limits  |  [ Esc ] Cancel",
-		m.styles.TableHeader.Render("Update Resource Limits"),
-		m.styles.FieldKey.Render("Target Container"),
-		m.styles.FieldValue.Render(form.ContainerName),
-		f1Prefix, m.styles.FieldKey.Render("CPU Cores/Pct (e.g. 0.5, 1.5, 150%)"), m.styles.FieldValue.Render(cpuVal),
-		f2Prefix, m.styles.FieldKey.Render("Memory Size (e.g. 512MB, 2GB, 50%)"), m.styles.FieldValue.Render(memVal),
-	)
-
-	return centerModal(m.styles.ModalBox.Render(content), termWidth, termHeight)
+	hint := fmt.Sprintf("[ Tab ] Switch Field  |  [ Enter ] Apply  |  [ Esc ] Cancel   (Container: %s)", name)
+	return m.centerBox(m.textFormContent("Set Container Limits", labels, values, inputs, hint, termWidth), termWidth, termHeight)
 }
 
-func (m *ModalView) RenderSaveLog(form SaveLogForm, activeField, termWidth, termHeight int) string {
-	dPrefix, fPrefix := "  ", "  "
-	dirVal, fileVal := form.Directory, form.FileName
-	if activeField == 0 {
-		dPrefix = "> "
-		dirVal += "█"
-	} else {
-		fPrefix = "> "
-		fileVal += "█"
+func (m *ModalView) RenderSaveLog(form SaveLogForm, inputs []textinput.Model, termWidth, termHeight int) string {
+	labels := []string{"Directory:*", "File Name:*"}
+	values := []string{form.Directory, form.FileName}
+	hint := "[ Tab ] Switch Field  |  [ Enter ] Save  |  [ Esc ] Cancel"
+	return m.centerBox(m.textFormContent("Save Container Logs", labels, values, inputs, hint, termWidth), termWidth, termHeight)
+}
+
+func (m *ModalView) RenderPullImage(form PullImageForm, inputs []textinput.Model, termWidth, termHeight int) string {
+	labels := []string{"Image Name:*"}
+	values := []string{form.ImageName}
+	hint := "[ Enter ] Pull  |  [ Esc ] Cancel"
+	return m.centerBox(m.textFormContent("Pull Image", labels, values, inputs, hint, termWidth), termWidth, termHeight)
+}
+
+func (m *ModalView) RenderScaleCompose(form ScaleComposeForm, inputs []textinput.Model, termWidth, termHeight int) string {
+	labels := []string{"Stack Name:", "Service Name:", "Replicas:"}
+	values := []string{form.StackName, form.ServiceName, form.Replicas}
+	hint := "[ Tab ] Switch Field  |  [ Enter ] Scale  |  [ Esc ] Cancel"
+	return m.centerBox(m.textFormContent("Scale Compose Service", labels, values, inputs, hint, termWidth), termWidth, termHeight)
+}
+
+func (m *ModalView) RenderMoveFile(form MoveFileForm, inputs []textinput.Model, termWidth, termHeight int) string {
+	labels := []string{"New Name:*"}
+	values := []string{form.NewName}
+	hint := "[ Enter ] Rename  |  [ Esc ] Cancel"
+	return m.centerBox(m.textFormContent("Rename/Move File", labels, values, inputs, hint, termWidth), termWidth, termHeight)
+}
+
+// ensureTextarea returns ta unchanged when it is a properly initialized
+// textarea. The zero-value textarea.Model has an uninitialized internal style
+// that panics on View(), so for that case we build a real one seeded with value.
+func ensureTextarea(ta textarea.Model, value string) textarea.Model {
+	if reflect.DeepEqual(ta, textarea.Model{}) {
+		ta = textarea.New()
+		ta.SetValue(value)
 	}
-
-	fullPath := filepath.Join(form.Directory, form.FileName)
-
-	content := fmt.Sprintf(
-		"%s\n\n"+
-			"%s%s: [%s]\n"+
-			"%s%s: [%s]\n\n"+
-			"%s: %s\n\n"+
-			"[ Tab / Arrows ] Switch Field  |  [ Enter ] Save Log File  |  [ Esc ] Cancel",
-		m.styles.TableHeader.Render("Save Container Logs"),
-		dPrefix, m.styles.FieldKey.Render("Directory Path"), m.styles.FieldValue.Render(dirVal),
-		fPrefix, m.styles.FieldKey.Render("Log File Name"), m.styles.FieldValue.Render(fileVal),
-		m.styles.FieldKey.Render("Target Path"), m.styles.FieldValue.Render(fullPath),
-	)
-
-	return centerModal(m.styles.ModalBox.Render(content), termWidth, termHeight)
+	return ta
 }
 
-func (m *ModalView) RenderPullImage(form PullImageForm, termWidth, termHeight int) string {
-	content := fmt.Sprintf(
-		"%s\n\n%s: [%s]\n\n[ Enter ] Start Pull  |  [ Esc ] Cancel",
-		m.styles.TableHeader.Render("Pull Docker Image"),
-		m.styles.FieldKey.Render("Image Tag"),
-		m.styles.FieldValue.Render(form.ImageName+"█"),
-	)
-
-	return centerModal(m.styles.ModalBox.Render(content), termWidth, termHeight)
-}
-
-func (m *ModalView) RenderScaleCompose(form ScaleComposeForm, activeField, termWidth, termHeight int) string {
-	sPrefix, rPrefix := "  ", "  "
-	svcVal, repVal := form.ServiceName, form.Replicas
-	if activeField == 0 {
-		sPrefix = "> "
-		svcVal += "█"
-	} else {
-		rPrefix = "> "
-		repVal += "█"
+func (m *ModalView) RenderEditFile(form EditFileForm, ta textarea.Model, termWidth, termHeight int) string {
+	content := ensureTextarea(ta, form.Content).View()
+	if ta.Value() == "" {
+		content = form.Content
 	}
-
-	content := fmt.Sprintf(
-		"%s\n\n%s: %s\n\n"+
-			"%s%s: [%s]\n"+
-			"%s%s: [%s]\n\n"+
-			"[ Tab / Arrows ] Switch  |  [ Enter ] Scale  |  [ Esc ] Cancel",
-		m.styles.TableHeader.Render("Scale Compose Service"),
-		m.styles.FieldKey.Render("Stack"),
-		m.styles.FieldValue.Render(form.StackName),
-		sPrefix, m.styles.FieldKey.Render("Service Name"), m.styles.FieldValue.Render(svcVal),
-		rPrefix, m.styles.FieldKey.Render("Replicas Count"), m.styles.FieldValue.Render(repVal),
+		hint := "[ Enter ] Save  |  [ Ctrl+Enter ] New Line  |  [ Esc ] Cancel"
+	body := fmt.Sprintf("%s\n\n%s\n\n%s",
+		m.styles.TableHeader.Render("Edit File: "+form.FilePath),
+		content,
+		m.renderKeyHints(hint),
 	)
-
-	return centerModal(m.styles.ModalBox.Render(content), termWidth, termHeight)
+	return centerModal(m.modalBox(termWidth).Render(body), termWidth, termHeight)
 }
 
-func (m *ModalView) RenderEditFile(form EditFileForm, termWidth, termHeight int) string {
-	lines := strings.Split(form.Content, "\n")
-	if len(lines) > termHeight-12 {
-		lines = append(lines[:termHeight-12], "... (preview truncated)")
+func (m *ModalView) RenderEditEnv(form EditEnvForm, ta textarea.Model, termWidth, termHeight int) string {
+	content := ensureTextarea(ta, form.EnvContent).View()
+	if ta.Value() == "" {
+		content = form.EnvContent
 	}
-
-	content := fmt.Sprintf(
-		"%s\n\n%s: %s\n\n%s█\n\n[ Enter ] Save File Content  |  [ Esc ] Cancel",
-		m.styles.TableHeader.Render("File Text Editor"),
-		m.styles.FieldKey.Render("Editing File"),
-		m.styles.FieldValue.Render(form.FilePath),
-		strings.Join(lines, "\n"),
+		hint := "[ Enter ] Save  |  [ Ctrl+Enter ] New Line  |  [ Esc ] Cancel"
+	body := fmt.Sprintf("%s\n\n%s\n\n%s",
+		m.styles.TableHeader.Render("Edit Environment Variables"),
+		content,
+		m.renderKeyHints(hint),
 	)
-
-	return centerModal(m.styles.ModalBox.Render(content), termWidth, termHeight)
+	return centerModal(m.modalBox(termWidth).Render(body), termWidth, termHeight)
 }
 
 func (m *ModalView) RenderViewFile(modal ViewFileModal, vp viewport.Model, termWidth, termHeight int) string {
-	content := fmt.Sprintf(
-		"%s\n\n%s: %s\n\n%s\n\n[ ↑/↓/PgUp/PgDn ] Scroll  |  [ Esc / q ] Close Viewer",
-		m.styles.TableHeader.Render("View File Content"),
-		m.styles.FieldKey.Render("Path"),
-		m.styles.FieldValue.Render(modal.FilePath),
+	content := fmt.Sprintf("%s\n\n%s\n\n%s",
+		m.styles.TableHeader.Render("View File: "+modal.FilePath),
 		vp.View(),
+		m.renderKeyHints("[ Q / Esc ] Close"),
 	)
-
-	return centerModal(m.styles.ModalBox.Render(content), termWidth, termHeight)
+	return centerModal(m.modalBox(termWidth).Render(content), termWidth, termHeight)
 }
 
-func (m *ModalView) RenderMoveFile(form MoveFileForm, termWidth, termHeight int) string {
-	content := fmt.Sprintf(
-		"%s\n\n%s: %s\n%s: [%s]\n\n[ Enter ] Rename / Move  |  [ Esc ] Cancel",
-		m.styles.TableHeader.Render("Move / Rename File"),
-		m.styles.FieldKey.Render("Original Path"),
-		m.styles.FieldValue.Render(form.OldPath),
-		m.styles.FieldKey.Render("New Name"),
-		m.styles.FieldValue.Render(form.NewName+"█"),
+func (m *ModalView) RenderInspect(title string, vp viewport.Model, termWidth, termHeight int) string {
+	content := fmt.Sprintf("%s\n\n%s\n\n%s",
+		m.styles.TableHeader.Render(title),
+		vp.View(),
+		m.renderKeyHints("[ Q / Esc ] Close"),
 	)
-
-	return centerModal(m.styles.ModalBox.Render(content), termWidth, termHeight)
+	return centerModal(m.modalBox(termWidth).Render(content), termWidth, termHeight)
 }
 
-func (m *ModalView) RenderEditEnv(form EditEnvForm, termWidth, termHeight int) string {
-	lines := strings.Split(form.EnvContent, "\n")
-	if len(lines) > termHeight-12 {
-		lines = append(lines[:termHeight-12], "... (truncated)")
-	}
-
-	envBody := strings.Join(lines, "\n")
-	if envBody != "" {
-		envBody += "█"
-	} else {
-		envBody = "█"
-	}
-
-	content := fmt.Sprintf(
-		"%s\n\n%s: %s\n\n%s\n\n[ Enter ] Save Variables  |  [ Esc ] Cancel",
-		m.styles.TableHeader.Render("Edit Environment Variables"),
-		m.styles.FieldKey.Render("Target Container"),
-		m.styles.FieldValue.Render(form.ContainerID),
-		envBody,
-	)
-
-	return centerModal(m.styles.ModalBox.Render(content), termWidth, termHeight)
-}
-
-func (m *ModalView) RenderSelectContainer(containers []ContainerItem, selectedIdx, termWidth, termHeight int) string {
+func (m *ModalView) RenderSelectContainer(containers []ContainerItem, selected, termWidth, termHeight int) string {
 	var lines []string
 	for i, c := range containers {
-		prefix := "  "
-		if i == selectedIdx {
-			prefix = "> "
+		mark := "  "
+		style := m.styles.TableRow
+		if i == selected {
+			mark = "> "
+			style = m.styles.TableRowSelected
 		}
-		item := fmt.Sprintf("%s%-14s %-20s (%s)", prefix, c.ID, c.Name, c.State)
-		if i == selectedIdx {
-			lines = append(lines, m.styles.AccentText.Render(item))
-		} else {
-			lines = append(lines, item)
-		}
+		lines = append(lines, style.Render(fmt.Sprintf("%s%s  %s  %s", mark, c.Name, c.ID, c.State)))
 	}
-
-	if len(lines) == 0 {
-		lines = append(lines, "No containers available.")
-	}
-
-	content := fmt.Sprintf(
-		"%s\n\n%s\n\n[ Up/Down ] Select Container  |  [ Enter ] Confirm  |  [ Esc ] Cancel",
-		m.styles.TableHeader.Render("Select Target Container"),
+	content := fmt.Sprintf("%s\n\n%s\n\n%s",
+		m.styles.TableHeader.Render("Select Container"),
 		strings.Join(lines, "\n"),
+		m.renderKeyHints("[ ↑/↓ ] Navigate  |  [ Enter ] Select  |  [ Esc ] Cancel"),
 	)
-
-	return centerModal(m.styles.ModalBox.Render(content), termWidth, termHeight)
+	return centerModal(m.modalBox(termWidth).Render(content), termWidth, termHeight)
 }
 
-func centerModal(modalStr string, termWidth, termHeight int) string {
-	return lipgloss.Place(
-		termWidth,
-		termHeight,
-		lipgloss.Center,
-		lipgloss.Center,
-		modalStr,
+func (m *ModalView) RenderCleanup(form CleanupForm, activeField, termWidth, termHeight int) string {
+	check := func(on bool) string {
+		if on {
+			return "[x]"
+		}
+		return "[ ]"
+	}
+	lines := []string{
+		m.styles.FieldKey.Render("Project Name (compose down):") + " " + m.styles.FieldValue.Render(form.ProjectName),
+		m.styles.FieldKey.Render("Reserved Space (buildx):") + " " + m.styles.FieldValue.Render(form.ReservedSpace),
+		m.styles.FieldKey.Render("Build Cache Max Age:") + " " + m.styles.FieldValue.Render(form.BuildCacheMaxAge),
+		m.styles.FieldKey.Render("Prune Until Filter:") + " " + m.styles.FieldValue.Render(form.Until),
+		"",
+		check(form.RunBuildxReserve) + " Buildx Prune (reserved-space)",
+		check(form.RunBuildxUntil) + " Buildx Prune (until filter)",
+		check(form.RunSystemPrune) + " System Prune",
+		check(form.RunContainersPrune) + " Containers Prune",
+		check(form.RunComposeDown) + " Compose Down",
+	}
+	content := fmt.Sprintf("%s\n\n%s\n\n%s",
+		m.styles.TableHeader.Render("Disk Cleanup"),
+		strings.Join(lines, "\n"),
+		m.renderKeyHints("[ Tab / ↑↓ ] Move  |  [ Space ] Toggle  |  [ Enter ] Run  |  [ Esc ] Cancel"),
 	)
+	return centerModal(m.modalBox(termWidth).Render(content), termWidth, termHeight)
+}
+
+func (m *ModalView) modalBox(termWidth int) lipgloss.Style {
+	return m.styles.ModalBox
+}
+
+func (m *ModalView) dangerBox(termWidth int) lipgloss.Style {
+	return m.styles.ModalDangerBox
+}
+
+func centerModal(content string, termWidth, termHeight int) string {
+	if termWidth == 0 || termHeight == 0 {
+		return content
+	}
+	return lipgloss.Place(termWidth, termHeight, lipgloss.Center, lipgloss.Center, content)
 }
