@@ -121,7 +121,7 @@ func TestTableView_RenderFiles(t *testing.T) {
 	tableView := NewTableView(styles)
 
 	// Test with empty list
-	result := tableView.RenderFiles([]FileItem{}, 0, 80, 20)
+	result := tableView.RenderFiles([]FileItem{}, 0, nil, 80, 20)
 	if result == "" {
 		t.Error("Expected non-empty result for empty file list")
 	}
@@ -130,7 +130,7 @@ func TestTableView_RenderFiles(t *testing.T) {
 	items := []FileItem{
 		{Name: "test.txt", Size: 100, IsDir: false, Mode: "-rw-r--r--"},
 	}
-	result = tableView.RenderFiles(items, 0, 80, 20)
+	result = tableView.RenderFiles(items, 0, nil, 80, 20)
 	if result == "" {
 		t.Error("Expected non-empty result for single file")
 	}
@@ -139,7 +139,7 @@ func TestTableView_RenderFiles(t *testing.T) {
 	items = []FileItem{
 		{Name: "testdir", Size: 0, IsDir: true, Mode: "drwxr-xr-x"},
 	}
-	result = tableView.RenderFiles(items, 0, 80, 20)
+	result = tableView.RenderFiles(items, 0, nil, 80, 20)
 	if result == "" {
 		t.Error("Expected non-empty result for single directory")
 	}
@@ -148,7 +148,7 @@ func TestTableView_RenderFiles(t *testing.T) {
 	items = []FileItem{
 		{Name: "..", Size: 0, IsDir: true, Mode: "drwxr-xr-x"},
 	}
-	result = tableView.RenderFiles(items, 0, 80, 20)
+	result = tableView.RenderFiles(items, 0, nil, 80, 20)
 	if result == "" {
 		t.Error("Expected non-empty result for parent directory")
 	}

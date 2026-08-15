@@ -5,6 +5,9 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"unicode/utf8"
+
+	"github.com/charmbracelet/lipgloss"
 )
 
 type TableView struct {
@@ -46,7 +49,7 @@ func (t *TableView) RenderContainers(containers []ContainerItem, selectedIdx int
 	}
 
 	headers := fmt.Sprintf("%-14s %-20s %-22s %-12s %-20s %s", "CONTAINER ID", "NAME", "IMAGE", "STATE", "PORTS", "IP ADDRESS")
-	var lines []string
+	lines := make([]string, 0, 128)
 	lines = append(lines, t.styles.TableHeader.Render(truncateString(headers, t.width)))
 
 	maxLines := t.height - 2
@@ -94,7 +97,7 @@ func (t *TableView) RenderImages(images []ImageItem, selectedIdx int) string {
 	}
 
 	headers := fmt.Sprintf("%-14s %-40s %-15s %s", "IMAGE ID", "TAG", "SIZE", "CREATED AT")
-	var lines []string
+	lines := make([]string, 0, 128)
 	lines = append(lines, t.styles.TableHeader.Render(truncateString(headers, t.width)))
 
 	maxLines := t.height - 2
@@ -133,7 +136,7 @@ func (t *TableView) RenderNetworks(networks []NetworkItem, selectedIdx int) stri
 	}
 
 	headers := fmt.Sprintf("%-14s %-25s %-12s %-10s %-18s %s", "NETWORK ID", "NAME", "DRIVER", "SCOPE", "SUBNET", "GATEWAY")
-	var lines []string
+	lines := make([]string, 0, 128)
 	lines = append(lines, t.styles.TableHeader.Render(truncateString(headers, t.width)))
 
 	maxLines := t.height - 2
@@ -174,7 +177,7 @@ func (t *TableView) RenderVolumes(volumes []VolumeItem, selectedIdx int) string 
 	}
 
 	headers := fmt.Sprintf("%-30s %-12s %-10s %s", "VOLUME NAME", "DRIVER", "SCOPE", "MOUNT POINT")
-	var lines []string
+	lines := make([]string, 0, 128)
 	lines = append(lines, t.styles.TableHeader.Render(truncateString(headers, t.width)))
 
 	maxLines := t.height - 2
@@ -213,7 +216,7 @@ func (t *TableView) RenderCompose(stacks []ComposeStackItem, selectedIdx int) st
 	}
 
 	headers := fmt.Sprintf("%-25s %-18s %s", "STACK NAME", "RUNNING / TOTAL", "CONTAINERS")
-	var lines []string
+	lines := make([]string, 0, 128)
 	lines = append(lines, t.styles.TableHeader.Render(truncateString(headers, t.width)))
 
 	maxLines := t.height - 2
@@ -257,7 +260,7 @@ func (t *TableView) RenderProcesses(procs []ProcessItem, selectedIdx int) string
 	}
 
 	headers := fmt.Sprintf("%-10s %-12s %-10s %-10s %s", "PID", "USER", "CPU %", "MEM", "COMMAND")
-	var lines []string
+	lines := make([]string, 0, 128)
 	lines = append(lines, t.styles.TableHeader.Render(truncateString(headers, t.width)))
 
 	maxLines := t.height - 2
@@ -297,7 +300,7 @@ func (t *TableView) RenderProcesses(procs []ProcessItem, selectedIdx int) string
 	return strings.Join(lines, "\n")
 }
 
-func (t *TableView) RenderFiles(files []FileItem, selectedIdx int, paneWidth, maxLines int) string {
+func (t *TableView) RenderFiles(files []FileItem, selectedIdx int, selected map[int]bool, paneWidth, maxLines int) string {
 	if len(files) == 0 {
 		return t.styles.MutedText.Render("Directory is empty.")
 	}
@@ -306,9 +309,22 @@ func (t *TableView) RenderFiles(files []FileItem, selectedIdx int, paneWidth, ma
 		paneWidth = t.width / 2
 	}
 
-	headers := fmt.Sprintf("%-22s %-10s %-10s %s", "NAME", "SIZE", "MODE", "MODIFIED")
-	var lines []string
-	lines = append(lines, t.styles.TableHeader.Render(truncateString(headers, paneWidth)))
+	// Stretch the columns to fill the whole pane width: the NAME column flexes
+	// to absorb the available space while SIZE/MODE/MODIFIED keep fixed widths.
+	// A 2-char marker column is reserved at the left for multi-selection ticks.
+	const sizeCol = 10
+	const modeCol = 10
+	const modCol = 16 // "2006-01-02 15:04"
+	const markCol = 2
+	nameCol := paneWidth - (markCol + sizeCol + 1 + modeCol + 1 + modCol)
+	if nameCol < 6 {
+		nameCol = 6
+	}
+
+	header := fmt.Sprintf("%-*s %-*s %-*s %s",
+		nameCol, "NAME", sizeCol, "SIZE", modeCol, "MODE", "MODIFIED")
+	lines := make([]string, 0, maxLines+1)
+	lines = append(lines, t.styles.TableHeader.Render(padLine(truncateString(header, paneWidth), paneWidth)))
 
 	if maxLines < 1 {
 		maxLines = 8
@@ -337,17 +353,31 @@ func (t *TableView) RenderFiles(files []FileItem, selectedIdx int, paneWidth, ma
 			modStr = f.ModTime.Format("2006-01-02 15:04")
 		}
 
-		rowStr := fmt.Sprintf("%-22s %-10s %-10s %s",
-			truncateString(name, 20),
-			sizeStr,
-			f.Mode,
+		mark := "  "
+		if selected != nil && selected[i] {
+			mark = "✓ "
+		}
+		rowStr := fmt.Sprintf("%s%-*s %-*s %-*s %s",
+			mark,
+			nameCol, truncateString(name, nameCol),
+			sizeCol, truncateString(sizeStr, sizeCol),
+			modeCol, truncateString(f.Mode, modeCol),
 			modStr,
 		)
 
-		if i == selectedIdx {
-			lines = append(lines, t.styles.TableRowSelected.Render(truncateString(rowStr, paneWidth)))
+		// Directories are coloured differently from regular files so the two are
+		// easy to tell apart at a glance.
+		var rowStyle lipgloss.Style
+		if f.IsDir {
+			rowStyle = t.styles.FileDir
 		} else {
-			lines = append(lines, t.styles.TableRow.Render(truncateString(rowStr, paneWidth)))
+			rowStyle = t.styles.FileRegular
+		}
+
+		if i == selectedIdx {
+			lines = append(lines, t.styles.TableRowSelected.Render(padLine(rowStr, paneWidth)))
+		} else {
+			lines = append(lines, rowStyle.Render(padLine(rowStr, paneWidth)))
 		}
 	}
 
@@ -357,6 +387,33 @@ func (t *TableView) RenderFiles(files []FileItem, selectedIdx int, paneWidth, ma
 	}
 
 	return strings.Join(lines, "\n")
+}
+
+// padLine truncates s to width w (if longer) or right-pads it with spaces (if
+// shorter) so the rendered line exactly fills the available width.
+func padLine(s string, w int) string {
+	if w <= 0 {
+		return s
+	}
+	// Fast path: most callers pass a string already exactly w runes wide (rows
+	// built with %-*s, or the blank padding line). Avoiding the []rune
+	// conversion + string copy here eliminates the dominant per-row allocation in
+	// the render hot path (runs on every ticker tick).
+	if utf8.RuneCountInString(s) == w {
+		return s
+	}
+	n := utf8.RuneCountInString(s)
+	if n > w {
+		runes := []rune(s)
+		return string(runes[:w])
+	}
+	var b strings.Builder
+	b.Grow(len(s) + (w - n))
+	b.WriteString(s)
+	for i := n; i < w; i++ {
+		b.WriteByte(' ')
+	}
+	return b.String()
 }
 
 func truncateString(s string, maxLen int) string {

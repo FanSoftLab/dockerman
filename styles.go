@@ -9,6 +9,7 @@ const (
 	ColorWarning       = lipgloss.Color("#FFC83D")
 	ColorStopped       = lipgloss.Color("#FF6B61")
 	ColorAccent        = lipgloss.Color("#5CF0E6")
+	ColorDir           = lipgloss.Color("#FFD479")
 	ColorMuted         = lipgloss.Color("#9AA0B5")
 	ColorFieldKey      = lipgloss.Color("#B9C0D6")
 	ColorFieldValue    = lipgloss.Color("#FFFFFF")
@@ -37,6 +38,7 @@ const (
 type Styles struct {
 	Header           lipgloss.Style
 	Footer           lipgloss.Style
+	Progress         lipgloss.Style
 	Sidebar          lipgloss.Style
 	SidebarFocused   lipgloss.Style
 	SidebarActive    lipgloss.Style
@@ -65,6 +67,8 @@ type Styles struct {
 	Button           lipgloss.Style
 	ButtonActive     lipgloss.Style
 	KeyHint          lipgloss.Style
+	FileDir          lipgloss.Style
+	FileRegular      lipgloss.Style
 	LogTime          lipgloss.Style
 	LogError         lipgloss.Style
 	LogWarn          lipgloss.Style
@@ -87,6 +91,10 @@ func DefaultStyles() Styles {
 			Foreground(ColorMuted).
 			Background(ColorBgDark).
 			Padding(0, 1),
+
+		Progress: lipgloss.NewStyle().
+			Foreground(ColorAccent).
+			Bold(true),
 
 		Sidebar: lipgloss.NewStyle().
 			Border(lipgloss.RoundedBorder()).
@@ -184,6 +192,12 @@ func DefaultStyles() Styles {
 		KeyHint: lipgloss.NewStyle().
 			Bold(true).
 			Foreground(ColorAccent),
+
+		FileDir: lipgloss.NewStyle().
+			Foreground(ColorDir).
+			Bold(true),
+		FileRegular: lipgloss.NewStyle().
+			Foreground(ColorText),
 
 		LogTime:  lipgloss.NewStyle().Foreground(ColorLogTime),
 		LogError: lipgloss.NewStyle().Foreground(ColorLogError).Bold(true),

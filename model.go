@@ -35,6 +35,10 @@ type TickMsg time.Time
 // from the 3s stats heartbeat, to avoid hammering the Docker API.
 type ListTickMsg time.Time
 
+// OpTickMsg drives the indeterminate progress animation shown while a file
+// operation (upload/download/move/delete) is running.
+type OpTickMsg time.Time
+
 type Model struct {
 	dockerService *DockerService
 	styles        Styles
@@ -103,6 +107,12 @@ type Model struct {
 	inspectContent     string
 	statusNotification string
 
+	// opRunning/opLabel drive the file-operation progress indicator shown in
+	// the footer while an upload/download/move/delete is in flight.
+	opRunning bool
+	opLabel   string
+	opFrame   int
+
 	activeModal          ModalType
 	confirmData          ConfirmModalData
 	runForm              RunContainerForm
@@ -120,6 +130,14 @@ type Model struct {
 	formActiveField      int
 	cleanupForm          CleanupForm
 
+	// Multi-selection for the file manager. Items are indexed by their position
+	// in the pane's file slice; operations act on the whole set when non-empty.
+	localSelection      map[int]bool
+	containerSelection  map[int]bool
+	localSelAnchor      int // shift-selection anchor (-1 = none)
+	containerSelAnchor  int
+	pendingDeletes      []string // container-or-local paths awaiting confirm
+	pendingDeleteCont   bool     // true => container paths, false => local paths
 	err error
 }
 
@@ -144,7 +162,9 @@ func NewModel() *Model {
 		localPath:       userHomeDir(),
 		containerPath:   "/",
 		containerFileCache: make(map[string][]FileItem),
-		sortPrefs:       defaultSortPrefs(),
+		localSelAnchor:    -1,
+		containerSelAnchor: -1,
+		sortPrefs:         defaultSortPrefs(),
 		runForm:         RunContainerForm{ImageName: "", ContainerName: "", PortBindings: "8080:80"},
 		createNetForm:   CreateNetworkForm{Name: "my_network", Driver: "bridge"},
 		createVolForm:   CreateVolumeForm{Name: "my_volume", Driver: "local"},
@@ -235,6 +255,23 @@ func (m *Model) listTickEvery() tea.Cmd {
 	})
 }
 
+// opTickEvery schedules the next progress-animation frame while an operation is
+// in flight.
+func (m *Model) opTickEvery() tea.Cmd {
+	return tea.Tick(120*time.Millisecond, func(t time.Time) tea.Msg {
+		return OpTickMsg(t)
+	})
+}
+
+// startOp marks a file operation as running, records its label, and returns the
+// command that drives the progress animation.
+func (m *Model) startOp(label string) tea.Cmd {
+	m.opRunning = true
+	m.opLabel = label
+	m.opFrame = 0
+	return m.opTickEvery()
+}
+
 func (m *Model) activeContainerID() string {
 	if m.currentSection == SectionContainers && m.selectedIdx >= 0 && m.selectedIdx < len(m.containers) {
 		return m.containers[m.selectedIdx].ID
@@ -262,10 +299,16 @@ func (m *Model) syncContainerSelection() {
 }
 
 // refreshSelectedContainerID updates the stable container ID from the current
-// index after list navigation.
+// index after list navigation. Whenever the active container actually changes we
+// drop any file-manager multi-selection, since its index-based sets would now
+// point at a different container's file listing.
 func (m *Model) refreshSelectedContainerID() {
+	prev := m.selectedContainerID
 	if m.currentSection == SectionContainers && m.selectedIdx >= 0 && m.selectedIdx < len(m.containers) {
 		m.selectedContainerID = m.containers[m.selectedIdx].ID
+	}
+	if m.selectedContainerID != prev {
+		m.clearFileSelections()
 	}
 }
 
@@ -329,6 +372,15 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 		}
 		cmds = append(cmds, m.listTickEvery())
+
+	case OpTickMsg:
+		// Animate the progress bar only while an operation is running; once it
+		// finishes the operation's completion handler clears opRunning and the
+		// tick is not rescheduled.
+		if m.opRunning {
+			m.opFrame++
+			cmds = append(cmds, m.opTickEvery())
+		}
 
 	case ContainerEnvLoadedMsg:
 		if msg.Err == nil {
@@ -520,13 +572,23 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 
 	case ActionResultMsg:
+		// Any in-flight file operation has now completed; stop the progress
+		// animation regardless of success/failure.
+		m.opRunning = false
 		if msg.Err != nil {
 			m.statusNotification = "Action failed: " + msg.Err.Error()
 		} else {
 			m.statusNotification = msg.Message
 			cmds = append(cmds, m.refreshCurrentSectionCmd())
 			if m.currentSection == SectionContainers {
-				cmds = append(cmds, m.loadContainerTabContentCmd())
+				if m.currentTab == TabFiles {
+					// Re-fetch both panes so uploads/downloads/moves/deletes
+					// are reflected immediately (the container listing cache is
+					// bypassed here).
+					cmds = append(cmds, m.refreshFilePanesCmd())
+				} else {
+					cmds = append(cmds, m.loadContainerTabContentCmd())
+				}
 			}
 		}
 
@@ -670,17 +732,18 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		case "1", "2", "3", "4", "5", "6":
 			if len(msg.Runes) > 0 {
 				idx := int(msg.Runes[0] - '1')
-			if idx >= 0 && idx <= 5 {
-				m.currentSection = Section(idx)
-				m.selectedIdx = 0
-				m.currentFocus = FocusWorkspace
-				if m.currentSection != SectionContainers {
-					m.stopLogStream()
-				} else {
-					m.syncContainerSelection()
+				if idx >= 0 && idx <= 5 {
+					m.currentSection = Section(idx)
+					m.selectedIdx = 0
+					m.currentFocus = FocusWorkspace
+					m.clearFileSelections()
+					if m.currentSection != SectionContainers {
+						m.stopLogStream()
+					} else {
+						m.syncContainerSelection()
+					}
+					cmds = append(cmds, m.refreshCurrentSectionCmd())
 				}
-				cmds = append(cmds, m.refreshCurrentSectionCmd())
-			}
 			}
 
 		case "alt+1", "alt+2", "alt+3", "alt+4", "alt+5":
@@ -690,6 +753,10 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					tabIdx := int(strKey[len(strKey)-1] - '1')
 					if tabIdx >= 0 && tabIdx <= 4 {
 						m.currentTab = ContainerTab(tabIdx)
+						m.clearFileSelections()
+						if m.currentTab == TabFiles {
+							m.currentFocus = FocusFilePaneLocal
+						}
 						cmds = append(cmds, m.loadContainerTabContentCmd())
 					}
 				}
@@ -707,6 +774,17 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					m.currentSection--
 					m.selectedIdx = 0
 					cmds = append(cmds, m.refreshCurrentSectionCmd())
+				}
+			} else if m.currentSection == SectionContainers && m.currentTab == TabFiles {
+				// On the file manager, arrows always navigate the active file
+				// pane (container when it is focused, otherwise local), even if
+				// the overall focus is the workspace.
+				if m.currentFocus == FocusFilePaneContainer {
+					if m.selectedContIdx > 0 {
+						m.selectedContIdx--
+					}
+				} else if m.selectedLocalIdx > 0 {
+					m.selectedLocalIdx--
 				}
 			} else if m.currentFocus == FocusFilePaneLocal {
 				if m.selectedLocalIdx > 0 {
@@ -737,6 +815,14 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					m.selectedIdx = 0
 					cmds = append(cmds, m.refreshCurrentSectionCmd())
 				}
+			} else if m.currentSection == SectionContainers && m.currentTab == TabFiles {
+				if m.currentFocus == FocusFilePaneContainer {
+					if m.selectedContIdx < len(m.containerFiles)-1 {
+						m.selectedContIdx++
+					}
+				} else if m.selectedLocalIdx < len(m.localFiles)-1 {
+					m.selectedLocalIdx++
+				}
 			} else if m.currentFocus == FocusFilePaneLocal {
 				if m.selectedLocalIdx < len(m.localFiles)-1 {
 					m.selectedLocalIdx++
@@ -762,6 +848,103 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				}
 			}
 
+		case "shift+up", "shift+k":
+			if m.currentSection == SectionContainers && m.currentTab == TabFiles {
+				if m.currentFocus == FocusFilePaneContainer {
+					if m.containerSelAnchor < 0 {
+						m.containerSelAnchor = m.selectedContIdx
+					}
+					if m.selectedContIdx > 0 {
+						m.selectedContIdx--
+					}
+					setRange(&m.containerSelection, m.containerSelAnchor, m.selectedContIdx, len(m.containerFiles))
+				} else {
+					if m.localSelAnchor < 0 {
+						m.localSelAnchor = m.selectedLocalIdx
+					}
+					if m.selectedLocalIdx > 0 {
+						m.selectedLocalIdx--
+					}
+					setRange(&m.localSelection, m.localSelAnchor, m.selectedLocalIdx, len(m.localFiles))
+				}
+			}
+
+		case "shift+down", "shift+j":
+			if m.currentSection == SectionContainers && m.currentTab == TabFiles {
+				if m.currentFocus == FocusFilePaneContainer {
+					if m.containerSelAnchor < 0 {
+						m.containerSelAnchor = m.selectedContIdx
+					}
+					if m.selectedContIdx < len(m.containerFiles)-1 {
+						m.selectedContIdx++
+					}
+					setRange(&m.containerSelection, m.containerSelAnchor, m.selectedContIdx, len(m.containerFiles))
+				} else {
+					if m.localSelAnchor < 0 {
+						m.localSelAnchor = m.selectedLocalIdx
+					}
+					if m.selectedLocalIdx < len(m.localFiles)-1 {
+						m.selectedLocalIdx++
+					}
+					setRange(&m.localSelection, m.localSelAnchor, m.selectedLocalIdx, len(m.localFiles))
+				}
+			}
+
+		case "home", "end", "pgup", "pgdown":
+			if m.currentSection == SectionContainers && m.currentTab == TabFiles {
+				page := m.termHeight / 3
+				if page < 5 {
+					page = 5
+				}
+				move := func(cur, n int) int {
+					switch msg.String() {
+					case "home":
+						return 0
+					case "end":
+						if n > 0 {
+							return n - 1
+						}
+						return cur
+					case "pgup":
+						cur -= page
+						if cur < 0 {
+							cur = 0
+						}
+						return cur
+					case "pgdown":
+						cur += page
+						if cur > n-1 {
+							cur = n - 1
+						}
+						return cur
+					}
+					return cur
+				}
+				if m.currentFocus == FocusFilePaneContainer {
+					m.selectedContIdx = move(m.selectedContIdx, len(m.containerFiles))
+				} else {
+					m.selectedLocalIdx = move(m.selectedLocalIdx, len(m.localFiles))
+				}
+			}
+
+		case " ":
+			// Toggle multi-selection of the item under the active file pane.
+			if m.currentSection == SectionContainers && m.currentTab == TabFiles {
+				if m.currentFocus == FocusFilePaneContainer && len(m.containerFiles) > m.selectedContIdx {
+					idx := m.selectedContIdx
+					if m.containerSelection == nil {
+						m.containerSelection = map[int]bool{}
+					}
+					m.containerSelection[idx] = !m.containerSelection[idx]
+				} else if len(m.localFiles) > m.selectedLocalIdx {
+					idx := m.selectedLocalIdx
+					if m.localSelection == nil {
+						m.localSelection = map[int]bool{}
+					}
+					m.localSelection[idx] = !m.localSelection[idx]
+				}
+			}
+
 		case "enter":
 			if m.currentSection == SectionContainers && m.currentTab == TabFiles {
 				if m.currentFocus == FocusFilePaneLocal && len(m.localFiles) > m.selectedLocalIdx {
@@ -769,6 +952,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					if f.IsDir {
 						m.localPath = filepath.Join(m.localPath, f.Name)
 						m.selectedLocalIdx = 0
+					m.clearFileSelections()
 						cmds = append(cmds, m.dockerService.FetchLocalFilesCmd(m.localPath))
 					}
 				} else if m.currentFocus == FocusFilePaneContainer && len(m.containerFiles) > m.selectedContIdx {
@@ -780,6 +964,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 							m.containerPath = filepath.Join(m.containerPath, f.Name)
 						}
 						m.selectedContIdx = 0
+						m.containerSelection = nil
 						if len(m.containers) > m.selectedIdx {
 							c := m.containers[m.selectedIdx]
 							cmds = append(cmds, m.dockerService.ListContainerDirCmd(c.ID, m.containerPath))
@@ -797,18 +982,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 
 		case "u":
-			if m.currentSection == SectionContainers && m.currentTab == TabFiles && len(m.containers) > m.selectedIdx {
-				c := m.containers[m.selectedIdx]
-				if len(m.localFiles) > m.selectedLocalIdx {
-					lf := m.localFiles[m.selectedLocalIdx]
-					localFile := filepath.Join(m.localPath, lf.Name)
-					cmds = append(cmds, m.dockerService.UploadToContainerCmd(c.ID, localFile, m.containerPath))
-					cmds = append(cmds, m.setStatus(fmt.Sprintf("Uploading %s...", lf.Name)))
-					// Refresh container files after upload
-					cmds = append(cmds, m.dockerService.ListContainerDirCmd(c.ID, m.containerPath))
-					cmds = append(cmds, m.setStatus(fmt.Sprintf("Uploaded %s to container", lf.Name)))
-				}
-			} else if m.currentSection == SectionCompose && len(m.compose) > m.selectedIdx {
+			if m.currentSection == SectionCompose && len(m.compose) > m.selectedIdx {
 				st := m.compose[m.selectedIdx]
 				cmds = append(cmds, m.dockerService.ComposeUpCmd(st.Name))
 			}
@@ -818,13 +992,21 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				if m.currentFocus == FocusFilePaneLocal && len(m.localFiles) > m.selectedLocalIdx {
 					f := m.localFiles[m.selectedLocalIdx]
 					if !f.IsDir {
-						cmds = append(cmds, m.dockerService.ReadFileContentCmd(filepath.Join(m.localPath, f.Name), false, ""))
+						if !isTextFile(f.Name) {
+							m.statusNotification = "Viewing not supported for binary file: " + f.Name
+						} else {
+							cmds = append(cmds, m.dockerService.ReadFileContentCmd(filepath.Join(m.localPath, f.Name), false, ""))
+						}
 					}
 				} else if m.currentFocus == FocusFilePaneContainer && len(m.containerFiles) > m.selectedContIdx && len(m.containers) > m.selectedIdx {
 					f := m.containerFiles[m.selectedContIdx]
 					if !f.IsDir {
-						c := m.containers[m.selectedIdx]
-						cmds = append(cmds, m.dockerService.ReadFileContentCmd(filepath.Join(m.containerPath, f.Name), true, c.ID))
+						if !isTextFile(f.Name) {
+							m.statusNotification = "Viewing not supported for binary file: " + f.Name
+						} else {
+							c := m.containers[m.selectedIdx]
+							cmds = append(cmds, m.dockerService.ReadFileContentCmd(filepath.Join(m.containerPath, f.Name), true, c.ID))
+						}
 					}
 				}
 			}
@@ -839,35 +1021,65 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 						IsContainer: false,
 					}
 					m.activeModal = ModalMoveFile
+				} else if m.currentFocus == FocusFilePaneContainer && len(m.containerFiles) > m.selectedContIdx && len(m.containers) > m.selectedIdx {
+					f := m.containerFiles[m.selectedContIdx]
+					m.moveFileForm = MoveFileForm{
+						OldPath:     filepath.Join(m.containerPath, f.Name),
+						NewName:     f.Name,
+						IsContainer: true,
+					}
+					m.activeModal = ModalMoveFile
 				}
 			}
 
 		case "x":
-			if m.currentSection == SectionContainers && m.currentTab == TabFiles {
-				if m.currentFocus == FocusFilePaneLocal && len(m.localFiles) > m.selectedLocalIdx {
-					f := m.localFiles[m.selectedLocalIdx]
-					m.confirmData = ConfirmModalData{
-						Title:       "Confirm Delete Local Path",
-						Message:     "Are you sure you want to delete local file/dir?",
-						Action:      ActionDeleteLocalFile,
-						TargetID:    filepath.Join(m.localPath, f.Name),
-						TargetName:  f.Name,
-						IsDangerous: true,
+			if m.currentSection == SectionContainers && m.currentTab == TabFiles && len(m.containers) > m.selectedIdx {
+				if m.currentFocus == FocusFilePaneContainer && (len(m.containerSelection) > 0 || len(m.containerFiles) > m.selectedContIdx) {
+					idxs := selectedOrCurrent(m.containerSelection, m.selectedContIdx, len(m.containerFiles))
+					var paths []string
+					var display []string
+					for _, idx := range idxs {
+						if idx >= 0 && idx < len(m.containerFiles) {
+							paths = append(paths, m.containers[m.selectedIdx].ID+":"+filepath.Join(m.containerPath, m.containerFiles[idx].Name))
+							display = append(display, m.containerFiles[idx].Name)
+						}
 					}
-					m.activeModal = ModalConfirm
-				} else if m.currentFocus == FocusFilePaneContainer && len(m.containerFiles) > m.selectedContIdx && len(m.containers) > m.selectedIdx {
-					f := m.containerFiles[m.selectedContIdx]
-					c := m.containers[m.selectedIdx]
-					m.confirmData = ConfirmModalData{
-						Title:       "Confirm Delete Container Path",
-						Message:     "Are you sure you want to delete container file/dir?",
-						Action:      ActionDeleteContainerFile,
-						TargetID:    c.ID + ":" + filepath.Join(m.containerPath, f.Name),
-						TargetName:  f.Name,
-						IsDangerous: true,
+					if len(paths) > 0 {
+						m.pendingDeletes = paths
+						m.pendingDeleteCont = true
+						m.confirmData = ConfirmModalData{
+							Title:       "Confirm Delete Container Path",
+							Message:     fmt.Sprintf("Delete %d item(s): %s?", len(paths), strings.Join(display, ", ")),
+							Action:      ActionDeleteSelection,
+							TargetName:  strings.Join(display, ", "),
+							IsDangerous: true,
+						}
+						m.activeModal = ModalConfirm
 					}
-					m.activeModal = ModalConfirm
+				} else if len(m.localSelection) > 0 || len(m.localFiles) > m.selectedLocalIdx {
+					idxs := selectedOrCurrent(m.localSelection, m.selectedLocalIdx, len(m.localFiles))
+					var paths []string
+					var display []string
+					for _, idx := range idxs {
+						if idx >= 0 && idx < len(m.localFiles) {
+							paths = append(paths, filepath.Join(m.localPath, m.localFiles[idx].Name))
+							display = append(display, m.localFiles[idx].Name)
+						}
+					}
+					if len(paths) > 0 {
+						m.pendingDeletes = paths
+						m.pendingDeleteCont = false
+						m.confirmData = ConfirmModalData{
+							Title:       "Confirm Delete Local Path",
+							Message:     fmt.Sprintf("Delete %d item(s): %s?", len(paths), strings.Join(display, ", ")),
+							Action:      ActionDeleteSelection,
+							TargetName:  strings.Join(display, ", "),
+							IsDangerous: true,
+						}
+						m.activeModal = ModalConfirm
+					}
 				}
+				m.clearFileSelections()
 			} else if m.currentSection == SectionContainers && m.currentTab == TabTop && len(m.activeProcesses) > m.selectedProcIdx {
 				proc := m.activeProcesses[m.selectedProcIdx]
 				m.confirmData = ConfirmModalData{
@@ -888,9 +1100,12 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 		case "e":
 			if m.currentSection == SectionContainers && m.currentTab == TabFiles {
-				if m.currentFocus == FocusFilePaneLocal && len(m.localFiles) > m.selectedLocalIdx {
-					f := m.localFiles[m.selectedLocalIdx]
-					if !f.IsDir {
+			if m.currentFocus == FocusFilePaneLocal && len(m.localFiles) > m.selectedLocalIdx {
+				f := m.localFiles[m.selectedLocalIdx]
+				if !f.IsDir {
+					if !isTextFile(f.Name) {
+						m.statusNotification = "Editing not supported for binary file: " + f.Name
+					} else {
 						m.editFileForm = EditFileForm{
 							FilePath:    filepath.Join(m.localPath, f.Name),
 							IsContainer: false,
@@ -898,9 +1113,13 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 						m.activeModal = ModalEditFile
 						cmds = append(cmds, m.dockerService.ReadFileContentCmd(m.editFileForm.FilePath, false, ""))
 					}
-				} else if m.currentFocus == FocusFilePaneContainer && len(m.containerFiles) > m.selectedContIdx && len(m.containers) > m.selectedIdx {
-					f := m.containerFiles[m.selectedContIdx]
-					if !f.IsDir {
+				}
+			} else if m.currentFocus == FocusFilePaneContainer && len(m.containerFiles) > m.selectedContIdx && len(m.containers) > m.selectedIdx {
+				f := m.containerFiles[m.selectedContIdx]
+				if !f.IsDir {
+					if !isTextFile(f.Name) {
+						m.statusNotification = "Viewing/editing not supported for binary file: " + f.Name
+					} else {
 						c := m.containers[m.selectedIdx]
 						m.editFileForm = EditFileForm{
 							FilePath:    filepath.Join(m.containerPath, f.Name),
@@ -910,6 +1129,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 						cmds = append(cmds, m.dockerService.ReadFileContentCmd(m.editFileForm.FilePath, true, c.ID))
 					}
 				}
+			}
 			} else if m.currentSection == SectionContainers && m.currentTab == TabEnv && len(m.containers) > m.selectedIdx {
 				c := m.containers[m.selectedIdx]
 				m.editEnvForm = EditEnvForm{
@@ -940,18 +1160,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 
 		case "d":
-			if m.currentSection == SectionContainers && m.currentTab == TabFiles && len(m.containers) > m.selectedIdx {
-				c := m.containers[m.selectedIdx]
-				if len(m.containerFiles) > m.selectedContIdx {
-					cf := m.containerFiles[m.selectedContIdx]
-					cPath := filepath.Join(m.containerPath, cf.Name)
-					cmds = append(cmds, m.dockerService.DownloadFromContainerCmd(c.ID, cPath, m.localPath))
-					cmds = append(cmds, m.setStatus(fmt.Sprintf("Downloading %s...", cf.Name)))
-					// Refresh local files after download
-					cmds = append(cmds, m.dockerService.FetchLocalFilesCmd(m.localPath))
-					cmds = append(cmds, m.setStatus(fmt.Sprintf("Downloaded %s", cf.Name)))
-				}
-			} else if m.currentSection == SectionContainers && m.currentTab == TabLogs && len(m.containers) > m.selectedIdx {
+			if m.currentSection == SectionContainers && m.currentTab == TabLogs && len(m.containers) > m.selectedIdx {
 				c := m.containers[m.selectedIdx]
 				m.saveLogForm = SaveLogForm{
 					ContainerID: c.ID,
@@ -1076,6 +1285,51 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 
 		case "c":
+			// On the file manager the same key copies the selected item(s) in the
+			// active direction (container→local when the container pane is
+			// focused, local→container otherwise). A non-empty multi-selection
+			// set is copied in full; otherwise only the current item is copied.
+			if m.currentSection == SectionContainers && m.currentTab == TabFiles && len(m.containers) > m.selectedIdx {
+				c := m.containers[m.selectedIdx]
+				if m.currentFocus == FocusFilePaneContainer {
+					idxs := selectedOrCurrent(m.containerSelection, m.selectedContIdx, len(m.containerFiles))
+					any := false
+					for _, idx := range idxs {
+						if idx < 0 || idx >= len(m.containerFiles) {
+							continue
+						}
+						f := m.containerFiles[idx]
+						if f.IsDir {
+							continue // container→local dir copy is unsupported
+						}
+						cPath := filepath.Join(m.containerPath, f.Name)
+						cmds = append(cmds, m.dockerService.DownloadFromContainerCmd(c.ID, cPath, m.localPath))
+						any = true
+					}
+					if any {
+						cmds = append(cmds, m.startOp("Copying selected → local"))
+					}
+				} else {
+					idxs := selectedOrCurrent(m.localSelection, m.selectedLocalIdx, len(m.localFiles))
+					any := false
+					for _, idx := range idxs {
+						if idx < 0 || idx >= len(m.localFiles) {
+							continue
+						}
+						f := m.localFiles[idx]
+						if f.IsDir {
+							continue // local→container dir copy is unsupported
+						}
+						cmds = append(cmds, m.dockerService.UploadToContainerCmd(c.ID, filepath.Join(m.localPath, f.Name), m.containerPath))
+						any = true
+					}
+					if any {
+						cmds = append(cmds, m.startOp("Copying selected → container"))
+					}
+				}
+				m.clearFileSelections()
+				break
+			}
 			m.formActiveField = 0
 			if m.currentSection == SectionContainers {
 				m.activeModal = ModalRunContainer
@@ -1328,8 +1582,9 @@ func (m *Model) handleMouseMsg(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 	}
 
 	// Sidebar: each section occupies two terminal rows (item + blank line),
-	// starting at terminal row 2.
-	if x < layout.SidebarWidth {
+	// starting at terminal row 2. The sidebar box is SidebarWidth-2 wide, so its
+	// content spans columns [0, SidebarWidth-2).
+	if x < layout.SidebarWidth-2 {
 		secIdx := (y - 2) / 2
 		if secIdx >= 0 && secIdx <= 5 {
 			m.currentSection = Section(secIdx)
@@ -1340,12 +1595,21 @@ func (m *Model) handleMouseMsg(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 		return m, tea.Batch(cmds...)
 	}
 
-	wx := x - layout.SidebarWidth - 2 // workspace content x (after border + padding)
+	wx := x - layout.SidebarWidth // workspace content x (sidebar box is SidebarWidth-2 wide + 2 for border+padding)
 
 	if m.currentSection == SectionContainers {
 		// Container tabs sit on terminal row 2.
 		if y == 2 {
+			prev := m.currentTab
 			m.handleContainerTabClick(wx)
+			if m.currentTab != prev {
+				m.refreshSelectedContainerID()
+				m.clearFileSelections()
+				if m.currentTab == TabFiles {
+					m.currentFocus = FocusFilePaneLocal
+				}
+				cmds = append(cmds, m.loadContainerTabContentCmd())
+			}
 			return m, tea.Batch(cmds...)
 		}
 		switch m.currentTab {
@@ -1494,13 +1758,6 @@ func (m *Model) executeConfirmAction() tea.Cmd {
 		return m.dockerService.RemoveVolumeCmd(m.confirmData.TargetID)
 	case ActionPruneSystem:
 		return m.dockerService.PruneSystemCmd()
-	case ActionDeleteLocalFile:
-		return m.dockerService.DeleteLocalPathCmd(m.confirmData.TargetID)
-	case ActionDeleteContainerFile:
-		parts := strings.SplitN(m.confirmData.TargetID, ":", 2)
-		if len(parts) == 2 {
-			return m.dockerService.DeleteContainerPathCmd(parts[0], parts[1])
-		}
 	case ActionKillProcess:
 		if len(m.containers) > m.selectedIdx {
 			c := m.containers[m.selectedIdx]
@@ -1511,6 +1768,7 @@ func (m *Model) executeConfirmAction() tea.Cmd {
 }
 
 func (m *Model) submitModal() tea.Cmd {
+	var cmds []tea.Cmd
 	switch m.activeModal {
 	case ModalRunContainer:
 		m.activeModal = ModalNone
@@ -1556,17 +1814,17 @@ func (m *Model) submitModal() tea.Cmd {
 		m.lastModalInit = ModalNone
 		oldName := filepath.Base(m.moveFileForm.OldPath)
 		newName := m.moveFileForm.NewName
-		cmd := m.dockerService.RenameLocalPathCmd(normalizeUserPath(m.moveFileForm.OldPath), newName)
-		statusMsg := m.setStatus(fmt.Sprintf("Moved %s → %s", oldName, newName))
-		// Refresh the appropriate pane after move
-		if m.moveFileForm.IsContainer {
-			if len(m.containers) > m.selectedIdx {
-				c := m.containers[m.selectedIdx]
-				return tea.Batch(cmd, m.dockerService.ListContainerDirCmd(c.ID, m.containerPath), statusMsg)
-			}
-			return tea.Batch(cmd, statusMsg)
+		if m.moveFileForm.IsContainer && len(m.containers) > m.selectedIdx {
+			c := m.containers[m.selectedIdx]
+			cmd := m.dockerService.RenameContainerPathCmd(c.ID, m.moveFileForm.OldPath, newName)
+			cmds = append(cmds, cmd, m.startOp(fmt.Sprintf("Renaming %s → %s", oldName, newName)))
+			cmds = append(cmds, m.dockerService.ListContainerDirCmd(c.ID, m.containerPath))
+		} else {
+			cmd := m.dockerService.RenameLocalPathCmd(normalizeUserPath(m.moveFileForm.OldPath), newName)
+			cmds = append(cmds, cmd, m.startOp(fmt.Sprintf("Moving %s → %s", oldName, newName)))
+			cmds = append(cmds, m.dockerService.FetchLocalFilesCmd(m.localPath))
 		}
-		return tea.Batch(cmd, m.dockerService.FetchLocalFilesCmd(m.localPath), statusMsg)
+		return tea.Batch(cmds...)
 	}
 	return nil
 }
@@ -1651,15 +1909,11 @@ func (m *Model) handleModalKeys(msg tea.KeyMsg) tea.Cmd {
 				return m.dockerService.RemoveVolumeCmd(m.confirmData.TargetID)
 			case ActionPruneSystem:
 				return m.dockerService.PruneSystemCmd()
-			case ActionDeleteLocalFile:
-				cmd := m.dockerService.DeleteLocalPathCmd(m.confirmData.TargetID)
-				return tea.Batch(cmd, m.dockerService.FetchLocalFilesCmd(m.localPath))
-			case ActionDeleteContainerFile:
-				parts := strings.SplitN(m.confirmData.TargetID, ":", 2)
-				if len(parts) == 2 {
-					cmd := m.dockerService.DeleteContainerPathCmd(parts[0], parts[1])
-					return tea.Batch(cmd, m.dockerService.ListContainerDirCmd(parts[0], filepath.Dir(parts[1])))
-				}
+			case ActionDeleteSelection:
+				var dcmds []tea.Cmd
+				dcmds = append(dcmds, m.deletePendingCmd())
+				m.pendingDeletes = nil
+				return tea.Batch(dcmds...)
 			case ActionKillProcess:
 				if len(m.containers) > m.selectedIdx {
 					c := m.containers[m.selectedIdx]
@@ -2187,21 +2441,151 @@ func (m *Model) setStatus(msg string) tea.Cmd {
 	}
 }
 
+// isTextFile reports whether a file is likely to have a plain-text
+// representation that can be shown/edited in the editor. Binary types (images,
+// video, archives, executables, etc.) are rejected so the user gets a clear
+// "type not supported" message instead of garbage in the editor.
+func isTextFile(name string) bool {
+	ext := strings.ToLower(filepath.Ext(name))
+	switch ext {
+	case ".txt", ".md", ".markdown", ".go", ".py", ".js", ".ts", ".tsx", ".jsx",
+		".json", ".yaml", ".yml", ".toml", ".ini", ".conf", ".cfg", ".env",
+		".log", ".csv", ".tsv", ".xml", ".html", ".htm", ".css", ".scss",
+		".sql", ".c", ".h", ".cpp", ".hpp", ".cc", ".rs", ".java", ".kt",
+		".rb", ".php", ".pl", ".lua", ".sh", ".bash", ".zsh", ".ps1", ".bat",
+		".gitignore", ".dockerignore", ".editorconfig", ".makefile", "":
+		return true
+	}
+	if base := filepath.Base(name); base == "Dockerfile" || strings.HasPrefix(base, "Dockerfile.") || base == "Makefile" || base == "LICENSE" || base == "README" || base == "COPYING" {
+		return true
+	}
+	return false
+}
+
+// clearFileSelections resets the multi-selection state for both panes.
+func (m *Model) clearFileSelections() {
+	m.localSelection = nil
+	m.containerSelection = nil
+	m.localSelAnchor = -1
+	m.containerSelAnchor = -1
+}
+
+// setRange marks every index in [from,to] (clamped) as selected in the given map.
+func setRange(sel *map[int]bool, from, to, n int) {
+	if *sel == nil {
+		*sel = map[int]bool{}
+	}
+	if from < 0 {
+		from = 0
+	}
+	if to < 0 {
+		to = 0
+	}
+	if from > to {
+		from, to = to, from
+	}
+	for i := from; i <= to && i < n; i++ {
+		(*sel)[i] = true
+	}
+}
+
+// selectedOrCurrent returns the indices to act on: the multi-selection set when
+// non-empty, otherwise a single-element slice with the current index.
+func selectedOrCurrent(sel map[int]bool, current, n int) []int {
+	if len(sel) == 0 {
+		if current >= 0 && current < n {
+			return []int{current}
+		}
+		return nil
+	}
+	idxs := make([]int, 0, len(sel))
+	for i := 0; i < n; i++ {
+		if sel[i] {
+			idxs = append(idxs, i)
+		}
+	}
+	sort.Ints(idxs)
+	return idxs
+}
+
+// deletePendingCmd builds a batched command that deletes every path stored in
+// m.pendingDeletes (local or container paths, based on m.pendingDeleteCont).
+func (m *Model) deletePendingCmd() tea.Cmd {
+	var cmds []tea.Cmd
+	if m.pendingDeleteCont {
+		for _, p := range m.pendingDeletes {
+			parts := strings.SplitN(p, ":", 2)
+			if len(parts) == 2 {
+				cmds = append(cmds, m.dockerService.DeleteContainerPathCmd(parts[0], parts[1]))
+			}
+		}
+	} else {
+		for _, p := range m.pendingDeletes {
+			cmds = append(cmds, m.dockerService.DeleteLocalPathCmd(p))
+		}
+	}
+	cmds = append(cmds, m.startOp(fmt.Sprintf("Deleting %d item(s)", len(m.pendingDeletes))))
+	return tea.Batch(cmds...)
+}
+
+// refreshFilePanesCmd re-fetches both the container and local directory listings
+// for the file manager, so panes reflect the result of an upload/download/
+// move/delete operation.
+func (m *Model) refreshFilePanesCmd() tea.Cmd {
+	var cmds []tea.Cmd
+	if len(m.containers) > m.selectedIdx {
+		c := m.containers[m.selectedIdx]
+		cmds = append(cmds, m.dockerService.ListContainerDirCmd(c.ID, m.containerPath))
+	}
+	cmds = append(cmds, m.dockerService.FetchLocalFilesCmd(m.localPath))
+	return tea.Batch(cmds...)
+}
+
+// renderProgressBar draws an indeterminate progress bar (a moving block) used
+// while a file operation is in flight.
+func (m *Model) renderProgressBar() string {
+	const width = 18
+	const block = 5
+	pos := m.opFrame % (width + block)
+	if pos > width {
+		pos = width
+	}
+	var b strings.Builder
+	for i := 0; i < width; i++ {
+		if i >= pos && i < pos+block {
+			b.WriteString("█")
+		} else {
+			b.WriteString("░")
+		}
+	}
+	return m.styles.Progress.Render("[" + b.String() + "]")
+}
+
 func (m *Model) renderLogLines() string {
 	var b strings.Builder
+	// Build a set of matched line indices so every search hit is highlighted as a
+	// whole line (number + text), with the active match using a brighter style.
+	matched := make(map[int]bool)
 	curMatch := -1
 	if m.logSearchQuery != "" && len(m.logSearchMatches) > 0 {
+		for _, idx := range m.logSearchMatches {
+			matched[idx] = true
+		}
 		curMatch = m.logSearchMatches[m.logSearchIdx]
 	}
 	for i, line := range m.logLines {
 		gutter := fmt.Sprintf("%5d ", i+1)
-		// Whole-line highlight for the active search match and for the
-		// user's current line, so they stand out at a glance.
-		if i == curMatch {
-			b.WriteString(m.styles.LogSearchHit.Render(gutter + colorizeLogLine(line, m.styles)))
-		} else if i == m.logCursorLine {
-			b.WriteString(m.styles.LogCursor.Render(gutter + colorizeLogLine(line, m.styles)))
-		} else {
+		full := gutter + colorizeLogLine(line, m.styles)
+		switch {
+		case i == curMatch:
+			// Active match: brightest highlight.
+			b.WriteString(m.styles.LogSearchHit.Render(full))
+		case matched[i]:
+			// Any other search match: whole-line highlight so it stands out.
+			b.WriteString(m.styles.LogSearchHit.Render(full))
+		case i == m.logCursorLine:
+			b.WriteString(m.styles.LogCursor.Render(full))
+		default:
 			b.WriteString(m.styles.LogGutter.Render(gutter))
 			if m.logSearchQuery != "" {
 				b.WriteString(m.renderLogLineWithSearch(line, m.logSearchQuery))
@@ -2835,7 +3219,7 @@ func (m *Model) renderContainerContextMenu() string {
 	case TabTop:
 		return m.styles.AccentText.Render("Actions: [o] Select Container | [x] Kill Process | [↑/↓] Select Process")
 	case TabFiles:
-		return m.styles.AccentText.Render("Actions: [o] Select Container | [Tab] Switch Pane | [Enter] Open | [u] Upload | [d] Download | [v] View | [e] Edit | [m] Move | [x] Delete")
+		return m.styles.AccentText.Render("Actions: [o] Select Container | [Tab] Switch Pane | [Enter] Open | [Space] Select | [c] Copy | [v] View | [e] Edit | [m] Move/Rename | [x] Delete")
 	case TabEnv:
 		return m.styles.AccentText.Render("Actions: [o] Select Container | [e] Edit Variables | [s] Save to .env")
 	default:
@@ -2846,6 +3230,7 @@ func (m *Model) renderContainerContextMenu() string {
 func (m *Model) renderContainersSection() string {
 	layout := m.computeLayout()
 	wsWidth := layout.WorkspaceWidth
+	mainHeight := layout.MainHeight
 
 	tabs := []ContainerTab{TabDetails, TabLogs, TabTop, TabFiles, TabEnv}
 	var tabRenders []string
@@ -2980,13 +3365,13 @@ func (m *Model) renderContainersSection() string {
 		localPath := truncateString(m.localPath, pathMax)
 		contPath := truncateString(m.containerPath, pathMax)
 
-		maxLines := m.termHeight - 12
+		maxLines := mainHeight - 13
 		if maxLines < 5 {
 			maxLines = 5
 		}
 
-		localPane := localStyle.Width(paneWidth).Render(fmt.Sprintf("%s %s\n%s", m.styles.FieldKey.Render("Local Path:"), m.styles.FieldValue.Render(localPath), m.tableView.RenderFiles(m.localFiles, m.selectedLocalIdx, innerWidth, maxLines)))
-		containerPane := contStyle.Width(paneWidth).Render(fmt.Sprintf("%s %s\n%s", m.styles.FieldKey.Render("Container Path:"), m.styles.FieldValue.Render(contPath), m.tableView.RenderFiles(m.containerFiles, m.selectedContIdx, innerWidth, maxLines)))
+		localPane := localStyle.Width(paneWidth).Render(fmt.Sprintf("%s %s\n%s", m.styles.FieldKey.Render("Local Path:"), m.styles.FieldValue.Render(localPath), m.tableView.RenderFiles(m.localFiles, m.selectedLocalIdx, m.localSelection, innerWidth, maxLines)))
+		containerPane := contStyle.Width(paneWidth).Render(fmt.Sprintf("%s %s\n%s", m.styles.FieldKey.Render("Container Path:"), m.styles.FieldValue.Render(contPath), m.tableView.RenderFiles(m.containerFiles, m.selectedContIdx, m.containerSelection, innerWidth, maxLines)))
 		content = lipgloss.JoinHorizontal(lipgloss.Top, localPane, containerPane)
 
 	case TabEnv:
@@ -3029,11 +3414,10 @@ func (m *Model) renderSystemSection() string {
 	}
 
 	return fmt.Sprintf(
-		"%s\n\n%s\n\n%s\n\n%s",
+		"%s\n\n%s\n\n%s",
 		m.styles.TableHeader.Render("SYSTEM RESOURCE & DISK USAGE OVERVIEW"),
 		hostLoad,
 		strings.Join(diskLines, "\n"),
-		m.styles.AccentText.Render("Press [c] for Disk Cleanup  |  [p] to Prune Unused Docker Objects"),
 	)
 }
 
@@ -3055,6 +3439,11 @@ func (m *Model) sortIndicator() string {
 }
 
 func (m *Model) renderFooter() string {
+	if m.opRunning {
+		line := fmt.Sprintf("%s %s", m.renderProgressBar(), m.opLabel)
+		return m.styles.Footer.Width(m.termWidth - 2).Render(line)
+	}
+
 	status := m.statusNotification
 	if status == "" {
 		status = "Ready"

@@ -192,17 +192,25 @@ func ensureTextarea(ta textarea.Model, value string) textarea.Model {
 }
 
 func (m *ModalView) RenderEditFile(form EditFileForm, ta textarea.Model, termWidth, termHeight int) string {
-	content := ensureTextarea(ta, form.Content).View()
+	ta = ensureTextarea(ta, form.Content)
+	if termWidth > 8 {
+		ta.SetWidth(termWidth - 6)
+	}
+	if termHeight > 10 {
+		ta.SetHeight(termHeight - 10)
+	}
+	content := ta.View()
 	if ta.Value() == "" {
 		content = form.Content
 	}
-		hint := "[ Enter ] Save  |  [ Ctrl+Enter ] New Line  |  [ Esc ] Cancel"
+	hint := "[ Enter ] Save  |  [ Ctrl+Enter ] New Line  |  [ Esc ] Cancel"
 	body := fmt.Sprintf("%s\n\n%s\n\n%s",
 		m.styles.TableHeader.Render("Edit File: "+form.FilePath),
 		content,
 		m.renderKeyHints(hint),
 	)
-	return centerModal(m.modalBox(termWidth).Render(body), termWidth, termHeight)
+	box := m.styles.ModalBox.Width(termWidth - 2).Height(termHeight - 2)
+	return centerModal(box.Render(body), termWidth, termHeight)
 }
 
 func (m *ModalView) RenderEditEnv(form EditEnvForm, ta textarea.Model, termWidth, termHeight int) string {
@@ -220,12 +228,17 @@ func (m *ModalView) RenderEditEnv(form EditEnvForm, ta textarea.Model, termWidth
 }
 
 func (m *ModalView) RenderViewFile(modal ViewFileModal, vp viewport.Model, termWidth, termHeight int) string {
+	vp.Width = termWidth - 6
+	vp.Height = termHeight - 10
+	vp.SetContent(modal.Content)
+	vp.GotoTop()
 	content := fmt.Sprintf("%s\n\n%s\n\n%s",
 		m.styles.TableHeader.Render("View File: "+modal.FilePath),
 		vp.View(),
 		m.renderKeyHints("[ Q / Esc ] Close"),
 	)
-	return centerModal(m.modalBox(termWidth).Render(content), termWidth, termHeight)
+	box := m.styles.ModalBox.Width(termWidth - 2).Height(termHeight - 2)
+	return centerModal(box.Render(content), termWidth, termHeight)
 }
 
 func (m *ModalView) RenderInspect(title string, vp viewport.Model, termWidth, termHeight int) string {

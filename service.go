@@ -723,6 +723,12 @@ func (d *DockerService) FetchLocalFilesCmd(path string) tea.Cmd {
 		}
 
 		for _, e := range entries {
+			// Hide dotfiles/dotdirs in the local pane (the ".." entry is added
+			// separately above, so it is unaffected).
+			if strings.HasPrefix(e.Name(), ".") {
+				continue
+			}
+
 			info, err := e.Info()
 			size := int64(0)
 			mode := "rw-r--r--"
@@ -1119,6 +1125,33 @@ func (d *DockerService) DeleteContainerPathCmd(containerID, path string) tea.Cmd
 		}
 
 		return ActionResultMsg{Message: "Deleted container path: " + path}
+	}
+}
+
+// RenameContainerPathCmd renames a file or directory inside a container by
+// executing `mv` via `docker exec`. newName is the new base name; the target is
+// kept in the same directory as the original.
+func (d *DockerService) RenameContainerPathCmd(containerID, oldPath, newName string) tea.Cmd {
+	return func() tea.Msg {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+
+		newPath := filepath.Join(filepath.Dir(oldPath), newName)
+		execConfig := types.ExecConfig{
+			Cmd: []string{"mv", "--", oldPath, newPath},
+		}
+
+		execID, err := d.cli.ContainerExecCreate(ctx, containerID, execConfig)
+		if err != nil {
+			return ActionResultMsg{Err: err}
+		}
+
+		err = d.cli.ContainerExecStart(ctx, execID.ID, types.ExecStartCheck{})
+		if err != nil {
+			return ActionResultMsg{Err: err}
+		}
+
+		return ActionResultMsg{Message: "Renamed container path: " + oldPath + " → " + newPath}
 	}
 }
 

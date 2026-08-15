@@ -98,9 +98,8 @@ const (
 	ActionRemoveImage
 	ActionRemoveVolume
 	ActionPruneSystem
-	ActionDeleteLocalFile
-	ActionDeleteContainerFile
 	ActionKillProcess
+	ActionDeleteSelection
 )
 
 type ConfirmModalData struct {
