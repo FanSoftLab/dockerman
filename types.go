@@ -100,6 +100,9 @@ const (
 	ActionPruneSystem
 	ActionKillProcess
 	ActionDeleteSelection
+	ActionOverwriteFile
+	ActionPruneBuildxSourceCache
+	ActionPruneBuildxAll
 )
 
 type ConfirmModalData struct {
@@ -110,6 +113,13 @@ type ConfirmModalData struct {
 	TargetName   string
 	IsDangerous  bool
 	ActiveButton int
+
+	// File overwrite confirmation fields
+	SrcPath     string
+	DstPath     string
+	IsContainer bool
+	ContainerID string
+	IsMove      bool
 }
 
 type SystemStats struct {
@@ -127,6 +137,11 @@ type DiskUsageInfo struct {
 	ContainersSize   int64
 	VolumesSize      int64
 	ReclaimableSpace int64
+
+	// Host disk usage
+	HostTotalBytes int64
+	HostUsedBytes  int64
+	HostFreeBytes  int64
 }
 
 type SidebarCounts struct {

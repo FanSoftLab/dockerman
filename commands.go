@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"math"
 	"os"
 	"os/exec"
 	"os/user"
@@ -164,7 +165,11 @@ func ParseMemoryBytes(input string, totalRAM uint64) (int64, error) {
 		if err != nil {
 			return 0, err
 		}
-		return int64((pct / 100.0) * float64(totalRAM)), nil
+		result := int64((pct / 100.0) * float64(totalRAM))
+		if result < 0 || result > math.MaxInt64 {
+			return 0, fmt.Errorf("memory value %d overflows int64", result)
+		}
+		return result, nil
 	}
 
 	bytes, err := units.RAMInBytes(input)
@@ -186,14 +191,22 @@ func ParseNanoCPUs(input string) (int64, error) {
 		if err != nil {
 			return 0, err
 		}
-		return int64((pct / 100.0) * 1e9), nil
+		result := int64((pct / 100.0) * 1e9)
+		if result < 0 || result > math.MaxInt64 {
+			return 0, fmt.Errorf("CPU value %d overflows int64", result)
+		}
+		return result, nil
 	}
 
 	cores, err := strconv.ParseFloat(input, 64)
 	if err != nil {
 		return 0, err
 	}
-	return int64(cores * 1e9), nil
+	result := int64(cores * 1e9)
+	if result < 0 || result > math.MaxInt64 {
+		return 0, fmt.Errorf("CPU value %d overflows int64", result)
+	}
+	return result, nil
 }
 
 // parseVolumeMounts parses a VolumeMount spec of the form

@@ -9,7 +9,7 @@ const (
 	ColorWarning       = lipgloss.Color("#FFC83D")
 	ColorStopped       = lipgloss.Color("#FF6B61")
 	ColorAccent        = lipgloss.Color("#5CF0E6")
-	ColorDir           = lipgloss.Color("#FFD479")
+	ColorDir           = lipgloss.Color("#8AB4E8")
 	ColorMuted         = lipgloss.Color("#9AA0B5")
 	ColorFieldKey      = lipgloss.Color("#B9C0D6")
 	ColorFieldValue    = lipgloss.Color("#FFFFFF")
@@ -17,7 +17,7 @@ const (
 	ColorBgDark        = lipgloss.Color("#0E0F14")
 	ColorSelectedBg    = lipgloss.Color("#3A2F5C")
 	ColorModalBg       = lipgloss.Color("#1B1826")
-	ColorModalDangerBg = lipgloss.Color("#2A1418")
+	ColorModalDangerBg = lipgloss.Color("#4A1818")
 	ColorButtonBg      = lipgloss.Color("#322B4A")
 	ColorButtonActiveBg = lipgloss.Color("#8B6DF0")
 	ColorButtonText    = lipgloss.Color("#D7D2E8")
@@ -160,7 +160,7 @@ func DefaultStyles() Styles {
 		ModalDangerBox: lipgloss.NewStyle().
 			Border(lipgloss.DoubleBorder()).
 			BorderForeground(ColorStopped).
-			Background(ColorModalDangerBg).
+			Background(lipgloss.Color("#4A181C")).
 			Padding(1, 2),
 
 		LogsBox: lipgloss.NewStyle().

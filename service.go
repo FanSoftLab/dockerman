@@ -6,14 +6,17 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"sort"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
@@ -145,6 +148,13 @@ type DockerService struct {
 	cli DockerClient
 }
 
+func (d *DockerService) ensureClient() error {
+	if d.cli == nil {
+		return errors.New("DockerService not initialized: call NewDockerService or DefaultDockerService")
+	}
+	return nil
+}
+
 func NewDockerService(newClient DockerClient) (*DockerService, error) {
 	if newClient == nil {
 		cli, err := client.NewClientWithOpts(client.FromEnv, client.WithAPIVersionNegotiation())
@@ -152,6 +162,10 @@ func NewDockerService(newClient DockerClient) (*DockerService, error) {
 			return nil, fmt.Errorf("failed to connect to Docker daemon: %w", err)
 		}
 		return &DockerService{cli: cli}, nil
+	}
+	// Check for typed nil interface (nil pointer with non-nil type descriptor)
+	if reflect.ValueOf(newClient).IsNil() {
+		return nil, errors.New("docker client is nil")
 	}
 	return &DockerService{cli: newClient}, nil
 }
@@ -163,6 +177,9 @@ func DefaultDockerService() (*DockerService, error) {
 
 func (d *DockerService) FetchSystemStatsCmd() tea.Cmd {
 	return func() tea.Msg {
+		if err := d.ensureClient(); err != nil {
+			return SystemStatsMsg{Err: err}
+		}
 		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 		defer cancel()
 
@@ -253,12 +270,15 @@ func countComposeStacks(containers []types.Container) int {
 
 func (d *DockerService) FetchContainersCmd() tea.Cmd {
 	return func() tea.Msg {
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		if err := d.ensureClient(); err != nil {
+			return ContainersLoadedMsg{Err: err}
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 		defer cancel()
 
 		containers, err := d.cli.ContainerList(ctx, container.ListOptions{All: true})
 		if err != nil {
-			return ContainersLoadedMsg{Err: err}
+			return ContainersLoadedMsg{Err: fmt.Errorf("failed to list containers: %w. Is Docker daemon running and accessible?", err)}
 		}
 
 		var items []ContainerItem
@@ -311,12 +331,15 @@ func (d *DockerService) FetchContainersCmd() tea.Cmd {
 
 func (d *DockerService) FetchImagesCmd() tea.Cmd {
 	return func() tea.Msg {
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		if err := d.ensureClient(); err != nil {
+			return ImagesLoadedMsg{Err: err}
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 		defer cancel()
 
 		imagesList, err := d.cli.ImageList(ctx, types.ImageListOptions{All: true})
 		if err != nil {
-			return ImagesLoadedMsg{Err: err}
+			return ImagesLoadedMsg{Err: fmt.Errorf("failed to list images: %w. Is Docker daemon running and accessible?", err)}
 		}
 
 		var items []ImageItem
@@ -345,12 +368,15 @@ func (d *DockerService) FetchImagesCmd() tea.Cmd {
 
 func (d *DockerService) FetchNetworksCmd() tea.Cmd {
 	return func() tea.Msg {
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		if err := d.ensureClient(); err != nil {
+			return NetworksLoadedMsg{Err: err}
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 		defer cancel()
 
 		nets, err := d.cli.NetworkList(ctx, types.NetworkListOptions{})
 		if err != nil {
-			return NetworksLoadedMsg{Err: err}
+			return NetworksLoadedMsg{Err: fmt.Errorf("failed to list networks: %w. Is Docker daemon running and accessible?", err)}
 		}
 
 		var items []NetworkItem
@@ -383,12 +409,15 @@ func (d *DockerService) FetchNetworksCmd() tea.Cmd {
 
 func (d *DockerService) FetchVolumesCmd() tea.Cmd {
 	return func() tea.Msg {
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		if err := d.ensureClient(); err != nil {
+			return VolumesLoadedMsg{Err: err}
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 		defer cancel()
 
 		vols, err := d.cli.VolumeList(ctx, volume.ListOptions{})
 		if err != nil {
-			return VolumesLoadedMsg{Err: err}
+			return VolumesLoadedMsg{Err: fmt.Errorf("failed to list volumes: %w. Is Docker daemon running and accessible?", err)}
 		}
 
 		var items []VolumeItem
@@ -413,12 +442,15 @@ func (d *DockerService) FetchVolumesCmd() tea.Cmd {
 
 func (d *DockerService) FetchComposeStacksCmd() tea.Cmd {
 	return func() tea.Msg {
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		if err := d.ensureClient(); err != nil {
+			return ComposeStacksLoadedMsg{Err: err}
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 		defer cancel()
 
 		containers, err := d.cli.ContainerList(ctx, container.ListOptions{All: true})
 		if err != nil {
-			return ComposeStacksLoadedMsg{Err: err}
+			return ComposeStacksLoadedMsg{Err: fmt.Errorf("failed to list containers for compose: %w. Is Docker daemon running and accessible?", err)}
 		}
 
 		projects := make(map[string][]ContainerItem)
@@ -697,6 +729,65 @@ func (d *DockerService) FetchContainerStatsCmd(id string) tea.Cmd {
 	}
 }
 
+// FetchAllContainerStatsCmd fetches stats for all containers to compute aggregate usage.
+func (d *DockerService) FetchAllContainerStatsCmd() tea.Cmd {
+	return func() tea.Msg {
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+
+		containers, err := d.cli.ContainerList(ctx, container.ListOptions{All: true})
+		if err != nil {
+			return AllContainerStatsLoadedMsg{Err: fmt.Errorf("failed to list containers: %w", err)}
+		}
+
+		var totalCPU float64
+		var totalMemUsage uint64
+		var totalMemLimit uint64
+		runningCount := 0
+
+		for _, c := range containers {
+			if c.State != "running" {
+				continue
+			}
+			stats, err := d.cli.ContainerStatsOneShot(ctx, c.ID)
+			if err != nil {
+				continue // skip failed containers
+			}
+			defer stats.Body.Close()
+
+			var v types.StatsJSON
+			if err := json.NewDecoder(stats.Body).Decode(&v); err != nil {
+				continue
+			}
+
+			cpuPct := calculateCPUPercentUnix(&v)
+			memUsage := v.MemoryStats.Usage
+			memLimit := v.MemoryStats.Limit
+
+			totalCPU += cpuPct
+			totalMemUsage += memUsage
+			totalMemLimit += memLimit
+			runningCount++
+		}
+
+		return AllContainerStatsLoadedMsg{
+			TotalCPUPercent:  totalCPU,
+			TotalMemoryUsage: totalMemUsage,
+			TotalMemoryLimit: totalMemLimit,
+			RunningCount:     runningCount,
+			Err:              nil,
+		}
+	}
+}
+
+type AllContainerStatsLoadedMsg struct {
+	TotalCPUPercent  float64
+	TotalMemoryUsage uint64
+	TotalMemoryLimit uint64
+	RunningCount     int
+	Err              error
+}
+
 func (d *DockerService) FetchLocalFilesCmd(path string) tea.Cmd {
 	return func() tea.Msg {
 		if path == "" {
@@ -748,6 +839,21 @@ func (d *DockerService) FetchLocalFilesCmd(path string) tea.Cmd {
 				ModTime: modTime,
 			})
 		}
+
+		// Sort so directories come first (alphabetical), then files
+		// (alphabetical), mirroring the container pane. ".." stays on top.
+		sort.Slice(items, func(i, j int) bool {
+			if items[i].Name == ".." {
+				return true
+			}
+			if items[j].Name == ".." {
+				return false
+			}
+			if items[i].IsDir != items[j].IsDir {
+				return items[i].IsDir
+			}
+			return items[i].Name < items[j].Name
+		})
 
 		return LocalFilesLoadedMsg{
 			Path:  absPath,
@@ -1005,6 +1111,7 @@ func (d *DockerService) UploadToContainerCmd(containerID, localPath, targetDir s
 		tw := tar.NewWriter(pw)
 		go func() {
 			defer pw.Close()
+			defer tw.Close()
 			f, err := os.Open(localPath)
 			if err != nil {
 				pw.CloseWithError(err)
@@ -1024,9 +1131,6 @@ func (d *DockerService) UploadToContainerCmd(containerID, localPath, targetDir s
 			if _, err := io.Copy(tw, f); err != nil {
 				pw.CloseWithError(err)
 				return
-			}
-			if err := tw.Close(); err != nil {
-				pw.CloseWithError(err)
 			}
 		}()
 
@@ -1054,8 +1158,12 @@ func (d *DockerService) DownloadFromContainerCmd(containerID, containerPath, loc
 		defer reader.Close()
 
 		tarReader := tar.NewReader(reader)
+		var downloadedFiles []string
 		for {
 			header, err := tarReader.Next()
+			if err == io.EOF {
+				break
+			}
 			if err != nil {
 				return ActionResultMsg{Err: err}
 			}
@@ -1073,9 +1181,14 @@ func (d *DockerService) DownloadFromContainerCmd(containerID, containerPath, loc
 					return ActionResultMsg{Err: err}
 				}
 
-				return ActionResultMsg{Message: "Downloaded file to " + outPath}
+				downloadedFiles = append(downloadedFiles, outPath)
 			}
 		}
+
+		if len(downloadedFiles) == 0 {
+			return ActionResultMsg{Message: "No files downloaded"}
+		}
+		return ActionResultMsg{Message: "Downloaded " + strconv.Itoa(len(downloadedFiles)) + " file(s) to " + localDir}
 	}
 }
 
@@ -1535,12 +1648,15 @@ func (d *DockerService) ComposeInspectCmd(project string) tea.Cmd {
 
 func (d *DockerService) FetchDiskUsageCmd() tea.Cmd {
 	return func() tea.Msg {
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		if err := d.ensureClient(); err != nil {
+			return DiskUsageMsg{Err: err}
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 		defer cancel()
 
 		du, err := d.cli.DiskUsage(ctx, types.DiskUsageOptions{})
 		if err != nil {
-			return DiskUsageMsg{Err: err}
+			return DiskUsageMsg{Err: fmt.Errorf("failed to get disk usage: %w. Is Docker daemon running and accessible?", err)}
 		}
 
 		var imgSize, contSize, volSize, reclaimable int64
@@ -1558,6 +1674,9 @@ func (d *DockerService) FetchDiskUsageCmd() tea.Cmd {
 
 		reclaimable = imgSize + contSize + volSize
 
+		// Get host disk usage for Docker root directory (usually /var/lib/docker)
+		hostTotal, hostUsed, hostFree := getHostDiskUsage("/var/lib/docker")
+
 		return DiskUsageMsg{
 			DiskUsage: DiskUsageInfo{
 				LayersSize:       du.LayersSize,
@@ -1565,13 +1684,34 @@ func (d *DockerService) FetchDiskUsageCmd() tea.Cmd {
 				ContainersSize:   contSize,
 				VolumesSize:      volSize,
 				ReclaimableSpace: reclaimable,
+				HostTotalBytes:   hostTotal,
+				HostUsedBytes:    hostUsed,
+				HostFreeBytes:    hostFree,
 			},
 		}
 	}
 }
 
+// getHostDiskUsage returns total, used, free bytes for the filesystem at path.
+func getHostDiskUsage(path string) (total, used, free int64) {
+	var stat syscall.Statfs_t
+	if err := syscall.Statfs(path, &stat); err != nil {
+		// Fallback to root filesystem
+		if err := syscall.Statfs("/", &stat); err != nil {
+			return 0, 0, 0
+		}
+	}
+	total = int64(stat.Blocks) * int64(stat.Bsize)
+	free = int64(stat.Bavail) * int64(stat.Bsize)
+	used = total - int64(stat.Bfree)*int64(stat.Bsize)
+	return total, used, free
+}
+
 func (d *DockerService) PruneSystemCmd() tea.Cmd {
 	return func() tea.Msg {
+		if err := d.ensureClient(); err != nil {
+			return ActionResultMsg{Err: err}
+		}
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
 
@@ -1580,11 +1720,53 @@ func (d *DockerService) PruneSystemCmd() tea.Cmd {
 		// irreversible data loss (matches `docker system prune` without `-v`).
 		pruneFilters := filters.NewArgs(filters.Arg("until", "24h"))
 
-		d.cli.ContainersPrune(ctx, pruneFilters)
-		d.cli.NetworksPrune(ctx, pruneFilters)
-		d.cli.ImagesPrune(ctx, pruneFilters)
+		var errs []error
+		if _, err := d.cli.ContainersPrune(ctx, pruneFilters); err != nil {
+			errs = append(errs, fmt.Errorf("containers prune: %w", err))
+		}
+		if _, err := d.cli.NetworksPrune(ctx, pruneFilters); err != nil {
+			errs = append(errs, fmt.Errorf("networks prune: %w", err))
+		}
+		if _, err := d.cli.ImagesPrune(ctx, pruneFilters); err != nil {
+			errs = append(errs, fmt.Errorf("images prune: %w", err))
+		}
 
+		if len(errs) > 0 {
+			return ActionResultMsg{Err: fmt.Errorf("prune errors: %v", errs)}
+		}
 		return ActionResultMsg{Message: "System prune completed (containers, networks, images older than 24h; volumes preserved)"}
+	}
+}
+
+// PruneBuildxSourceCacheCmd runs: docker buildx prune --filter "type!=exec.cachemount" -f
+// Removes all build cache except exec.cachemount (source cache: git, local context).
+func (d *DockerService) PruneBuildxSourceCacheCmd() tea.Cmd {
+	return func() tea.Msg {
+		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+		defer cancel()
+
+		cmd := exec.CommandContext(ctx, "docker", "buildx", "prune", "--filter", "type!=exec.cachemount", "-f")
+		output, err := cmd.CombinedOutput()
+		if err != nil {
+			return ActionResultMsg{Err: fmt.Errorf("buildx prune source cache: %w\nOutput: %s", err, string(output))}
+		}
+		return ActionResultMsg{Message: "Buildx source cache pruned (git, local context preserved; exec.cachemount kept)\n" + string(output)}
+	}
+}
+
+// PruneBuildxAllCmd runs: docker buildx prune -a -f
+// Removes ALL build cache including source cache and exec.cachemount.
+func (d *DockerService) PruneBuildxAllCmd() tea.Cmd {
+	return func() tea.Msg {
+		ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
+		defer cancel()
+
+		cmd := exec.CommandContext(ctx, "docker", "buildx", "prune", "-a", "-f")
+		output, err := cmd.CombinedOutput()
+		if err != nil {
+			return ActionResultMsg{Err: fmt.Errorf("buildx prune all: %w\nOutput: %s", err, string(output))}
+		}
+		return ActionResultMsg{Message: "Buildx cache fully pruned (all cache types removed)\n" + string(output)}
 	}
 }
 

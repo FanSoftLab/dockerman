@@ -196,14 +196,15 @@ func TestModalView_RenderEditFile(t *testing.T) {
 		IsContainer: false,
 	}
 
-	result := modalView.RenderEditFile(form, textarea.Model{}, 80, 20)
+	var ta textarea.Model
+	result := modalView.RenderEditFile(form, ta, 80, 20)
 	if result == "" {
 		t.Error("Expected non-empty result for edit file modal")
 	}
 
-	ta := textarea.New()
-	ta.SetValue(form.Content)
-	result = modalView.RenderEditFile(form, ta, 80, 20)
+	ta2 := textarea.New()
+	ta2.SetValue(form.Content)
+	result = modalView.RenderEditFile(form, ta2, 80, 20)
 	if result == "" {
 		t.Error("Expected non-empty result for edit file modal with live textarea")
 	}
@@ -254,7 +255,8 @@ func TestModalView_RenderEditEnv(t *testing.T) {
 		CursorPos:   0,
 	}
 
-	result := modalView.RenderEditEnv(form, textarea.Model{}, 80, 20)
+	var ta textarea.Model
+	result := modalView.RenderEditEnv(form, ta, 80, 20)
 	if result == "" {
 		t.Error("Expected non-empty result for edit env modal")
 	}

@@ -13,8 +13,8 @@ nbproject
 .buildpath
 .project
 .settings
-dockerman
 .git/*
 .kilo/*
 test_results.log
 
+dockerman

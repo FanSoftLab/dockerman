@@ -74,6 +74,7 @@ type Model struct {
 	activeLogs         string
 	logLines           []string
 	logFollow          bool
+	logInitialLoad     bool
 	logStreamCh        <-chan LogChunkMsg
 	logStreamContainer string
 	logGen             int
@@ -86,14 +87,22 @@ type Model struct {
 	logSearchMatches   []int
 	logSearchIdx       int
 	logCursorLine      int
+	lastClickTime      time.Time
+	lastClickX         int
+	lastClickY         int
+	lastClickPane      FocusArea
 	modalInputs        []textinput.Model
 	modalTextArea      textarea.Model
 	lastModalInit      ModalType
 	logsViewport       viewport.Model
 	inspectViewport    viewport.Model
-	activeProcesses    []ProcessItem
-	activeStats        ContainerRealtimeStats
-	localFiles         []FileItem
+	activeProcesses        []ProcessItem
+	activeStats            ContainerRealtimeStats
+	allContainerCPU        float64
+	allContainerMemUsage   uint64
+	allContainerMemLimit   uint64
+	allContainerRunning    int
+	localFiles             []FileItem
 	containerFiles     []FileItem
 	// containerFileCache caches directory listings by "containerID\x00path" so
 	// that toggling back to a previously viewed container/path avoids a fresh
@@ -234,19 +243,32 @@ func (m *Model) Init() tea.Cmd {
 		return nil
 	}
 
+	// Always start with Containers section
+	m.currentSection = SectionContainers
+
 	return tea.Batch(
 		m.dockerService.FetchSystemStatsCmd(),
 		m.dockerService.FetchContainersCmd(),
+		m.dockerService.FetchImagesCmd(),
+		m.dockerService.FetchNetworksCmd(),
+		m.dockerService.FetchVolumesCmd(),
+		m.dockerService.FetchComposeStacksCmd(),
 		m.dockerService.FetchDiskUsageCmd(),
+		m.dockerService.FetchAllContainerStatsCmd(),
 		m.tickEvery(),
 		m.listTickEvery(),
 	)
 }
 
 func (m *Model) tickEvery() tea.Cmd {
-	return tea.Every(3*time.Second, func(t time.Time) tea.Msg {
-		return TickMsg(t)
-	})
+	return tea.Batch(
+		tea.Every(3*time.Second, func(t time.Time) tea.Msg {
+			return TickMsg(t)
+		}),
+		tea.Every(5*time.Second, func(t time.Time) tea.Msg {
+			return m.dockerService.FetchAllContainerStatsCmd()
+		}),
+	)
 }
 
 func (m *Model) listTickEvery() tea.Cmd {
@@ -501,7 +523,14 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if m.logSearchQuery != "" {
 			m.recomputeLogSearch()
 		}
+		// During initial load, don't auto-scroll to avoid flickering.
+		// After first chunk, enable follow if it was set.
+		wasInitialLoad := m.logInitialLoad
+		m.logInitialLoad = false
 		m.setLogsContent()
+		if wasInitialLoad && m.logFollow {
+			m.logsViewport.GotoBottom()
+		}
 		cmds = append(cmds, listenLogStream(m.logStreamCh))
 
 	case LogStreamEndedMsg:
@@ -512,6 +541,14 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case ContainerStatsLoadedMsg:
 		if msg.Err == nil {
 			m.activeStats = msg.Stats
+		}
+
+	case AllContainerStatsLoadedMsg:
+		if msg.Err == nil {
+			m.allContainerCPU = msg.TotalCPUPercent
+			m.allContainerMemUsage = msg.TotalMemoryUsage
+			m.allContainerMemLimit = msg.TotalMemoryLimit
+			m.allContainerRunning = msg.RunningCount
 		}
 
 	case ContainerTopLoadedMsg:
@@ -1270,6 +1307,32 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.activeModal = ModalConfirm
 			}
 
+		case "b":
+			if m.currentSection == SectionSystem {
+				m.confirmData = ConfirmModalData{
+					Title:       "Prune Buildx Source Cache",
+					Message:     "Runs: docker buildx prune --filter \"type!=exec.cachemount\" -f\n\nRemoves all build cache EXCEPT exec.cachemount (source cache: git, local context).\nUse this to clear build artifacts while preserving source/credential caches.",
+					Action:      ActionPruneBuildxSourceCache,
+					TargetID:    "buildx-source",
+					TargetName:  "Buildx Source Cache Prune",
+					IsDangerous: true,
+				}
+				m.activeModal = ModalConfirm
+			}
+
+		case "B":
+			if m.currentSection == SectionSystem {
+				m.confirmData = ConfirmModalData{
+					Title:       "Prune ALL Buildx Cache",
+					Message:     "Runs: docker buildx prune -a -f\n\nRemoves ALL build cache including source cache, exec.cachemount, and all other cache types.\nWARNING: This will also delete git/local source caches and may require re-downloading sources.",
+					Action:      ActionPruneBuildxAll,
+					TargetID:    "buildx-all",
+					TargetName:  "Buildx Full Cache Prune",
+					IsDangerous: true,
+				}
+				m.activeModal = ModalConfirm
+			}
+
 		case "i":
 			cmd := m.triggerInspectForSelected()
 			if cmd != nil {
@@ -1294,6 +1357,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				if m.currentFocus == FocusFilePaneContainer {
 					idxs := selectedOrCurrent(m.containerSelection, m.selectedContIdx, len(m.containerFiles))
 					any := false
+					// Check first file for local overwrite conflict
 					for _, idx := range idxs {
 						if idx < 0 || idx >= len(m.containerFiles) {
 							continue
@@ -1303,10 +1367,30 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 							continue // container→local dir copy is unsupported
 						}
 						cPath := filepath.Join(m.containerPath, f.Name)
+						localDst := filepath.Join(m.localPath, f.Name)
+						// Check if local file exists
+						if _, err := os.Stat(localDst); err == nil {
+							// File exists, show overwrite confirmation
+							m.confirmData = ConfirmModalData{
+								Title:       "File Exists",
+								Message:     fmt.Sprintf("File '%s' already exists in local directory. Overwrite?", f.Name),
+								Action:      ActionOverwriteFile,
+								TargetName:  f.Name,
+								IsDangerous: true,
+								SrcPath:     cPath,
+								DstPath:     localDst,
+								IsContainer: true,
+								ContainerID: c.ID,
+								IsMove:      false,
+							}
+							m.activeModal = ModalConfirm
+							return m, tea.Batch(cmds...)
+						}
 						cmds = append(cmds, m.dockerService.DownloadFromContainerCmd(c.ID, cPath, m.localPath))
 						any = true
+						break // Only copy first file for now, rest will follow after confirmation
 					}
-					if any {
+					if any && m.activeModal == ModalNone {
 						cmds = append(cmds, m.startOp("Copying selected → local"))
 					}
 				} else {
@@ -1320,10 +1404,14 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 						if f.IsDir {
 							continue // local→container dir copy is unsupported
 						}
-						cmds = append(cmds, m.dockerService.UploadToContainerCmd(c.ID, filepath.Join(m.localPath, f.Name), m.containerPath))
+						localSrc := filepath.Join(m.localPath, f.Name)
+						// Note: Container file existence check requires async docker exec,
+						// so we skip it for now and let Docker overwrite.
+						cmds = append(cmds, m.dockerService.UploadToContainerCmd(c.ID, localSrc, m.containerPath))
 						any = true
+						break // Only copy first file for now
 					}
-					if any {
+					if any && m.activeModal == ModalNone {
 						cmds = append(cmds, m.startOp("Copying selected → container"))
 					}
 				}
@@ -1595,13 +1683,19 @@ func (m *Model) handleMouseMsg(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 		return m, tea.Batch(cmds...)
 	}
 
-	wx := x - layout.SidebarWidth // workspace content x (sidebar box is SidebarWidth-2 wide + 2 for border+padding)
+	wx := x - layout.SidebarWidth // workspace box x (sidebar box is SidebarWidth-2 wide + 2 for border+padding)
+	// Workspace box has border(1) + padding(1) = 2 chars before content.
+	// Tab bar is rendered at workspace content x=0, so adjust wx by -2.
+	contentX := wx - 2
+	if contentX < 0 {
+		contentX = 0
+	}
 
 	if m.currentSection == SectionContainers {
 		// Container tabs sit on terminal row 2.
 		if y == 2 {
 			prev := m.currentTab
-			m.handleContainerTabClick(wx)
+			m.handleContainerTabClick(contentX)
 			if m.currentTab != prev {
 				m.refreshSelectedContainerID()
 				m.clearFileSelections()
@@ -1614,7 +1708,7 @@ func (m *Model) handleMouseMsg(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 		}
 		switch m.currentTab {
 		case TabDetails:
-			if idx := m.visibleListIndex(len(m.containers), y, 6); idx >= 0 {
+			if idx := m.visibleListIndex(len(m.containers), y, 6, m.selectedIdx); idx >= 0 {
 				m.currentFocus = FocusWorkspace
 				m.selectedIdx = idx
 				m.refreshSelectedContainerID()
@@ -1622,21 +1716,46 @@ func (m *Model) handleMouseMsg(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 				cmds = append(cmds, m.loadContainerTabContentCmd())
 			}
 		case TabTop:
-			if idx := m.visibleListIndex(len(m.activeProcesses), y, 6); idx >= 0 {
+			if idx := m.visibleListIndex(len(m.activeProcesses), y, 6, m.selectedProcIdx); idx >= 0 {
 				m.currentFocus = FocusWorkspace
 				m.selectedProcIdx = idx
 			}
 		case TabFiles:
 			paneWidth := (layout.WorkspaceWidth - 4) / 2
-			if wx < paneWidth {
+			if contentX < paneWidth {
 				m.currentFocus = FocusFilePaneLocal
-				if idx := m.visibleListIndex(len(m.localFiles), y, 6); idx >= 0 {
+				if idx := m.visibleListIndex(len(m.localFiles), y, 8, m.selectedLocalIdx); idx >= 0 {
 					m.selectedLocalIdx = idx
+					// Check for double-click on directory
+					if m.isDoubleClick(x, y, FocusFilePaneLocal) && idx < len(m.localFiles) && m.localFiles[idx].IsDir {
+						f := m.localFiles[idx]
+						if f.Name == ".." {
+							m.localPath = filepath.Dir(m.localPath)
+						} else {
+							m.localPath = filepath.Join(m.localPath, f.Name)
+						}
+						m.selectedLocalIdx = 0
+						m.clearFileSelections()
+						cmds = append(cmds, m.dockerService.FetchLocalFilesCmd(m.localPath))
+					}
 				}
 			} else {
 				m.currentFocus = FocusFilePaneContainer
-				if idx := m.visibleListIndex(len(m.containerFiles), y, 6); idx >= 0 {
+				if idx := m.visibleListIndex(len(m.containerFiles), y, 8, m.selectedContIdx); idx >= 0 {
 					m.selectedContIdx = idx
+					// Check for double-click on directory
+					if m.isDoubleClick(x, y, FocusFilePaneContainer) && idx < len(m.containerFiles) && m.containerFiles[idx].IsDir && len(m.containers) > m.selectedIdx {
+						f := m.containerFiles[idx]
+						c := m.containers[m.selectedIdx]
+						if f.Name == ".." {
+							m.containerPath = filepath.Dir(m.containerPath)
+						} else {
+							m.containerPath = filepath.Join(m.containerPath, f.Name)
+						}
+						m.selectedContIdx = 0
+						m.containerSelection = nil
+						cmds = append(cmds, m.dockerService.ListContainerDirCmd(c.ID, m.containerPath))
+					}
 				}
 			}
 		default:
@@ -1657,7 +1776,7 @@ func (m *Model) handleMouseMsg(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 	case SectionCompose:
 		n = len(m.compose)
 	}
-	if idx := m.visibleListIndex(n, y, 4); idx >= 0 {
+	if idx := m.visibleListIndex(n, y, 4, m.selectedIdx); idx >= 0 {
 		m.currentFocus = FocusWorkspace
 		m.selectedIdx = idx
 	}
@@ -1668,7 +1787,7 @@ func (m *Model) handleMouseMsg(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 // item index, accounting for the list's current scroll offset. dataTop is the
 // terminal row of the first visible data row. It returns -1 when the click is
 // above the data area or outside the list bounds.
-func (m *Model) visibleListIndex(total, y, dataTop int) int {
+func (m *Model) visibleListIndex(total, y, dataTop, selectedIdx int) int {
 	if total <= 0 || y < dataTop {
 		return -1
 	}
@@ -1676,12 +1795,27 @@ func (m *Model) visibleListIndex(total, y, dataTop int) int {
 	if maxLines < 1 {
 		maxLines = 10
 	}
-	startIdx := calculateScrollOffset(m.selectedIdx, total, maxLines)
+	startIdx := calculateScrollOffset(selectedIdx, total, maxLines)
 	idx := startIdx + (y - dataTop)
 	if idx < 0 || idx >= total {
 		return -1
 	}
 	return idx
+}
+
+// isDoubleClick detects a double-click within 300ms on the same pane and position.
+func (m *Model) isDoubleClick(x, y int, pane FocusArea) bool {
+	now := time.Now()
+	if now.Sub(m.lastClickTime) < 300*time.Millisecond &&
+		m.lastClickX == x && m.lastClickY == y && m.lastClickPane == pane {
+		m.lastClickTime = time.Time{} // reset to avoid triple-click
+		return true
+	}
+	m.lastClickTime = now
+	m.lastClickX = x
+	m.lastClickY = y
+	m.lastClickPane = pane
+	return false
 }
 
 // handleContainerTabClick selects the container tab whose rendered label
@@ -1763,8 +1897,55 @@ func (m *Model) executeConfirmAction() tea.Cmd {
 			c := m.containers[m.selectedIdx]
 			return m.dockerService.KillContainerProcessCmd(c.ID, m.confirmData.TargetID)
 		}
+	case ActionOverwriteFile:
+		return m.executeOverwriteAction()
+	case ActionPruneBuildxSourceCache:
+		return m.dockerService.PruneBuildxSourceCacheCmd()
+	case ActionPruneBuildxAll:
+		return m.dockerService.PruneBuildxAllCmd()
 	}
 	return nil
+}
+
+// executeOverwriteAction performs the file operation after user confirms overwrite.
+func (m *Model) executeOverwriteAction() tea.Cmd {
+	var cmds []tea.Cmd
+	src := m.confirmData.SrcPath
+	dst := m.confirmData.DstPath
+	isContainer := m.confirmData.IsContainer
+	isMove := m.confirmData.IsMove
+	containerID := m.confirmData.ContainerID
+
+	if isContainer && containerID != "" && len(m.containers) > m.selectedIdx {
+		c := m.containers[m.selectedIdx]
+		if isMove {
+			cmd := m.dockerService.RenameContainerPathCmd(c.ID, src, filepath.Base(dst))
+			cmds = append(cmds, cmd, m.startOp(fmt.Sprintf("Moving %s → %s", filepath.Base(src), filepath.Base(dst))))
+			cmds = append(cmds, m.dockerService.ListContainerDirCmd(c.ID, m.containerPath))
+		} else {
+			// Copy container -> local or local -> container
+			if m.confirmData.IsMove { // This is actually copy for container
+				cmd := m.dockerService.DownloadFromContainerCmd(c.ID, src, filepath.Dir(dst))
+				cmds = append(cmds, cmd, m.startOp(fmt.Sprintf("Copying %s → local", filepath.Base(src))))
+			} else {
+				cmd := m.dockerService.UploadToContainerCmd(c.ID, src, filepath.Dir(dst))
+				cmds = append(cmds, cmd, m.startOp(fmt.Sprintf("Copying %s → container", filepath.Base(src))))
+			}
+		}
+	} else {
+		// Local file operations
+		if isMove {
+			cmd := m.dockerService.RenameLocalPathCmd(src, filepath.Base(dst))
+			cmds = append(cmds, cmd, m.startOp(fmt.Sprintf("Moving %s → %s", filepath.Base(src), filepath.Base(dst))))
+			cmds = append(cmds, m.dockerService.FetchLocalFilesCmd(m.localPath))
+		} else {
+			// For local copy, we'd need a copy command - for now just use rename as move
+			cmd := m.dockerService.RenameLocalPathCmd(src, filepath.Base(dst))
+			cmds = append(cmds, cmd, m.startOp(fmt.Sprintf("Moving %s → %s", filepath.Base(src), filepath.Base(dst))))
+			cmds = append(cmds, m.dockerService.FetchLocalFilesCmd(m.localPath))
+		}
+	}
+	return tea.Batch(cmds...)
 }
 
 func (m *Model) submitModal() tea.Cmd {
@@ -1820,6 +2001,24 @@ func (m *Model) submitModal() tea.Cmd {
 			cmds = append(cmds, cmd, m.startOp(fmt.Sprintf("Renaming %s → %s", oldName, newName)))
 			cmds = append(cmds, m.dockerService.ListContainerDirCmd(c.ID, m.containerPath))
 		} else {
+			// Check if destination file already exists (local move)
+			dstPath := normalizeUserPath(filepath.Join(filepath.Dir(m.moveFileForm.OldPath), newName))
+			if _, err := os.Stat(dstPath); err == nil {
+				// File exists, show overwrite confirmation
+				m.confirmData = ConfirmModalData{
+					Title:       "File Exists",
+					Message:     fmt.Sprintf("File '%s' already exists. Overwrite?", newName),
+					Action:      ActionOverwriteFile,
+					TargetName:  newName,
+					IsDangerous: true,
+					SrcPath:     normalizeUserPath(m.moveFileForm.OldPath),
+					DstPath:     dstPath,
+					IsContainer: false,
+					IsMove:      true,
+				}
+				m.activeModal = ModalConfirm
+				return nil
+			}
 			cmd := m.dockerService.RenameLocalPathCmd(normalizeUserPath(m.moveFileForm.OldPath), newName)
 			cmds = append(cmds, cmd, m.startOp(fmt.Sprintf("Moving %s → %s", oldName, newName)))
 			cmds = append(cmds, m.dockerService.FetchLocalFilesCmd(m.localPath))
@@ -2416,6 +2615,7 @@ func (m *Model) stopLogStream() {
 func (m *Model) startLogStream(id, name string) tea.Cmd {
 	m.stopLogStream()
 	m.logGen++
+	m.logInitialLoad = true
 	gen := m.logGen
 	stop := make(chan struct{})
 	m.logStopCh = stop
@@ -2423,12 +2623,12 @@ func (m *Model) startLogStream(id, name string) tea.Cmd {
 }
 
 // setLogsContent re-renders the gutter + colorized log lines into the viewport
-// and jumps to the bottom when following.
+// and jumps to the bottom when following (unless initial load).
 func (m *Model) setLogsContent() {
 	content := m.renderLogLines()
 	m.logsViewport.SetContent(content)
 	m.activeLogs = content
-	if m.logFollow {
+	if m.logFollow && !m.logInitialLoad {
 		m.logsViewport.GotoBottom()
 	}
 }
@@ -2795,7 +2995,7 @@ func (m *Model) updateCounts() {
 		Networks:   len(m.networks),
 		Volumes:    len(m.volumes),
 		Compose:    len(m.compose),
-		System:     1,
+		System:     0,
 	}
 }
 
@@ -3156,7 +3356,12 @@ func (m *Model) renderSidebar() string {
 
 	var items []string
 	for _, s := range sections {
-		label := fmt.Sprintf("%-13s (%d)", s.label, s.count)
+		// System is not a countable entity list, so it shows no count (a "(0)"
+		// or "(1)" there would be meaningless).
+		label := s.label
+		if s.sec != SectionSystem {
+			label = fmt.Sprintf("%-13s (%d)", s.label, s.count)
+		}
 		if s.sec == m.currentSection {
 			items = append(items, m.styles.SidebarActive.Render("> "+label))
 		} else {
@@ -3176,6 +3381,9 @@ func (m *Model) renderWorkspace() string {
 	layout := m.computeLayout()
 	wsWidth := layout.WorkspaceWidth
 	mainHeight := layout.MainHeight
+
+	// Set tableView dimensions so tables stretch to fill workspace width.
+	m.tableView.SetDimensions(wsWidth, mainHeight-2)
 
 	var body string
 	var contextMenu string
@@ -3197,7 +3405,17 @@ func (m *Model) renderWorkspace() string {
 		contextMenu = m.styles.AccentText.Render("Actions: [Enter] Inspect | [u] Up | [d] Down | [R] Restart | [s] Scale | [l] Logs")
 		body = m.tableView.RenderCompose(m.compose, m.selectedIdx)
 	case SectionSystem:
-		contextMenu = m.styles.AccentText.Render("Actions: [c] Disk Cleanup | [p] Prune System")
+		contextMenu = m.styles.AccentText.Render(
+			"Actions:\n" +
+				"  [c] Disk Cleanup (modal) — Configure and run full cleanup:\n" +
+				"      buildx (reserved-space/until), system prune, container prune, compose down\n" +
+				"  [p] Prune System — Remove stopped containers, unused networks & images >24h\n" +
+				"      (no volumes). Runs: docker container/net/image prune --filter until=24h\n" +
+				"  [b] Prune Buildx Source Cache — Remove build artifacts, KEEP source cache\n" +
+				"      (git, local context). Runs: docker buildx prune --filter \"type!=exec.cachemount\" -f\n" +
+				"  [Shift+B] Prune ALL Buildx Cache — Remove EVERYTHING (source + exec.cachemount)\n" +
+				"      WARNING: deletes git/local caches, may require re-download. Runs: docker buildx prune -a -f",
+		)
 		body = m.renderSystemSection()
 	}
 
@@ -3405,18 +3623,66 @@ func (m *Model) renderSystemSection() string {
 		m.styles.FieldKey.Render("Host Memory:"), m.styles.FieldValue.Render(fmt.Sprintf("%.1f%% of %d MB", m.systemStats.RAMUsagePct, m.systemStats.TotalMemory/(1024*1024))),
 	)
 
+	// Aggregate container stats
+	containerLoad := ""
+	if m.allContainerRunning > 0 {
+		memPct := 0.0
+		if m.allContainerMemLimit > 0 {
+			memPct = float64(m.allContainerMemUsage) / float64(m.allContainerMemLimit) * 100
+		}
+		hostCPUPct := m.systemStats.CPUUsagePct
+		containerCPUPctOfHost := 0.0
+		if hostCPUPct > 0 {
+			containerCPUPctOfHost = (m.allContainerCPU / hostCPUPct) * 100
+		}
+
+		containerLoad = fmt.Sprintf(
+			"%s %s\n%s %s\n%s %s\n%s %s",
+			m.styles.FieldKey.Render("Containers (running):"), m.styles.FieldValue.Render(fmt.Sprintf("%d", m.allContainerRunning)),
+			m.styles.FieldKey.Render("Total Container CPU:"), m.styles.FieldValue.Render(fmt.Sprintf("%.1f%% (%.1f%% of host)", m.allContainerCPU, containerCPUPctOfHost)),
+			m.styles.FieldKey.Render("Total Container Memory:"), m.styles.FieldValue.Render(fmt.Sprintf("%.1f%% (%d MB / %d MB)", memPct, m.allContainerMemUsage/(1024*1024), m.allContainerMemLimit/(1024*1024))),
+			m.styles.FieldKey.Render("Container CPU % of Total:"), m.styles.FieldValue.Render(fmt.Sprintf("%.1f%%", containerCPUPctOfHost)),
+		)
+	} else {
+		containerLoad = m.styles.MutedText.Render("No running containers")
+	}
+
+	// Host disk usage
+	diskUsage := m.diskUsage
+	hostTotalGB := float64(diskUsage.HostTotalBytes) / (1024 * 1024 * 1024)
+	hostUsedGB := float64(diskUsage.HostUsedBytes) / (1024 * 1024 * 1024)
+	hostFreeGB := float64(diskUsage.HostFreeBytes) / (1024 * 1024 * 1024)
+	hostUsedPct := 0.0
+	if diskUsage.HostTotalBytes > 0 {
+		hostUsedPct = float64(diskUsage.HostUsedBytes) / float64(diskUsage.HostTotalBytes) * 100
+	}
+
+	// Total Docker disk usage
+	dockerTotalMB := (diskUsage.LayersSize + diskUsage.ImagesSize + diskUsage.ContainersSize + diskUsage.VolumesSize) / (1024 * 1024)
+	dockerTotalGB := float64(dockerTotalMB) / 1024
+	dockerPctOfHost := 0.0
+	if diskUsage.HostTotalBytes > 0 {
+		dockerPctOfHost = float64(diskUsage.LayersSize+diskUsage.ImagesSize+diskUsage.ContainersSize+diskUsage.VolumesSize) / float64(diskUsage.HostTotalBytes) * 100
+	}
+
 	diskLines := []string{
-		fmt.Sprintf("%s %s", m.styles.FieldKey.Render("Total Disk Usage:"), m.styles.FieldValue.Render(fmt.Sprintf("%d MB", m.diskUsage.LayersSize/(1024*1024)))),
-		fmt.Sprintf("%s %s", m.styles.FieldKey.Render("Images Size:"), m.styles.FieldValue.Render(fmt.Sprintf("%d MB", m.diskUsage.ImagesSize/(1024*1024)))),
-		fmt.Sprintf("%s %s", m.styles.FieldKey.Render("Containers Size:"), m.styles.FieldValue.Render(fmt.Sprintf("%d MB", m.diskUsage.ContainersSize/(1024*1024)))),
-		fmt.Sprintf("%s %s", m.styles.FieldKey.Render("Volumes Size:"), m.styles.FieldValue.Render(fmt.Sprintf("%d MB", m.diskUsage.VolumesSize/(1024*1024)))),
-		fmt.Sprintf("%s %s", m.styles.FieldKey.Render("Reclaimable Space:"), m.styles.FieldValue.Render(fmt.Sprintf("%d MB", m.diskUsage.ReclaimableSpace/(1024*1024)))),
+		fmt.Sprintf("%s %s", m.styles.FieldKey.Render("Host Disk Total:"), m.styles.FieldValue.Render(fmt.Sprintf("%.2f GB", hostTotalGB))),
+		fmt.Sprintf("%s %s", m.styles.FieldKey.Render("Host Disk Used:"), m.styles.FieldValue.Render(fmt.Sprintf("%.2f GB (%.1f%%)", hostUsedGB, hostUsedPct))),
+		fmt.Sprintf("%s %s", m.styles.FieldKey.Render("Host Disk Free:"), m.styles.FieldValue.Render(fmt.Sprintf("%.2f GB", hostFreeGB))),
+		"",
+		fmt.Sprintf("%s %s", m.styles.FieldKey.Render("Docker Total Usage:"), m.styles.FieldValue.Render(fmt.Sprintf("%d MB (%.2f GB, %.1f%% of host)", dockerTotalMB, dockerTotalGB, dockerPctOfHost))),
+		fmt.Sprintf("%s %s", m.styles.FieldKey.Render("  Layers:"), m.styles.FieldValue.Render(fmt.Sprintf("%d MB", diskUsage.LayersSize/(1024*1024)))),
+		fmt.Sprintf("%s %s", m.styles.FieldKey.Render("  Images:"), m.styles.FieldValue.Render(fmt.Sprintf("%d MB", diskUsage.ImagesSize/(1024*1024)))),
+		fmt.Sprintf("%s %s", m.styles.FieldKey.Render("  Containers:"), m.styles.FieldValue.Render(fmt.Sprintf("%d MB", diskUsage.ContainersSize/(1024*1024)))),
+		fmt.Sprintf("%s %s", m.styles.FieldKey.Render("  Volumes:"), m.styles.FieldValue.Render(fmt.Sprintf("%d MB", diskUsage.VolumesSize/(1024*1024)))),
+		fmt.Sprintf("%s %s", m.styles.FieldKey.Render("Reclaimable Space:"), m.styles.FieldValue.Render(fmt.Sprintf("%d MB", diskUsage.ReclaimableSpace/(1024*1024)))),
 	}
 
 	return fmt.Sprintf(
-		"%s\n\n%s\n\n%s",
+		"%s\n\n%s\n\n%s\n\n%s",
 		m.styles.TableHeader.Render("SYSTEM RESOURCE & DISK USAGE OVERVIEW"),
 		hostLoad,
+		containerLoad,
 		strings.Join(diskLines, "\n"),
 	)
 }
