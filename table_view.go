@@ -48,10 +48,6 @@ func (t *TableView) RenderContainers(containers []ContainerItem, selectedIdx int
 		return t.styles.MutedText.Render("No containers found.")
 	}
 
-	headers := fmt.Sprintf("%-14s %-20s %-22s %-12s %-20s %s", "CONTAINER ID", "NAME", "IMAGE", "STATE", "PORTS", "IP ADDRESS")
-	lines := make([]string, 0, 128)
-	lines = append(lines, t.styles.TableHeader.Render(truncateString(headers, t.width)))
-
 	maxLines := t.height - 2
 	if maxLines < 1 {
 		maxLines = 10
@@ -63,6 +59,14 @@ func (t *TableView) RenderContainers(containers []ContainerItem, selectedIdx int
 		endIdx = len(containers)
 	}
 
+	visibleCount := endIdx - startIdx
+	var b strings.Builder
+	b.Grow((visibleCount + 1) * (t.width + 1))
+
+	headers := fmt.Sprintf("%-14s %-20s %-22s %-12s %-20s %s", "CONTAINER ID", "NAME", "IMAGE", "STATE", "PORTS", "IP ADDRESS")
+	b.WriteString(t.styles.TableHeader.Render(truncateString(headers, t.width)))
+	b.WriteByte('\n')
+
 	for i := startIdx; i < endIdx; i++ {
 		c := containers[i]
 		stateStyle := t.styles.StatusStopped
@@ -72,23 +76,52 @@ func (t *TableView) RenderContainers(containers []ContainerItem, selectedIdx int
 			stateStyle = t.styles.StatusWarning
 		}
 
-		rowStr := fmt.Sprintf("%-14s %-20s %-22s %-12s %-20s %s",
-			c.ID,
-			truncateString(c.Name, 18),
-			truncateString(c.Image, 20),
-			stateStyle.Render(c.State),
-			truncateString(c.Ports, 18),
-			c.IPAddress,
-		)
+		state := stateStyle.Render(c.State)
 
+		var row strings.Builder
+		row.Grow(t.width)
+		writePadded(&row, c.ID, 14)
+		row.WriteByte(' ')
+		writePaddedTrunc(&row, c.Name, 18)
+		row.WriteByte(' ')
+		writePaddedTrunc(&row, c.Image, 20)
+		row.WriteByte(' ')
+		writePadded(&row, state, 12)
+		row.WriteByte(' ')
+		writePaddedTrunc(&row, c.Ports, 18)
+		row.WriteByte(' ')
+		row.WriteString(c.IPAddress)
+
+		rowStr := row.String()
 		if i == selectedIdx {
-			lines = append(lines, t.styles.TableRowSelected.Render(truncateString(rowStr, t.width)))
+			b.WriteString(t.styles.TableRowSelected.Render(truncateString(rowStr, t.width)))
 		} else {
-			lines = append(lines, t.styles.TableRow.Render(truncateString(rowStr, t.width)))
+			b.WriteString(t.styles.TableRow.Render(truncateString(rowStr, t.width)))
 		}
+		b.WriteByte('\n')
 	}
 
-	return strings.Join(lines, "\n")
+	return b.String()
+}
+
+func writePadded(b *strings.Builder, s string, width int) {
+	runes := []rune(s)
+	if len(runes) >= width {
+		b.WriteString(string(runes[:width]))
+		return
+	}
+	b.WriteString(s)
+	b.WriteString(strings.Repeat(" ", width-len(runes)))
+}
+
+func writePaddedTrunc(b *strings.Builder, s string, width int) {
+	runes := []rune(s)
+	if len(runes) > width {
+		b.WriteString(string(runes[:width]))
+		return
+	}
+	b.WriteString(s)
+	b.WriteString(strings.Repeat(" ", width-len(runes)))
 }
 
 func (t *TableView) RenderImages(images []ImageItem, selectedIdx int) string {
@@ -321,11 +354,6 @@ func (t *TableView) RenderFiles(files []FileItem, selectedIdx int, selected map[
 		nameCol = 6
 	}
 
-	header := fmt.Sprintf("%-*s %-*s %-*s %s",
-		nameCol, "NAME", sizeCol, "SIZE", modeCol, "MODE", "MODIFIED")
-	lines := make([]string, 0, maxLines+1)
-	lines = append(lines, t.styles.TableHeader.Render(padLine(truncateString(header, paneWidth), paneWidth)))
-
 	if maxLines < 1 {
 		maxLines = 8
 	}
@@ -336,6 +364,25 @@ func (t *TableView) RenderFiles(files []FileItem, selectedIdx int, selected map[
 		endIdx = len(files)
 	}
 
+	visibleCount := endIdx - startIdx
+	var b strings.Builder
+	b.Grow((visibleCount + 1) * (paneWidth + 1))
+
+	// Build header using strings.Builder to avoid fmt.Sprintf allocation
+	var headerBuilder strings.Builder
+	headerBuilder.Grow(paneWidth)
+	writePadded(&headerBuilder, "NAME", nameCol)
+	headerBuilder.WriteByte(' ')
+	writePadded(&headerBuilder, "SIZE", sizeCol)
+	headerBuilder.WriteByte(' ')
+	writePadded(&headerBuilder, "MODE", modeCol)
+	headerBuilder.WriteByte(' ')
+	headerBuilder.WriteString("MODIFIED")
+
+	headerStr := headerBuilder.String()
+	b.WriteString(t.styles.TableHeader.Render(padLine(headerStr, paneWidth)))
+	b.WriteByte('\n')
+
 	for i := startIdx; i < endIdx; i++ {
 		f := files[i]
 		name := f.Name
@@ -343,9 +390,14 @@ func (t *TableView) RenderFiles(files []FileItem, selectedIdx int, selected map[
 			name += "/"
 		}
 
-		sizeStr := fmt.Sprintf("%d B", f.Size)
-		if f.IsDir {
-			sizeStr = "<DIR>"
+		sizeStr := "<DIR>"
+		if !f.IsDir {
+			// Avoid fmt.Sprintf by building manually
+			var sizeBuilder strings.Builder
+			sizeBuilder.Grow(16)
+			sizeBuilder.WriteString(strconv.FormatInt(f.Size, 10))
+			sizeBuilder.WriteString(" B")
+			sizeStr = sizeBuilder.String()
 		}
 
 		modStr := ""
@@ -357,16 +409,21 @@ func (t *TableView) RenderFiles(files []FileItem, selectedIdx int, selected map[
 		if selected != nil && selected[i] {
 			mark = "✓ "
 		}
-		rowStr := fmt.Sprintf("%s%-*s %-*s %-*s %s",
-			mark,
-			nameCol, truncateString(name, nameCol),
-			sizeCol, truncateString(sizeStr, sizeCol),
-			modeCol, truncateString(f.Mode, modeCol),
-			modStr,
-		)
 
-		// Directories are coloured differently from regular files so the two are
-		// easy to tell apart at a glance.
+		var rowBuilder strings.Builder
+		rowBuilder.Grow(paneWidth)
+		rowBuilder.WriteString(mark)
+		writePaddedTrunc(&rowBuilder, name, nameCol)
+		rowBuilder.WriteByte(' ')
+		writePaddedTrunc(&rowBuilder, sizeStr, sizeCol)
+		rowBuilder.WriteByte(' ')
+		writePaddedTrunc(&rowBuilder, f.Mode, modeCol)
+		rowBuilder.WriteByte(' ')
+		rowBuilder.WriteString(modStr)
+
+		rowStr := rowBuilder.String()
+		paddedRow := padLine(rowStr, paneWidth)
+
 		var rowStyle lipgloss.Style
 		if f.IsDir {
 			rowStyle = t.styles.FileDir
@@ -375,18 +432,21 @@ func (t *TableView) RenderFiles(files []FileItem, selectedIdx int, selected map[
 		}
 
 		if i == selectedIdx {
-			lines = append(lines, t.styles.TableRowSelected.Render(padLine(rowStr, paneWidth)))
+			b.WriteString(t.styles.TableRowSelected.Render(paddedRow))
 		} else {
-			lines = append(lines, rowStyle.Render(padLine(rowStr, paneWidth)))
+			b.WriteString(rowStyle.Render(paddedRow))
 		}
+		b.WriteByte('\n')
 	}
 
 	// Pad with empty lines to ensure consistent height
-	for len(lines) < maxLines+1 { // +1 for header
-		lines = append(lines, strings.Repeat(" ", paneWidth))
+	emptyLine := strings.Repeat(" ", paneWidth)
+	for i := visibleCount + 1; i < maxLines+1; i++ {
+		b.WriteString(emptyLine)
+		b.WriteByte('\n')
 	}
 
-	return strings.Join(lines, "\n")
+	return b.String()
 }
 
 // padLine truncates s to width w (if longer) or right-pads it with spaces (if
@@ -419,6 +479,11 @@ func padLine(s string, w int) string {
 func truncateString(s string, maxLen int) string {
 	if maxLen <= 0 {
 		return ""
+	}
+	// Fast path: if byte length <= maxLen, rune count is also <= maxLen
+	// (since each rune is at least 1 byte). Avoids []rune allocation.
+	if len(s) <= maxLen {
+		return s
 	}
 	runes := []rune(s)
 	if len(runes) > maxLen {
