@@ -1745,6 +1745,10 @@ func (d *DockerService) PruneBuildxSourceCacheCmd() tea.Cmd {
 		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 		defer cancel()
 
+		if !isBuildxAvailable() {
+			return ActionResultMsg{Err: fmt.Errorf("docker buildx plugin not found. Please install buildx: https://docs.docker.com/buildx/working-with-buildx/")}
+		}
+
 		cmd := exec.CommandContext(ctx, "docker", "buildx", "prune", "--filter", "type!=exec.cachemount", "-f")
 		output, err := cmd.CombinedOutput()
 		if err != nil {
@@ -1761,6 +1765,10 @@ func (d *DockerService) PruneBuildxAllCmd() tea.Cmd {
 		ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
 		defer cancel()
 
+		if !isBuildxAvailable() {
+			return ActionResultMsg{Err: fmt.Errorf("docker buildx plugin not found. Please install buildx: https://docs.docker.com/buildx/working-with-buildx/")}
+		}
+
 		cmd := exec.CommandContext(ctx, "docker", "buildx", "prune", "-a", "-f")
 		output, err := cmd.CombinedOutput()
 		if err != nil {
@@ -1768,6 +1776,13 @@ func (d *DockerService) PruneBuildxAllCmd() tea.Cmd {
 		}
 		return ActionResultMsg{Message: "Buildx cache fully pruned (all cache types removed)\n" + string(output)}
 	}
+}
+
+// isBuildxAvailable checks if the docker buildx plugin is installed and available.
+func isBuildxAvailable() bool {
+	cmd := exec.Command("docker", "buildx", "version")
+	err := cmd.Run()
+	return err == nil
 }
 
 func (d *DockerService) InspectObjectCmd(title, objType, id string) tea.Cmd {

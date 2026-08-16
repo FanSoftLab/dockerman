@@ -28,8 +28,9 @@ func (m *ModalView) formatField(key, val string) string {
 // textFormContent renders the inner body of a single-line form modal. When
 // inputs is nil (e.g. in tests) it builds display inputs from the values;
 // otherwise the live textinput.Model slice is rendered so the real cursor is
-// shown.
-func (m *ModalView) textFormContent(title string, labels, values []string, inputs []textinput.Model, hint string, termWidth int) string {
+// shown. activeField specifies which field index is focused (for highlighting).
+// Pass -1 to rely on inputs[i].Focused() only (backward compatible).
+func (m *ModalView) textFormContent(title string, labels, values []string, inputs []textinput.Model, hint string, termWidth int, activeField ...int) string {
 	if inputs == nil {
 		inputs = make([]textinput.Model, len(values))
 		for i, v := range values {
@@ -53,17 +54,28 @@ func (m *ModalView) textFormContent(title string, labels, values []string, input
 		inputs[i].Width = avail
 	}
 
+	af := -1
+	if len(activeField) > 0 {
+		af = activeField[0]
+	}
+
 	var lines []string
 	for i, label := range labels {
 		mark := "  "
-		if i < len(inputs) && inputs[i].Focused() {
+		isFocused := (af == i)
+		if i < len(inputs) && (inputs[i].Focused() || isFocused) {
 			mark = "> "
 		}
 		val := ""
 		if i < len(inputs) {
 			val = inputs[i].View()
 		}
-		lines = append(lines, fmt.Sprintf("%s%-28s %s", mark, m.styles.FieldKey.Render(label), val))
+		
+		line := fmt.Sprintf("%s%-28s %s", mark, m.styles.FieldKey.Render(label), val)
+		if isFocused {
+			line = m.styles.TableRowSelected.Render(line)
+		}
+		lines = append(lines, line)
 	}
 
 	return fmt.Sprintf("%s\n\n%s\n\n%s",
@@ -269,30 +281,48 @@ func (m *ModalView) RenderSelectContainer(containers []ContainerItem, selected, 
 	return centerModal(m.modalBox(termWidth).Render(content), termWidth, termHeight)
 }
 
-func (m *ModalView) RenderCleanup(form CleanupForm, activeField, termWidth, termHeight int) string {
+func (m *ModalView) RenderCleanup(form CleanupForm, inputs []textinput.Model, activeField, termWidth, termHeight int) string {
 	check := func(on bool) string {
 		if on {
 			return "[x]"
 		}
 		return "[ ]"
 	}
-	lines := []string{
-		m.styles.FieldKey.Render("Project Name (compose down):") + " " + m.styles.FieldValue.Render(form.ProjectName),
-		m.styles.FieldKey.Render("Reserved Space (buildx):") + " " + m.styles.FieldValue.Render(form.ReservedSpace),
-		m.styles.FieldKey.Render("Build Cache Max Age:") + " " + m.styles.FieldValue.Render(form.BuildCacheMaxAge),
-		m.styles.FieldKey.Render("Prune Until Filter:") + " " + m.styles.FieldValue.Render(form.Until),
+
+	labels := []string{"Project Name (compose):", "Reserved Space (buildx):", "Build Cache Max Age:", "Prune Until Filter:"}
+	values := []string{form.ProjectName, form.ReservedSpace, form.BuildCacheMaxAge, form.Until}
+
+	// Build form without hint (will add hint at bottom)
+	formContent := m.textFormContent("Disk Cleanup", labels, values, inputs, "", termWidth, activeField)
+
+	// Append checkbox options with highlighting
+	checkboxLines := []string{
 		"",
-		check(form.RunBuildxReserve) + " Buildx Prune (reserved-space)",
-		check(form.RunBuildxUntil) + " Buildx Prune (until filter)",
-		check(form.RunSystemPrune) + " System Prune",
-		check(form.RunContainersPrune) + " Containers Prune",
-		check(form.RunComposeDown) + " Compose Down",
+		m.styles.FieldKey.Render("Options:"),
 	}
-	content := fmt.Sprintf("%s\n\n%s\n\n%s",
-		m.styles.TableHeader.Render("Disk Cleanup"),
-		strings.Join(lines, "\n"),
-		m.renderKeyHints("[ Tab / ↑↓ ] Move  |  [ Space ] Toggle  |  [ Enter ] Run  |  [ Esc ] Cancel"),
-	)
+	checkboxOpts := []struct {
+		checked bool
+		label   string
+	}{
+		{form.RunBuildxReserve, "Buildx Prune (reserved-space)"},
+		{form.RunBuildxUntil, "Buildx Prune (until filter)"},
+		{form.RunSystemPrune, "System Prune"},
+		{form.RunContainersPrune, "Containers Prune"},
+		{form.RunComposeDown, "Compose Down"},
+	}
+	for i, opt := range checkboxOpts {
+		fieldIdx := 4 + i
+		line := fmt.Sprintf("%s %s", check(opt.checked), m.styles.FieldValue.Render(opt.label))
+		if activeField == fieldIdx {
+			line = m.styles.TableRowSelected.Render("> " + line)
+		}
+		checkboxLines = append(checkboxLines, line)
+	}
+
+	// Add hint at the bottom
+	hint := m.renderKeyHints("[ Tab / ↑↓ ] Move  |  [ Space ] Toggle checkbox  |  [ Enter ] Run  |  [ Esc ] Cancel")
+
+	content := formContent + "\n" + strings.Join(checkboxLines, "\n") + "\n\n" + hint
 	return centerModal(m.modalBox(termWidth).Render(content), termWidth, termHeight)
 }
 

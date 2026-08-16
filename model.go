@@ -617,6 +617,11 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		} else {
 			m.statusNotification = msg.Message
 			cmds = append(cmds, m.refreshCurrentSectionCmd())
+			// Also refresh system stats and disk usage after cleanup/prune operations
+			// since they affect the System section data
+			cmds = append(cmds, m.dockerService.FetchSystemStatsCmd())
+			cmds = append(cmds, m.dockerService.FetchDiskUsageCmd())
+			cmds = append(cmds, m.dockerService.FetchAllContainerStatsCmd())
 			if m.currentSection == SectionContainers {
 				if m.currentTab == TabFiles {
 					// Re-fetch both panes so uploads/downloads/moves/deletes
@@ -1021,6 +1026,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		case "u":
 			if m.currentSection == SectionCompose && len(m.compose) > m.selectedIdx {
 				st := m.compose[m.selectedIdx]
+				cmds = append(cmds, m.startOp(fmt.Sprintf("Starting compose stack '%s'", st.Name)))
 				cmds = append(cmds, m.dockerService.ComposeUpCmd(st.Name))
 			}
 
@@ -1241,6 +1247,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.activeModal = ModalConfirm
 			} else if m.currentSection == SectionCompose && len(m.compose) > m.selectedIdx {
 				st := m.compose[m.selectedIdx]
+				cmds = append(cmds, m.startOp(fmt.Sprintf("Stopping compose stack '%s'", st.Name)))
 				cmds = append(cmds, m.dockerService.ComposeDownCmd(st.Name))
 			}
 
@@ -1256,6 +1263,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.activeModal = ModalSaveLog
 			} else if m.currentSection == SectionContainers && len(m.containers) > m.selectedIdx {
 				c := m.containers[m.selectedIdx]
+				cmds = append(cmds, m.startOp(fmt.Sprintf("Starting container '%s'", c.Name)))
 				cmds = append(cmds, m.dockerService.StartContainerCmd(c.ID))
 			} else if m.currentSection == SectionCompose && len(m.compose) > m.selectedIdx {
 				st := m.compose[m.selectedIdx]
@@ -1270,23 +1278,25 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				img := m.images[m.selectedIdx]
 				safe := strings.NewReplacer("/", "_", ":", "_", " ", "_").Replace(img.Tag)
 				fileName := normalizeUserPath(filepath.Join(".", safe+".tar"))
+				cmds = append(cmds, m.startOp(fmt.Sprintf("Saving image '%s' to %s", img.Tag, fileName)))
 				cmds = append(cmds, m.dockerService.SaveImageCmd(img.ID, fileName))
-				cmds = append(cmds, m.setStatus(fmt.Sprintf("Saving image to %s...", fileName)))
 			}
 
 		case "t":
 			if m.currentSection == SectionContainers && len(m.containers) > m.selectedIdx {
 				c := m.containers[m.selectedIdx]
+				cmds = append(cmds, m.startOp(fmt.Sprintf("Stopping container '%s'", c.Name)))
 				cmds = append(cmds, m.dockerService.StopContainerCmd(c.ID))
 			}
 
 		case "R":
 			if m.currentSection == SectionContainers && len(m.containers) > m.selectedIdx {
 				c := m.containers[m.selectedIdx]
+				cmds = append(cmds, m.startOp(fmt.Sprintf("Restarting container '%s'", c.Name)))
 				cmds = append(cmds, m.dockerService.RestartContainerCmd(c.ID))
-				cmds = append(cmds, m.setStatus(fmt.Sprintf("Restarting container %s...", c.Name)))
 			} else if m.currentSection == SectionCompose && len(m.compose) > m.selectedIdx {
 				st := m.compose[m.selectedIdx]
+				cmds = append(cmds, m.startOp(fmt.Sprintf("Restarting compose stack '%s'", st.Name)))
 				cmds = append(cmds, m.dockerService.ComposeRestartCmd(st.Name))
 			}
 
@@ -1497,6 +1507,13 @@ func (m *Model) formFields() []formField {
 	case ModalMoveFile:
 		return []formField{
 			{"New Name:*", "file.txt", &m.moveFileForm.NewName},
+		}
+	case ModalCleanup:
+		return []formField{
+			{"Project Name (compose):", "my-project", &m.cleanupForm.ProjectName},
+			{"Reserved Space (buildx):", "5g", &m.cleanupForm.ReservedSpace},
+			{"Build Cache Max Age:", "168h", &m.cleanupForm.BuildCacheMaxAge},
+			{"Prune Until Filter:", "24h", &m.cleanupForm.Until},
 		}
 	}
 	return nil
@@ -1871,6 +1888,26 @@ func (m *Model) handleModalMouse(x, y int) {
 		if y >= fieldTop && y < fieldTop+n {
 			m.focusModalField(y - fieldTop)
 		}
+	case ModalCleanup:
+		if m.lastModalInit != m.activeModal {
+			m.initModalInputs()
+		}
+		n := len(m.modalInputs) // 4 text fields
+		if n == 0 {
+			return
+		}
+		// Form has: title(1) + blank(1) + 4 text fields + blank(1) + "Options:" label(1) + 5 checkboxes + blank(1) + hint(1) = 15 lines
+		boxTop := (m.termHeight - 15) / 2
+		fieldTop := boxTop + 2
+		// Text fields (0-3)
+		if y >= fieldTop && y < fieldTop+n {
+			m.focusModalField(y - fieldTop)
+		}
+		// Checkboxes (4-8) - they start at fieldTop + 4 (text fields) + 1 (blank) + 1 (Options label) = fieldTop + 6
+		checkboxTop := fieldTop + 6
+		if y >= checkboxTop && y < checkboxTop+5 {
+			m.formActiveField = 4 + (y - checkboxTop)
+		}
 	case ModalEditFile, ModalEditEnv:
 		// Focus the textarea so keyboard editing works after a mouse click.
 		if m.lastModalInit != m.activeModal {
@@ -1883,28 +1920,32 @@ func (m *Model) handleModalMouse(x, y int) {
 // executeConfirmAction performs the action stored in confirmData (mirrors the
 // Enter/Confirm path of handleModalKeys for the ModalConfirm case).
 func (m *Model) executeConfirmAction() tea.Cmd {
+	var cmds []tea.Cmd
 	switch m.confirmData.Action {
 	case ActionRemoveContainer:
-		return m.dockerService.RemoveContainerCmd(m.confirmData.TargetID)
+		cmds = append(cmds, m.dockerService.RemoveContainerCmd(m.confirmData.TargetID))
 	case ActionRemoveImage:
-		return m.dockerService.RemoveImageCmd(m.confirmData.TargetID)
+		cmds = append(cmds, m.dockerService.RemoveImageCmd(m.confirmData.TargetID))
 	case ActionRemoveVolume:
-		return m.dockerService.RemoveVolumeCmd(m.confirmData.TargetID)
+		cmds = append(cmds, m.dockerService.RemoveVolumeCmd(m.confirmData.TargetID))
 	case ActionPruneSystem:
-		return m.dockerService.PruneSystemCmd()
+		cmds = append(cmds, m.startOp("Pruning system (containers, networks, images)"))
+		cmds = append(cmds, m.dockerService.PruneSystemCmd())
 	case ActionKillProcess:
 		if len(m.containers) > m.selectedIdx {
 			c := m.containers[m.selectedIdx]
-			return m.dockerService.KillContainerProcessCmd(c.ID, m.confirmData.TargetID)
+			cmds = append(cmds, m.dockerService.KillContainerProcessCmd(c.ID, m.confirmData.TargetID))
 		}
 	case ActionOverwriteFile:
 		return m.executeOverwriteAction()
 	case ActionPruneBuildxSourceCache:
-		return m.dockerService.PruneBuildxSourceCacheCmd()
+		cmds = append(cmds, m.startOp("Pruning buildx source cache"))
+		cmds = append(cmds, m.dockerService.PruneBuildxSourceCacheCmd())
 	case ActionPruneBuildxAll:
-		return m.dockerService.PruneBuildxAllCmd()
+		cmds = append(cmds, m.startOp("Pruning all buildx cache"))
+		cmds = append(cmds, m.dockerService.PruneBuildxAllCmd())
 	}
-	return nil
+	return tea.Batch(cmds...)
 }
 
 // executeOverwriteAction performs the file operation after user confirms overwrite.
@@ -1983,12 +2024,16 @@ func (m *Model) submitModal() tea.Cmd {
 		m.activeModal = ModalNone
 		m.modalInputs = nil
 		m.lastModalInit = ModalNone
-		return m.dockerService.PullImageCmd(m.pullImageForm)
+		cmds = append(cmds, m.startOp(fmt.Sprintf("Pulling image '%s'", m.pullImageForm.ImageName)))
+		cmds = append(cmds, m.dockerService.PullImageCmd(m.pullImageForm))
+		return tea.Batch(cmds...)
 	case ModalScaleCompose:
 		m.activeModal = ModalNone
 		m.modalInputs = nil
 		m.lastModalInit = ModalNone
-		return m.dockerService.ScaleComposeServiceCmd(m.scaleComposeForm)
+		cmds = append(cmds, m.startOp(fmt.Sprintf("Scaling service '%s' to %s replicas", m.scaleComposeForm.ServiceName, m.scaleComposeForm.Replicas)))
+		cmds = append(cmds, m.dockerService.ScaleComposeServiceCmd(m.scaleComposeForm))
+		return tea.Batch(cmds...)
 	case ModalMoveFile:
 		m.activeModal = ModalNone
 		m.modalInputs = nil
@@ -2141,30 +2186,49 @@ func (m *Model) handleModalKeys(msg tea.KeyMsg) tea.Cmd {
 		}
 
 	case ModalCleanup:
+		// Handle ALL navigation for cleanup modal (text fields 0-3 + checkboxes 4-8)
+		// This avoids the issue where handleFormModalKeys only cycles through modalInputs (4 fields)
 		switch key {
 		case "tab", "down":
+			if m.formActiveField < 4 && len(m.modalInputs) > 0 {
+				m.modalInputs[m.formActiveField].Blur()
+			}
 			m.formActiveField = (m.formActiveField + 1) % 9
+			if m.formActiveField <= 3 {
+				m.focusModalField(m.formActiveField)
+			}
 		case "up":
+			if m.formActiveField < 4 && len(m.modalInputs) > 0 {
+				m.modalInputs[m.formActiveField].Blur()
+			}
 			m.formActiveField = (m.formActiveField + 8) % 9
+			if m.formActiveField <= 3 {
+				m.focusModalField(m.formActiveField)
+			}
 		case "enter":
+			if m.formActiveField <= 3 {
+				m.syncInputsToForm()
+			}
 			return m.executeCleanup()
-		case "space":
+		case "esc":
+			m.activeModal = ModalNone
+			m.modalInputs = nil
+			m.lastModalInit = ModalNone
+			return nil
+		case " ":
 			if m.formActiveField >= 4 {
 				m.toggleCleanupField()
-			} else {
+			} else if len(m.modalInputs) > 0 {
 				m.updateFormField(&m.cleanupForm.ProjectName, &m.cleanupForm.ReservedSpace, &m.cleanupForm.BuildCacheMaxAge, &m.cleanupForm.Until, nil, " ", false)
-			}
-		case "backspace":
-			if m.formActiveField <= 3 {
-				m.updateFormField(&m.cleanupForm.ProjectName, &m.cleanupForm.ReservedSpace, &m.cleanupForm.BuildCacheMaxAge, &m.cleanupForm.Until, nil, "", true)
 			}
 		default:
 			if len([]rune(key)) == 1 && m.formActiveField <= 3 {
-				char := key
-				if key == "space" {
-					char = " "
+				if len(m.modalInputs) > 0 {
+					var cmd tea.Cmd
+					m.modalInputs[m.formActiveField], cmd = m.modalInputs[m.formActiveField].Update(msg)
+					m.syncInputsToForm()
+					return cmd
 				}
-				m.updateFormField(&m.cleanupForm.ProjectName, &m.cleanupForm.ReservedSpace, &m.cleanupForm.BuildCacheMaxAge, &m.cleanupForm.Until, nil, char, false)
 			}
 		}
 
@@ -2342,7 +2406,11 @@ func (m *Model) handleModalKeys(msg tea.KeyMsg) tea.Cmd {
 		switch key {
 		case "enter":
 			m.activeModal = ModalNone
-			return m.dockerService.PullImageCmd(m.pullImageForm)
+			cmds := []tea.Cmd{
+				m.startOp(fmt.Sprintf("Pulling image '%s'", m.pullImageForm.ImageName)),
+				m.dockerService.PullImageCmd(m.pullImageForm),
+			}
+			return tea.Batch(cmds...)
 		case "backspace":
 			m.updateFormField(&m.pullImageForm.ImageName, nil, nil, nil, nil, "", true)
 		default:
@@ -2481,18 +2549,23 @@ func (m *Model) executeCleanup() tea.Cmd {
 	var cmds []tea.Cmd
 
 	if f.RunBuildxReserve {
+		cmds = append(cmds, m.startOp("Pruning buildx reserve space"))
 		cmds = append(cmds, m.dockerService.BuildxPruneReserveCmd(f.ReservedSpace))
 	}
 	if f.RunBuildxUntil {
+		cmds = append(cmds, m.startOp("Pruning buildx cache by age"))
 		cmds = append(cmds, m.dockerService.BuildxPruneUntilCmd(f.BuildCacheMaxAge))
 	}
 	if f.RunSystemPrune {
+		cmds = append(cmds, m.startOp("Running system prune"))
 		cmds = append(cmds, m.dockerService.SystemPruneUntilCmd(f.Until))
 	}
 	if f.RunContainersPrune {
+		cmds = append(cmds, m.startOp("Pruning stopped containers"))
 		cmds = append(cmds, m.dockerService.ContainersPruneUntilCmd(f.Until))
 	}
 	if f.RunComposeDown {
+		cmds = append(cmds, m.startOp(fmt.Sprintf("Stopping compose project '%s'", f.ProjectName)))
 		cmds = append(cmds, m.dockerService.ComposeDownPruneCmd(f.ProjectName, f.Until))
 	}
 
@@ -3309,7 +3382,7 @@ func (m *Model) View() string {
 		case ModalSelectContainer:
 			return m.modalView.RenderSelectContainer(m.containers, m.modalContainerSelect, m.termWidth, m.termHeight)
 		case ModalCleanup:
-			return m.modalView.RenderCleanup(m.cleanupForm, m.formActiveField, m.termWidth, m.termHeight)
+			return m.modalView.RenderCleanup(m.cleanupForm, m.modalInputs, m.formActiveField, m.termWidth, m.termHeight)
 		}
 	}
 
