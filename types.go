@@ -105,6 +105,30 @@ const (
 	ActionPruneBuildxAll
 )
 
+// RiskLevel categorizes how destructive/irreversible a cleanup action is so the
+// UI can show the user a clear safety signal without Docker internals.
+type RiskLevel int
+
+const (
+	RiskSafe RiskLevel = iota
+	RiskModerate
+	RiskAggressive
+)
+
+// Badge returns a short, human-readable risk label with a color emoji.
+func (r RiskLevel) Badge() string {
+	switch r {
+	case RiskSafe:
+		return "🟢 Safe"
+	case RiskModerate:
+		return "🟡 Moderate"
+	case RiskAggressive:
+		return "🔴 Aggressive"
+	default:
+		return "⚪ Unknown"
+	}
+}
+
 type ConfirmModalData struct {
 	Title        string
 	Message      string
@@ -113,6 +137,18 @@ type ConfirmModalData struct {
 	TargetName   string
 	IsDangerous  bool
 	ActiveButton int
+
+	// Risk communicates how safe the action is to the user. When set, it is
+	// shown as a colored badge in the confirm modal.
+	Risk RiskLevel
+	// ShowRisk renders the risk badge in the confirm modal. It is separate from
+	// Risk so that callers which leave Risk at its zero value (RiskSafe) opt in
+	// explicitly rather than every legacy modal accidentally showing "Safe".
+	ShowRisk bool
+	// WhatFrees / WhatKeeps are short, user-facing one-liners describing what
+	// gets removed and what is preserved (replacing raw Docker command text).
+	WhatFrees string
+	WhatKeeps string
 
 	// File overwrite confirmation fields
 	SrcPath     string

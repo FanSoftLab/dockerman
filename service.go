@@ -144,6 +144,19 @@ type ActionResultMsg struct {
 	Err     error
 }
 
+// closeWithLog closes an io.Closer and logs any error to stderr.
+// This prevents silent resource leaks from ignored close errors.
+func closeWithLog(c io.Closer) {
+	if err := c.Close(); err != nil {
+		fmt.Fprintf(os.Stderr, "close error: %v\n", err)
+	}
+}
+
+// closeWithLogNoErr closes a closer that doesn't return an error (e.g., types.HijackedResponse).
+func closeWithLogNoErr(c interface{ Close() }) {
+	c.Close()
+}
+
 type DockerService struct {
 	cli DockerClient
 }
@@ -516,7 +529,7 @@ func (d *DockerService) FetchContainerLogsCmd(id, name string) tea.Cmd {
 		if err != nil {
 			return ContainerLogsLoadedMsg{ContainerID: id, ContainerName: name, Err: err}
 		}
-		defer reader.Close()
+		defer closeWithLog(reader)
 
 		buf := new(bytes.Buffer)
 		_, _ = io.Copy(buf, reader)
@@ -557,7 +570,7 @@ func (d *DockerService) StreamContainerLogsCmd(id, name string, stopCh <-chan st
 				ch <- LogChunkMsg{ContainerID: id, Gen: gen, Err: err}
 				return
 			}
-			defer reader.Close()
+			defer closeWithLog(reader)
 
 			var buf bytes.Buffer
 			frame := make([]byte, 8192)
@@ -695,7 +708,7 @@ func (d *DockerService) FetchContainerStatsCmd(id string) tea.Cmd {
 		if err != nil {
 			return ContainerStatsLoadedMsg{ContainerID: id, Err: err}
 		}
-		defer stats.Body.Close()
+		defer closeWithLog(stats.Body)
 
 		var v types.StatsJSON
 		if err := json.NewDecoder(stats.Body).Decode(&v); err != nil {
@@ -753,7 +766,7 @@ func (d *DockerService) FetchAllContainerStatsCmd() tea.Cmd {
 			if err != nil {
 				continue // skip failed containers
 			}
-			defer stats.Body.Close()
+			defer closeWithLog(stats.Body)
 
 			var v types.StatsJSON
 			if err := json.NewDecoder(stats.Body).Decode(&v); err != nil {
@@ -908,7 +921,7 @@ func (d *DockerService) listContainerDir(ctx context.Context, id, path string) (
 	if err != nil {
 		return nil, err
 	}
-	defer resp.Close()
+	defer closeWithLogNoErr(&resp)
 
 	var stdout bytes.Buffer
 	if _, err := stdcopy.StdCopy(&stdout, &stdout, resp.Reader); err != nil {
@@ -1003,7 +1016,7 @@ func (d *DockerService) ReadFileContentCmd(path string, isContainer bool, contai
 			if err != nil {
 				return FileContentLoadedMsg{Err: err}
 			}
-			defer f.Close()
+			defer closeWithLog(f)
 			// Cap the read at 1 MiB to avoid loading huge files into memory.
 			data, err := io.ReadAll(io.LimitReader(f, 1<<20))
 			if err != nil {
@@ -1019,7 +1032,7 @@ func (d *DockerService) ReadFileContentCmd(path string, isContainer bool, contai
 		if err != nil {
 			return FileContentLoadedMsg{Err: err}
 		}
-		defer reader.Close()
+		defer closeWithLog(reader)
 
 		tarReader := tar.NewReader(reader)
 		for {
@@ -1110,14 +1123,14 @@ func (d *DockerService) UploadToContainerCmd(containerID, localPath, targetDir s
 		pr, pw := io.Pipe()
 		tw := tar.NewWriter(pw)
 		go func() {
-			defer pw.Close()
-			defer tw.Close()
+			defer closeWithLog(pw)
+			defer closeWithLog(tw)
 			f, err := os.Open(localPath)
 			if err != nil {
 				pw.CloseWithError(err)
 				return
 			}
-			defer f.Close()
+			defer closeWithLog(f)
 
 			hdr := &tar.Header{
 				Name: filepath.Base(localPath),
@@ -1128,9 +1141,21 @@ func (d *DockerService) UploadToContainerCmd(containerID, localPath, targetDir s
 				pw.CloseWithError(err)
 				return
 			}
-			if _, err := io.Copy(tw, f); err != nil {
-				pw.CloseWithError(err)
-				return
+
+			// Copy with context cancellation support
+			done := make(chan error, 1)
+			go func() {
+				_, err := io.Copy(tw, f)
+				done <- err
+			}()
+
+			select {
+			case <-ctx.Done():
+				pw.CloseWithError(ctx.Err())
+			case err := <-done:
+				if err != nil {
+					pw.CloseWithError(err)
+				}
 			}
 		}()
 
@@ -1155,7 +1180,7 @@ func (d *DockerService) DownloadFromContainerCmd(containerID, containerPath, loc
 		if err != nil {
 			return ActionResultMsg{Err: err}
 		}
-		defer reader.Close()
+		defer closeWithLog(reader)
 
 		tarReader := tar.NewReader(reader)
 		var downloadedFiles []string
@@ -1500,7 +1525,7 @@ func (d *DockerService) PullImageCmd(form PullImageForm) tea.Cmd {
 		if err != nil {
 			return ActionResultMsg{Err: err}
 		}
-		defer reader.Close()
+		defer closeWithLog(reader)
 
 		_, _ = io.Copy(io.Discard, reader)
 		return ActionResultMsg{Message: "Successfully pulled image: " + form.ImageName}
@@ -1533,7 +1558,7 @@ func (d *DockerService) SaveContainerLogsToFileCmd(id, targetPath string) tea.Cm
 		if err != nil {
 			return ActionResultMsg{Err: err}
 		}
-		defer reader.Close()
+		defer closeWithLog(reader)
 
 		buf := new(bytes.Buffer)
 		if _, err := io.Copy(buf, reader); err != nil {
@@ -1552,7 +1577,7 @@ func (d *DockerService) SaveContainerLogsToFileCmd(id, targetPath string) tea.Cm
 		if err != nil {
 			return ActionResultMsg{Err: err}
 		}
-		defer file.Close()
+		defer closeWithLog(file)
 
 		if _, err = io.WriteString(file, sanitized); err != nil {
 			return ActionResultMsg{Err: err}
@@ -1720,6 +1745,7 @@ func (d *DockerService) PruneSystemCmd() tea.Cmd {
 		// irreversible data loss (matches `docker system prune` without `-v`).
 		pruneFilters := filters.NewArgs(filters.Arg("until", "24h"))
 
+		_, _, before := getHostDiskUsage("/")
 		var errs []error
 		if _, err := d.cli.ContainersPrune(ctx, pruneFilters); err != nil {
 			errs = append(errs, fmt.Errorf("containers prune: %w", err))
@@ -1730,12 +1756,31 @@ func (d *DockerService) PruneSystemCmd() tea.Cmd {
 		if _, err := d.cli.ImagesPrune(ctx, pruneFilters); err != nil {
 			errs = append(errs, fmt.Errorf("images prune: %w", err))
 		}
+		_, _, after := getHostDiskUsage("/")
 
 		if len(errs) > 0 {
 			return ActionResultMsg{Err: fmt.Errorf("prune errors: %v", errs)}
 		}
-		return ActionResultMsg{Message: "System prune completed (containers, networks, images older than 24h; volumes preserved)"}
+		reclaimed := before - after
+		if reclaimed < 0 {
+			reclaimed = 0
+		}
+		return ActionResultMsg{Message: fmt.Sprintf("Docker pruned (containers, networks, images older than 24h; volumes preserved). Approx. reclaimed space: %s", formatBytes(reclaimed))}
 	}
+}
+
+// formatBytes renders a byte count as a short human-readable size.
+func formatBytes(b int64) string {
+	const unit = 1024
+	if b < unit {
+		return fmt.Sprintf("%d B", b)
+	}
+	div, exp := int64(unit), 0
+	for n := b / unit; n >= unit; n /= unit {
+		div *= unit
+		exp++
+	}
+	return fmt.Sprintf("%.1f %cB", float64(b)/float64(div), "KMGTPE"[exp])
 }
 
 // PruneBuildxSourceCacheCmd runs: docker buildx prune --filter "type!=exec.cachemount" -f

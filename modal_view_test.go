@@ -1,6 +1,7 @@
 package main
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/charmbracelet/bubbles/textarea"
@@ -31,6 +32,28 @@ func TestModalView_RenderConfirm(t *testing.T) {
 	result = modalView.RenderConfirm(data, 80, 20)
 	if result == "" {
 		t.Error("Expected non-empty result for dangerous confirm modal")
+	}
+
+	// Test with a risk level (aggressive cleanup) — badge and Frees/Keeps must render.
+	riskData := ConfirmModalData{
+		Title:      "Clean ALL Build Cache",
+		Action:     ActionPruneBuildxAll,
+		TargetID:   "buildx-all",
+		TargetName: "All build cache",
+		Risk:       RiskAggressive,
+		ShowRisk:   true,
+		WhatFrees:  "ALL build cache, including the source cache.",
+		WhatKeeps:  "Nothing.",
+	}
+	result = modalView.RenderConfirm(riskData, 80, 20)
+	if result == "" {
+		t.Error("Expected non-empty result for risk confirm modal")
+	}
+	if !strings.Contains(result, "Aggressive") {
+		t.Error("Expected risk badge 'Aggressive' in confirm modal output")
+	}
+	if !strings.Contains(result, "Frees:") || !strings.Contains(result, "Keeps:") {
+		t.Error("Expected Frees/Keeps summary in confirm modal output")
 	}
 }
 

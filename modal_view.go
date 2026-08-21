@@ -91,19 +91,55 @@ func (m *ModalView) centerBox(content string, termWidth, termHeight int) string 
 
 func (m *ModalView) RenderConfirm(data ConfirmModalData, termWidth, termHeight int) string {
 	style := m.modalBox(termWidth)
-	if data.IsDangerous {
+	if data.IsDangerous || data.Risk == RiskAggressive {
 		style = m.dangerBox(termWidth)
+	}
+
+	title := m.styles.TableHeader.Render(data.Title)
+	if data.ShowRisk {
+		title = fmt.Sprintf("%s  %s", title, m.renderRiskBadge(data.Risk))
+	}
+
+	// Prefer the user-facing Frees/Keeps summary over raw command text.
+	body := data.Message
+	if data.WhatFrees != "" || data.WhatKeeps != "" {
+		body = ""
+		if data.WhatFrees != "" {
+			body += m.styles.FieldKey.Render("Frees: ") + data.WhatFrees + "\n"
+		}
+		if data.WhatKeeps != "" {
+			body += m.styles.FieldKey.Render("Keeps: ") + data.WhatKeeps
+		}
 	}
 
 	buttons := m.renderButtonRow([]string{"Confirm", "Cancel"}, data.ActiveButton)
 	content := fmt.Sprintf("%s\n\n%s\n\nTarget: %s\n\n%s",
-		m.styles.TableHeader.Render(data.Title),
-		data.Message,
+		title,
+		body,
 		m.styles.AccentText.Render(data.TargetName),
 		buttons,
 	)
 
 	return centerModal(style.Render(content), termWidth, termHeight)
+}
+
+// riskColor maps a risk level to its display color (matches the app palette).
+func riskColor(risk RiskLevel) lipgloss.Color {
+	switch risk {
+	case RiskSafe:
+		return ColorRunning
+	case RiskModerate:
+		return ColorWarning
+	case RiskAggressive:
+		return ColorStopped
+	default:
+		return ColorMuted
+	}
+}
+
+// renderRiskBadge renders a colored risk badge for a given level.
+func (m *ModalView) renderRiskBadge(risk RiskLevel) string {
+	return lipgloss.NewStyle().Foreground(riskColor(risk)).Render(risk.Badge())
 }
 
 // renderButton draws a single modal action button, highlighted when active.
@@ -311,8 +347,18 @@ func (m *ModalView) RenderCleanup(form CleanupForm, inputs []textinput.Model, ac
 		{form.RunComposeDown, "Compose Down"},
 	}
 	for i, opt := range checkboxOpts {
+		// Compose Down is the riskiest option and affects running environments,
+		// so it is grouped under an "Advanced" header rather than the base list.
+		if i == len(checkboxOpts)-1 {
+			checkboxLines = append(checkboxLines, "")
+			checkboxLines = append(checkboxLines, m.styles.FieldKey.Render("Advanced (affects running environment):"))
+		}
 		fieldIdx := 4 + i
-		line := fmt.Sprintf("%s %s", check(opt.checked), m.styles.FieldValue.Render(opt.label))
+		label := opt.label
+		if i == len(checkboxOpts)-1 {
+			label = opt.label + "  " + m.renderRiskBadge(RiskAggressive)
+		}
+		line := fmt.Sprintf("%s %s", check(opt.checked), m.styles.FieldValue.Render(label))
 		if activeField == fieldIdx {
 			line = m.styles.TableRowSelected.Render("> " + line)
 		}

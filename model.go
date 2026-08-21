@@ -9,9 +9,11 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/charmbracelet/bubbles/key"
+	"github.com/charmbracelet/bubbles/spinner"
 	"github.com/charmbracelet/bubbles/textinput"
 	"github.com/charmbracelet/bubbles/textarea"
 	"github.com/charmbracelet/bubbles/viewport"
@@ -35,9 +37,8 @@ type TickMsg time.Time
 // from the 3s stats heartbeat, to avoid hammering the Docker API.
 type ListTickMsg time.Time
 
-// OpTickMsg drives the indeterminate progress animation shown while a file
-// operation (upload/download/move/delete) is running.
-type OpTickMsg time.Time
+// Progress animation is now driven by bubbles/spinner (spinner.TickMsg) instead
+// of a hand-rolled OpTickMsg.
 
 type Model struct {
 	dockerService *DockerService
@@ -79,6 +80,7 @@ type Model struct {
 	logStreamContainer string
 	logGen             int
 	logStopCh          chan struct{}
+	logMu              sync.Mutex
 	logGotoMode        bool
 	logGotoInput       string
 	logSearchMode      bool
@@ -115,13 +117,23 @@ type Model struct {
 	inspectTitle       string
 	inspectContent     string
 	statusNotification string
-
 	// opRunning/opLabel drive the file-operation progress indicator shown in
 	// the footer while an upload/download/move/delete is in flight.
 	opRunning bool
-	opLabel   string
-	opFrame   int
 
+	opLabel   string
+
+	// opTotal/opDone track multi-step operations (e.g. Disk Cleanup) so the
+	// progress indicator stays visible until every step finishes and can show a
+	// step counter. For single-step ops opTotal is 1.
+	opTotal int
+
+	opDone int
+
+	// opSpinner renders an indeterminate spinner while an operation is in flight
+	// (single-step ops, or between steps of a multi-step run). For multi-step runs
+	// we additionally show a step counter + a simple determinate bar.
+	opSpinner spinner.Model
 	activeModal          ModalType
 	confirmData          ConfirmModalData
 	runForm              RunContainerForm
@@ -177,6 +189,7 @@ func NewModel() *Model {
 		runForm:         RunContainerForm{ImageName: "", ContainerName: "", PortBindings: "8080:80"},
 		createNetForm:   CreateNetworkForm{Name: "my_network", Driver: "bridge"},
 		createVolForm:   CreateVolumeForm{Name: "my_volume", Driver: "local"},
+		opSpinner:       spinner.New(spinner.WithSpinner(spinner.Dot)),
 		err:             err,
 	}
 
@@ -277,26 +290,20 @@ func (m *Model) listTickEvery() tea.Cmd {
 	})
 }
 
-// opTickEvery schedules the next progress-animation frame while an operation is
-// in flight.
-func (m *Model) opTickEvery() tea.Cmd {
-	return tea.Tick(120*time.Millisecond, func(t time.Time) tea.Msg {
-		return OpTickMsg(t)
-	})
-}
-
 // startOp marks a file operation as running, records its label, and returns the
-// command that drives the progress animation.
+// command that drives the progress indicator (a spinner tick for indeterminate
+// single-step operations).
 func (m *Model) startOp(label string) tea.Cmd {
 	m.opRunning = true
 	m.opLabel = label
-	m.opFrame = 0
-	return m.opTickEvery()
+	m.opTotal = 1
+	m.opDone = 0
+	return m.opSpinner.Tick
 }
 
 func (m *Model) activeContainerID() string {
-	if m.currentSection == SectionContainers && m.selectedIdx >= 0 && m.selectedIdx < len(m.containers) {
-		return m.containers[m.selectedIdx].ID
+	if c := m.getSelectedContainer(); c != nil {
+		return c.ID
 	}
 	return ""
 }
@@ -335,6 +342,10 @@ func (m *Model) refreshSelectedContainerID() {
 }
 
 func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	if m.dockerService == nil {
+		return m, nil
+	}
+
 	var cmds []tea.Cmd
 
 	switch msg := msg.(type) {
@@ -395,13 +406,14 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		cmds = append(cmds, m.listTickEvery())
 
-	case OpTickMsg:
-		// Animate the progress bar only while an operation is running; once it
-		// finishes the operation's completion handler clears opRunning and the
-		// tick is not rescheduled.
+	case spinner.TickMsg:
+		// Advance the spinner only while an operation is in flight; once it
+		// finishes the operation's completion handler clears opRunning so the
+		// tick is no longer rescheduled.
 		if m.opRunning {
-			m.opFrame++
-			cmds = append(cmds, m.opTickEvery())
+			var cmd tea.Cmd
+			m.opSpinner, cmd = m.opSpinner.Update(msg)
+			cmds = append(cmds, cmd)
 		}
 
 	case ContainerEnvLoadedMsg:
@@ -609,9 +621,24 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 
 	case ActionResultMsg:
+		// Multi-step operations (e.g. Disk Cleanup) report one result per step.
+		// Keep the progress bar alive until every step has reported back.
+		if m.opRunning && m.opTotal > 1 {
+			m.opDone++
+			if m.opDone < m.opTotal {
+				if msg.Err != nil {
+					m.statusNotification = "Step failed: " + msg.Err.Error()
+				} else {
+					m.statusNotification = msg.Message
+				}
+				return m, tea.Batch(cmds...)
+			}
+		}
 		// Any in-flight file operation has now completed; stop the progress
 		// animation regardless of success/failure.
 		m.opRunning = false
+		m.opTotal = 0
+		m.opDone = 0
 		if msg.Err != nil {
 			m.statusNotification = "Action failed: " + msg.Err.Error()
 		} else {
@@ -1306,42 +1333,54 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.formActiveField = 0
 				m.activeModal = ModalPullImage
 			} else if m.currentSection == SectionSystem {
-				m.confirmData = ConfirmModalData{
-					Title:       "Prune System",
-					Message:     "This will remove stopped containers, unused networks and images older than 24h. Volumes are preserved (no -v).",
-					Action:      ActionPruneSystem,
-					TargetID:    "system",
-					TargetName:  "System Prune",
-					IsDangerous: true,
-				}
-				m.activeModal = ModalConfirm
+			m.confirmData = ConfirmModalData{
+				Title:       "Prune Docker",
+				Message:     "Removes stopped containers, unused networks, and images not used for 24+ hours. Your volumes (data) are kept.",
+				Action:      ActionPruneSystem,
+				TargetID:    "system",
+				TargetName:  "Docker resources",
+				IsDangerous: false,
+				Risk:        RiskSafe,
+				ShowRisk:    true,
+				WhatFrees:   "Stopped containers, unused networks, and images unused for 24+ hours.",
+				WhatKeeps:   "Volumes (your data), running containers, and images still in use.",
 			}
+			m.activeModal = ModalConfirm
+		}
 
-		case "b":
-			if m.currentSection == SectionSystem {
-				m.confirmData = ConfirmModalData{
-					Title:       "Prune Buildx Source Cache",
-					Message:     "Runs: docker buildx prune --filter \"type!=exec.cachemount\" -f\n\nRemoves all build cache EXCEPT exec.cachemount (source cache: git, local context).\nUse this to clear build artifacts while preserving source/credential caches.",
-					Action:      ActionPruneBuildxSourceCache,
-					TargetID:    "buildx-source",
-					TargetName:  "Buildx Source Cache Prune",
-					IsDangerous: true,
-				}
-				m.activeModal = ModalConfirm
+	case "b":
+		if m.currentSection == SectionSystem {
+			m.confirmData = ConfirmModalData{
+				Title:       "Clean Build Cache",
+				Message:     "Removes build artifacts while keeping the source cache so rebuilds stay fast.",
+				Action:      ActionPruneBuildxSourceCache,
+				TargetID:    "buildx-source",
+				TargetName:  "Build cache",
+				IsDangerous: false,
+				Risk:        RiskSafe,
+				ShowRisk:    true,
+				WhatFrees:   "Build artifacts (exec cache).",
+				WhatKeeps:   "Source cache (git, local context) — rebuilds stay fast.",
 			}
+			m.activeModal = ModalConfirm
+		}
 
-		case "B":
-			if m.currentSection == SectionSystem {
-				m.confirmData = ConfirmModalData{
-					Title:       "Prune ALL Buildx Cache",
-					Message:     "Runs: docker buildx prune -a -f\n\nRemoves ALL build cache including source cache, exec.cachemount, and all other cache types.\nWARNING: This will also delete git/local source caches and may require re-downloading sources.",
-					Action:      ActionPruneBuildxAll,
-					TargetID:    "buildx-all",
-					TargetName:  "Buildx Full Cache Prune",
-					IsDangerous: true,
-				}
-				m.activeModal = ModalConfirm
+	case "B":
+		if m.currentSection == SectionSystem {
+			m.confirmData = ConfirmModalData{
+				Title:       "Clean ALL Build Cache",
+				Message:     "Removes ALL build cache, including the source cache. Sources may need to be re-downloaded afterwards.",
+				Action:      ActionPruneBuildxAll,
+				TargetID:    "buildx-all",
+				TargetName:  "All build cache",
+				IsDangerous: true,
+				Risk:        RiskAggressive,
+				ShowRisk:    true,
+				WhatFrees:   "ALL build cache, including the source cache.",
+				WhatKeeps:   "Nothing — git/local sources may need re-downloading.",
 			}
+			m.activeModal = ModalConfirm
+		}
 
 		case "i":
 			cmd := m.triggerInspectForSelected()
@@ -1444,7 +1483,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					RunBuildxUntil:     true,
 					RunSystemPrune:     true,
 					RunContainersPrune: true,
-					RunComposeDown:     true,
+					RunComposeDown:     false,
 				}
 				m.activeModal = ModalCleanup
 			}
@@ -1682,8 +1721,8 @@ func (m *Model) handleMouseMsg(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 	layout := m.computeLayout()
 
 	if m.activeModal != ModalNone {
-		m.handleModalMouse(x, y)
-		return m, tea.Batch(cmds...)
+		modalCmd := m.handleModalMouse(x, y)
+		return m, tea.Batch(append(cmds, modalCmd)...)
 	}
 
 	// Sidebar: each section occupies two terminal rows (item + blank line),
@@ -1860,13 +1899,13 @@ func (m *Model) handleContainerTabClick(wx int) {
 
 // handleModalMouse handles clicks inside an open modal. Confirm modals get
 // distinct Confirm/Cancel halves; text-input modals focus the clicked field.
-func (m *Model) handleModalMouse(x, y int) {
+func (m *Model) handleModalMouse(x, y int) tea.Cmd {
 	switch m.activeModal {
 	case ModalConfirm:
 		if x < m.termWidth/2 {
 			m.confirmData.ActiveButton = 0
 			m.activeModal = ModalNone
-			m.executeConfirmAction()
+			return m.executeConfirmAction()
 		} else {
 			m.confirmData.ActiveButton = 1
 			m.activeModal = ModalNone
@@ -1878,7 +1917,7 @@ func (m *Model) handleModalMouse(x, y int) {
 		}
 		n := len(m.modalInputs)
 		if n == 0 {
-			return
+			return nil
 		}
 		// The form content is vertically centered. It is composed of: a title
 		// line, a blank line, the N field lines, a blank line and the hint
@@ -1894,7 +1933,7 @@ func (m *Model) handleModalMouse(x, y int) {
 		}
 		n := len(m.modalInputs) // 4 text fields
 		if n == 0 {
-			return
+			return nil
 		}
 		// Form has: title(1) + blank(1) + 4 text fields + blank(1) + "Options:" label(1) + 5 checkboxes + blank(1) + hint(1) = 15 lines
 		boxTop := (m.termHeight - 15) / 2
@@ -1915,34 +1954,46 @@ func (m *Model) handleModalMouse(x, y int) {
 		}
 		m.modalTextArea.Focus()
 	}
+	return nil
 }
 
 // executeConfirmAction performs the action stored in confirmData (mirrors the
-// Enter/Confirm path of handleModalKeys for the ModalConfirm case).
+// Enter/Confirm path of handleModalKeys for the ModalConfirm case). It is the
+// single source of truth for confirm-modal actions: both the keyboard (Enter/y)
+// and the mouse (click Confirm) paths route through it so a missing case here
+// would break every confirm action.
 func (m *Model) executeConfirmAction() tea.Cmd {
 	var cmds []tea.Cmd
 	switch m.confirmData.Action {
 	case ActionRemoveContainer:
+		cmds = append(cmds, m.startOp("Removing container "+m.confirmData.TargetName))
 		cmds = append(cmds, m.dockerService.RemoveContainerCmd(m.confirmData.TargetID))
 	case ActionRemoveImage:
+		cmds = append(cmds, m.startOp("Removing image "+m.confirmData.TargetName))
 		cmds = append(cmds, m.dockerService.RemoveImageCmd(m.confirmData.TargetID))
 	case ActionRemoveVolume:
+		cmds = append(cmds, m.startOp("Removing volume "+m.confirmData.TargetName))
 		cmds = append(cmds, m.dockerService.RemoveVolumeCmd(m.confirmData.TargetID))
 	case ActionPruneSystem:
-		cmds = append(cmds, m.startOp("Pruning system (containers, networks, images)"))
+		cmds = append(cmds, m.startOp("Pruning Docker resources"))
 		cmds = append(cmds, m.dockerService.PruneSystemCmd())
 	case ActionKillProcess:
 		if len(m.containers) > m.selectedIdx {
 			c := m.containers[m.selectedIdx]
+			cmds = append(cmds, m.startOp("Killing process "+m.confirmData.TargetName))
 			cmds = append(cmds, m.dockerService.KillContainerProcessCmd(c.ID, m.confirmData.TargetID))
 		}
 	case ActionOverwriteFile:
 		return m.executeOverwriteAction()
+	case ActionDeleteSelection:
+		cmds = append(cmds, m.startOp("Deleting selection"))
+		cmds = append(cmds, m.deletePendingCmd())
+		m.pendingDeletes = nil
 	case ActionPruneBuildxSourceCache:
-		cmds = append(cmds, m.startOp("Pruning buildx source cache"))
+		cmds = append(cmds, m.startOp("Cleaning build cache"))
 		cmds = append(cmds, m.dockerService.PruneBuildxSourceCacheCmd())
 	case ActionPruneBuildxAll:
-		cmds = append(cmds, m.startOp("Pruning all buildx cache"))
+		cmds = append(cmds, m.startOp("Cleaning all build cache"))
 		cmds = append(cmds, m.dockerService.PruneBuildxAllCmd())
 	}
 	return tea.Batch(cmds...)
@@ -2144,26 +2195,7 @@ func (m *Model) handleModalKeys(msg tea.KeyMsg) tea.Cmd {
 				return nil
 			}
 			m.activeModal = ModalNone
-			switch m.confirmData.Action {
-			case ActionRemoveContainer:
-				return m.dockerService.RemoveContainerCmd(m.confirmData.TargetID)
-			case ActionRemoveImage:
-				return m.dockerService.RemoveImageCmd(m.confirmData.TargetID)
-			case ActionRemoveVolume:
-				return m.dockerService.RemoveVolumeCmd(m.confirmData.TargetID)
-			case ActionPruneSystem:
-				return m.dockerService.PruneSystemCmd()
-			case ActionDeleteSelection:
-				var dcmds []tea.Cmd
-				dcmds = append(dcmds, m.deletePendingCmd())
-				m.pendingDeletes = nil
-				return tea.Batch(dcmds...)
-			case ActionKillProcess:
-				if len(m.containers) > m.selectedIdx {
-					c := m.containers[m.selectedIdx]
-					return m.dockerService.KillContainerProcessCmd(c.ID, m.confirmData.TargetID)
-				}
-			}
+			return m.executeConfirmAction()
 		}
 
 	case ModalSelectContainer:
@@ -2549,32 +2581,35 @@ func (m *Model) executeCleanup() tea.Cmd {
 	var cmds []tea.Cmd
 
 	if f.RunBuildxReserve {
-		cmds = append(cmds, m.startOp("Pruning buildx reserve space"))
 		cmds = append(cmds, m.dockerService.BuildxPruneReserveCmd(f.ReservedSpace))
 	}
 	if f.RunBuildxUntil {
-		cmds = append(cmds, m.startOp("Pruning buildx cache by age"))
 		cmds = append(cmds, m.dockerService.BuildxPruneUntilCmd(f.BuildCacheMaxAge))
 	}
 	if f.RunSystemPrune {
-		cmds = append(cmds, m.startOp("Running system prune"))
 		cmds = append(cmds, m.dockerService.SystemPruneUntilCmd(f.Until))
 	}
 	if f.RunContainersPrune {
-		cmds = append(cmds, m.startOp("Pruning stopped containers"))
 		cmds = append(cmds, m.dockerService.ContainersPruneUntilCmd(f.Until))
 	}
 	if f.RunComposeDown {
-		cmds = append(cmds, m.startOp(fmt.Sprintf("Stopping compose project '%s'", f.ProjectName)))
 		cmds = append(cmds, m.dockerService.ComposeDownPruneCmd(f.ProjectName, f.Until))
 	}
 
 	if len(cmds) == 0 {
+		m.opTotal = 0
+		m.opDone = 0
 		return func() tea.Msg {
 			return ActionResultMsg{Message: "No cleanup tasks selected"}
 		}
 	}
-	return tea.Batch(cmds...)
+
+	// Drive a single progress indicator across all selected cleanup steps.
+	m.opRunning = true
+	m.opLabel = "Disk Cleanup"
+	m.opTotal = len(cmds)
+	m.opDone = 0
+	return tea.Batch(append([]tea.Cmd{m.opSpinner.Tick}, cmds...)...)
 }
 
 func (m *Model) refreshCurrentSectionCmd() tea.Cmd {
@@ -2593,6 +2628,19 @@ func (m *Model) refreshCurrentSectionCmd() tea.Cmd {
 		return m.dockerService.FetchDiskUsageCmd()
 	}
 	return nil
+}
+
+// getSelectedContainer safely returns the currently selected container,
+// or nil if no container is selected or the index is out of bounds.
+func (m *Model) getSelectedContainer() *ContainerItem {
+	if len(m.containers) == 0 {
+		return nil
+	}
+	idx := m.containerIndexBySelection()
+	if idx < 0 || idx >= len(m.containers) {
+		return nil
+	}
+	return &m.containers[idx]
 }
 
 // containerIndexBySelection resolves the container acting as the current
@@ -2675,13 +2723,17 @@ func (m *Model) loadContainerTabContent(force bool) tea.Cmd {
 // stopLogStream closes the active log stream's stop channel (if any), which
 // signals the reader goroutine to cancel its Docker request and exit.
 func (m *Model) stopLogStream() {
-	if m.logStopCh != nil {
+	m.logMu.Lock()
+	ch := m.logStopCh
+	m.logStopCh = nil
+	m.logMu.Unlock()
+
+	if ch != nil {
 		select {
-		case <-m.logStopCh:
+		case <-ch:
 		default:
-			close(m.logStopCh)
+			close(ch)
 		}
-		m.logStopCh = nil
 	}
 }
 
@@ -2691,7 +2743,9 @@ func (m *Model) startLogStream(id, name string) tea.Cmd {
 	m.logInitialLoad = true
 	gen := m.logGen
 	stop := make(chan struct{})
+	m.logMu.Lock()
 	m.logStopCh = stop
+	m.logMu.Unlock()
 	return m.dockerService.StreamContainerLogsCmd(id, name, stop, gen)
 }
 
@@ -2814,24 +2868,20 @@ func (m *Model) refreshFilePanesCmd() tea.Cmd {
 	return tea.Batch(cmds...)
 }
 
-// renderProgressBar draws an indeterminate progress bar (a moving block) used
-// while a file operation is in flight.
-func (m *Model) renderProgressBar() string {
-	const width = 18
-	const block = 5
-	pos := m.opFrame % (width + block)
-	if pos > width {
-		pos = width
+// renderStepBar draws a simple, display-safe determinate bar for multi-step
+// operations using ASCII characters (no multi-byte glyphs) so it never distorts
+// the terminal layout when the footer truncates it to width.
+func (m *Model) renderStepBar() string {
+	const width = 16
+	total := m.opTotal
+	if total <= 0 {
+		total = 1
 	}
-	var b strings.Builder
-	for i := 0; i < width; i++ {
-		if i >= pos && i < pos+block {
-			b.WriteString("█")
-		} else {
-			b.WriteString("░")
-		}
+	filled := width * m.opDone / total
+	if filled > width {
+		filled = width
 	}
-	return m.styles.Progress.Render("[" + b.String() + "]")
+	return m.styles.Progress.Render("[" + strings.Repeat("#", filled) + strings.Repeat("-", width-filled) + "]")
 }
 
 func (m *Model) renderLogLines() string {
@@ -3480,14 +3530,10 @@ func (m *Model) renderWorkspace() string {
 	case SectionSystem:
 		contextMenu = m.styles.AccentText.Render(
 			"Actions:\n" +
-				"  [c] Disk Cleanup (modal) — Configure and run full cleanup:\n" +
-				"      buildx (reserved-space/until), system prune, container prune, compose down\n" +
-				"  [p] Prune System — Remove stopped containers, unused networks & images >24h\n" +
-				"      (no volumes). Runs: docker container/net/image prune --filter until=24h\n" +
-				"  [b] Prune Buildx Source Cache — Remove build artifacts, KEEP source cache\n" +
-				"      (git, local context). Runs: docker buildx prune --filter \"type!=exec.cachemount\" -f\n" +
-				"  [Shift+B] Prune ALL Buildx Cache — Remove EVERYTHING (source + exec.cachemount)\n" +
-				"      WARNING: deletes git/local caches, may require re-download. Runs: docker buildx prune -a -f",
+				"  [c] Disk Cleanup 🟡 — Full configurable cleanup\n" +
+				"  [p] Prune Docker 🟢 — Unused containers, networks & images (keeps volumes)\n" +
+				"  [b] Clean Build Cache 🟢 — Build artifacts only (keeps source cache)\n" +
+				"  [B] Clean ALL Build Cache 🔴 — Removes all Buildx cache (sources may re-download)",
 		)
 		body = m.renderSystemSection()
 	}
@@ -3779,7 +3825,16 @@ func (m *Model) sortIndicator() string {
 
 func (m *Model) renderFooter() string {
 	if m.opRunning {
-		line := fmt.Sprintf("%s %s", m.renderProgressBar(), m.opLabel)
+		var indicator string
+		if m.opTotal > 1 {
+			indicator = m.renderStepBar()
+		} else {
+			indicator = m.opSpinner.View()
+		}
+		line := fmt.Sprintf("%s %s", indicator, m.opLabel)
+		if m.opTotal > 1 {
+			line += fmt.Sprintf(" (step %d/%d)", m.opDone+1, m.opTotal)
+		}
 		return m.styles.Footer.Width(m.termWidth - 2).Render(line)
 	}
 
