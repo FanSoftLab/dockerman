@@ -23,11 +23,18 @@ func newTestModel() *Model {
 			currentSection: domain.SectionContainers,
 			currentFocus:   domain.FocusWorkspace,
 		},
+		ContainerState: ContainerState{
+			containerHistory:   domain.NewResourceRing(resourceHistoryCap),
+			containerHistoryID: "",
+		},
 		LogState: LogState{
 			logFilter: domain.DefaultLogFilterState(),
 		},
 		VolumeState: VolumeState{
 			orphanSelected: map[int]bool{},
+		},
+		SystemState: SystemState{
+			resourceHistory: domain.NewResourceRing(resourceHistoryCap),
 		},
 	}
 	m.tableView.SetDimensions(100, 30)

@@ -17,6 +17,8 @@ const resourceHistoryCap = 300
 type ResourceRing struct {
 	samples []ResourceSample
 	cap     int
+	head    int
+	count   int
 }
 
 // NewResourceRing builds a ring with an explicit capacity (<=0 uses the
@@ -36,32 +38,57 @@ func (r *ResourceRing) Cap() int {
 	return r.cap
 }
 
-// Add appends a sample, dropping the oldest one once the cap is reached.
+// Add appends a sample, overwriting the oldest one when the cap is reached.
+// O(1) time complexity.
 func (r *ResourceRing) Add(s ResourceSample) {
-	limit := r.Cap()
-	if len(r.samples) >= limit {
-		// Shift in place so the backing array is reused instead of regrown.
-		drop := len(r.samples) - limit + 1
-		r.samples = append(r.samples[:0], r.samples[drop:]...)
+	cap := r.Cap()
+	if cap <= 0 {
+		return
 	}
-	r.samples = append(r.samples, s)
+	if r.count < cap {
+		// Buffer not full yet, just append
+		r.samples = append(r.samples, s)
+		r.count++
+	} else {
+		// Buffer full, overwrite oldest (head)
+		r.samples[r.head] = s
+		r.head = (r.head + 1) % cap
+	}
 }
 
 // Samples returns the buffered samples, oldest first.
-func (r *ResourceRing) Samples() []ResourceSample { return r.samples }
+func (r *ResourceRing) Samples() []ResourceSample {
+	if r.count == 0 {
+		return nil
+	}
+	if r.count < r.cap {
+		// Buffer not full, samples are in order
+		return r.samples[:r.count]
+	}
+	// Buffer full, reconstruct from head
+	result := make([]ResourceSample, r.count)
+	copy(result, r.samples[r.head:])
+	copy(result[r.cap-r.head:], r.samples[:r.head])
+	return result
+}
 
 // Len returns the number of buffered samples.
-func (r *ResourceRing) Len() int { return len(r.samples) }
+func (r *ResourceRing) Len() int { return r.count }
 
 // Reset clears the buffer (used when the selected container changes).
-func (r *ResourceRing) Reset() { r.samples = r.samples[:0] }
+func (r *ResourceRing) Reset() {
+	r.samples = r.samples[:0]
+	r.head = 0
+	r.count = 0
+}
 
 // Last returns the newest sample.
 func (r *ResourceRing) Last() (ResourceSample, bool) {
-	if len(r.samples) == 0 {
+	if r.count == 0 {
 		return ResourceSample{}, false
 	}
-	return r.samples[len(r.samples)-1], true
+	idx := (r.head + r.count - 1) % r.cap
+	return r.samples[idx], true
 }
 
 // ResourceAverages is the aggregate of a time window of samples.

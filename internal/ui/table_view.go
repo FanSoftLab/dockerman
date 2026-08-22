@@ -146,10 +146,6 @@ func (t *TableView) RenderImages(images []domain.ImageItem, selectedIdx int) str
 		return t.styles.MutedText.Render("No images found.")
 	}
 
-	headers := fmt.Sprintf("%-14s %-40s %-15s %s", "IMAGE ID", "TAG", "SIZE", "CREATED AT")
-	lines := make([]string, 0, 128)
-	lines = append(lines, t.header(headers))
-
 	maxLines := t.height - 2
 	if maxLines < 1 {
 		maxLines = 10
@@ -161,33 +157,42 @@ func (t *TableView) RenderImages(images []domain.ImageItem, selectedIdx int) str
 		endIdx = len(images)
 	}
 
+	visibleCount := endIdx - startIdx
+	var b strings.Builder
+	b.Grow((visibleCount + 1) * (t.width + 1))
+
+	headers := fmt.Sprintf("%-14s %-40s %-15s %s", "IMAGE ID", "TAG", "SIZE", "CREATED AT")
+	b.WriteString(t.header(headers))
+	b.WriteByte('\n')
+
 	for i := startIdx; i < endIdx; i++ {
 		img := images[i]
-		rowStr := fmt.Sprintf("%-14s %-40s %-15s %s",
-			img.ID,
-			truncateString(img.Tag, 38),
-			img.Size,
-			img.CreatedAt,
-		)
+		var row strings.Builder
+		row.Grow(t.width)
+		writePadded(&row, img.ID, 14)
+		row.WriteByte(' ')
+		writePaddedTrunc(&row, img.Tag, 40)
+		row.WriteByte(' ')
+		writePadded(&row, img.Size, 15)
+		row.WriteByte(' ')
+		row.WriteString(img.CreatedAt)
 
+		rowStr := row.String()
 		if i == selectedIdx {
-			lines = append(lines, t.row(rowStr, true))
+			b.WriteString(t.row(rowStr, true))
 		} else {
-			lines = append(lines, t.row(rowStr, false))
+			b.WriteString(t.row(rowStr, false))
 		}
+		b.WriteByte('\n')
 	}
 
-	return strings.Join(lines, "\n")
+	return b.String()
 }
 
 func (t *TableView) RenderNetworks(networks []domain.NetworkItem, selectedIdx int) string {
 	if len(networks) == 0 {
 		return t.styles.MutedText.Render("No networks found.")
 	}
-
-	headers := fmt.Sprintf("%-14s %-25s %-12s %-10s %-18s %s", "NETWORK ID", "NAME", "DRIVER", "SCOPE", "SUBNET", "GATEWAY")
-	lines := make([]string, 0, 128)
-	lines = append(lines, t.header(headers))
 
 	maxLines := t.height - 2
 	if maxLines < 1 {
@@ -200,35 +205,46 @@ func (t *TableView) RenderNetworks(networks []domain.NetworkItem, selectedIdx in
 		endIdx = len(networks)
 	}
 
+	visibleCount := endIdx - startIdx
+	var b strings.Builder
+	b.Grow((visibleCount + 1) * (t.width + 1))
+
+	headers := fmt.Sprintf("%-14s %-25s %-12s %-10s %-18s %s", "NETWORK ID", "NAME", "DRIVER", "SCOPE", "SUBNET", "GATEWAY")
+	b.WriteString(t.header(headers))
+	b.WriteByte('\n')
+
 	for i := startIdx; i < endIdx; i++ {
 		n := networks[i]
-		rowStr := fmt.Sprintf("%-14s %-25s %-12s %-10s %-18s %s",
-			n.ID,
-			truncateString(n.Name, 23),
-			n.Driver,
-			n.Scope,
-			n.Subnet,
-			n.Gateway,
-		)
+		var row strings.Builder
+		row.Grow(t.width)
+		writePadded(&row, n.ID, 14)
+		row.WriteByte(' ')
+		writePaddedTrunc(&row, n.Name, 25)
+		row.WriteByte(' ')
+		writePadded(&row, n.Driver, 12)
+		row.WriteByte(' ')
+		writePadded(&row, n.Scope, 10)
+		row.WriteByte(' ')
+		writePaddedTrunc(&row, n.Subnet, 18)
+		row.WriteByte(' ')
+		row.WriteString(n.Gateway)
 
+		rowStr := row.String()
 		if i == selectedIdx {
-			lines = append(lines, t.row(rowStr, true))
+			b.WriteString(t.row(rowStr, true))
 		} else {
-			lines = append(lines, t.row(rowStr, false))
+			b.WriteString(t.row(rowStr, false))
 		}
+		b.WriteByte('\n')
 	}
 
-	return strings.Join(lines, "\n")
+	return b.String()
 }
 
 func (t *TableView) RenderVolumes(volumes []domain.VolumeItem, selectedIdx int) string {
 	if len(volumes) == 0 {
 		return t.styles.MutedText.Render("No volumes found.")
 	}
-
-	headers := fmt.Sprintf("%-30s %-10s %-10s %-22s %s", "VOLUME NAME", "DRIVER", "SIZE", "USED BY", "MOUNT POINT")
-	lines := make([]string, 0, 128)
-	lines = append(lines, t.header(headers))
 
 	maxLines := t.height - 2
 	if maxLines < 1 {
@@ -241,34 +257,44 @@ func (t *TableView) RenderVolumes(volumes []domain.VolumeItem, selectedIdx int) 
 		endIdx = len(volumes)
 	}
 
+	visibleCount := endIdx - startIdx
+	var b strings.Builder
+	b.Grow((visibleCount + 1) * (t.width + 1))
+
+	headers := fmt.Sprintf("%-30s %-10s %-10s %-22s %s", "VOLUME NAME", "DRIVER", "SIZE", "USED BY", "MOUNT POINT")
+	b.WriteString(t.header(headers))
+	b.WriteByte('\n')
+
 	for i := startIdx; i < endIdx; i++ {
 		v := volumes[i]
-		rowStr := fmt.Sprintf("%-30s %-10s %-10s %-22s %s",
-			truncateString(v.Name, 28),
-			truncateString(v.Driver, 9),
-			formatVolumeSize(v.UsageBytes),
-			truncateString(volumeUsedByLabel(v), 21),
-			truncateString(v.MountPoint, 36),
-		)
+		var row strings.Builder
+		row.Grow(t.width)
+		writePaddedTrunc(&row, v.Name, 30)
+		row.WriteByte(' ')
+		writePaddedTrunc(&row, v.Driver, 10)
+		row.WriteByte(' ')
+		writePadded(&row, formatVolumeSize(v.UsageBytes), 10)
+		row.WriteByte(' ')
+		writePaddedTrunc(&row, volumeUsedByLabel(v), 22)
+		row.WriteByte(' ')
+		row.WriteString(truncateString(v.MountPoint, 36))
 
+		rowStr := row.String()
 		if i == selectedIdx {
-			lines = append(lines, t.row(rowStr, true))
+			b.WriteString(t.row(rowStr, true))
 		} else {
-			lines = append(lines, t.row(rowStr, false))
+			b.WriteString(t.row(rowStr, false))
 		}
+		b.WriteByte('\n')
 	}
 
-	return strings.Join(lines, "\n")
+	return b.String()
 }
 
 func (t *TableView) RenderCompose(stacks []domain.ComposeStackItem, selectedIdx int) string {
 	if len(stacks) == 0 {
 		return t.styles.MutedText.Render("No docker-compose stacks detected.")
 	}
-
-	headers := fmt.Sprintf("%-25s %-18s %s", "STACK NAME", "RUNNING / TOTAL", "CONTAINERS")
-	lines := make([]string, 0, 128)
-	lines = append(lines, t.header(headers))
 
 	maxLines := t.height - 2
 	if maxLines < 1 {
@@ -281,6 +307,14 @@ func (t *TableView) RenderCompose(stacks []domain.ComposeStackItem, selectedIdx 
 		endIdx = len(stacks)
 	}
 
+	visibleCount := endIdx - startIdx
+	var b strings.Builder
+	b.Grow((visibleCount + 1) * (t.width + 1))
+
+	headers := fmt.Sprintf("%-25s %-18s %s", "STACK NAME", "RUNNING / TOTAL", "CONTAINERS")
+	b.WriteString(t.header(headers))
+	b.WriteByte('\n')
+
 	for i := startIdx; i < endIdx; i++ {
 		st := stacks[i]
 		var cNames []string
@@ -289,30 +323,30 @@ func (t *TableView) RenderCompose(stacks []domain.ComposeStackItem, selectedIdx 
 		}
 
 		countsStr := fmt.Sprintf("%d / %d", st.RunningCount, st.TotalContainers)
-		rowStr := fmt.Sprintf("%-25s %-18s %s",
-			truncateString(st.Name, 23),
-			countsStr,
-			strings.Join(cNames, ", "),
-		)
+		var row strings.Builder
+		row.Grow(t.width)
+		writePaddedTrunc(&row, st.Name, 25)
+		row.WriteByte(' ')
+		writePadded(&row, countsStr, 18)
+		row.WriteByte(' ')
+		row.WriteString(strings.Join(cNames, ", "))
 
+		rowStr := row.String()
 		if i == selectedIdx {
-			lines = append(lines, t.row(rowStr, true))
+			b.WriteString(t.row(rowStr, true))
 		} else {
-			lines = append(lines, t.row(rowStr, false))
+			b.WriteString(t.row(rowStr, false))
 		}
+		b.WriteByte('\n')
 	}
 
-	return strings.Join(lines, "\n")
+	return b.String()
 }
 
 func (t *TableView) RenderProcesses(procs []domain.ProcessItem, selectedIdx int) string {
 	if len(procs) == 0 {
 		return t.styles.MutedText.Render("No active processes.")
 	}
-
-	headers := fmt.Sprintf("%-10s %-12s %-10s %-10s %s", "PID", "USER", "CPU %", "MEM", "COMMAND")
-	lines := make([]string, 0, 128)
-	lines = append(lines, t.header(headers))
 
 	maxLines := t.height - 2
 	if maxLines < 1 {
@@ -325,6 +359,14 @@ func (t *TableView) RenderProcesses(procs []domain.ProcessItem, selectedIdx int)
 		endIdx = len(procs)
 	}
 
+	visibleCount := endIdx - startIdx
+	var b strings.Builder
+	b.Grow((visibleCount + 1) * (t.width + 1))
+
+	headers := fmt.Sprintf("%-10s %-12s %-10s %-10s %s", "PID", "USER", "CPU %", "MEM", "COMMAND")
+	b.WriteString(t.header(headers))
+	b.WriteByte('\n')
+
 	for i := startIdx; i < endIdx; i++ {
 		p := procs[i]
 		cpuDisplay := p.CPU
@@ -333,22 +375,28 @@ func (t *TableView) RenderProcesses(procs []domain.ProcessItem, selectedIdx int)
 		} else if !strings.HasSuffix(p.CPU, "%") {
 			cpuDisplay = p.CPU + "%"
 		}
-		rowStr := fmt.Sprintf("%-10s %-12s %-10s %-10s %s",
-			p.PID,
-			truncateString(p.User, 10),
-			cpuDisplay,
-			p.Mem,
-			p.Command,
-		)
+		var row strings.Builder
+		row.Grow(t.width)
+		writePadded(&row, p.PID, 10)
+		row.WriteByte(' ')
+		writePaddedTrunc(&row, p.User, 12)
+		row.WriteByte(' ')
+		writePadded(&row, cpuDisplay, 10)
+		row.WriteByte(' ')
+		writePadded(&row, p.Mem, 10)
+		row.WriteByte(' ')
+		row.WriteString(p.Command)
 
+		rowStr := row.String()
 		if i == selectedIdx {
-			lines = append(lines, t.row(rowStr, true))
+			b.WriteString(t.row(rowStr, true))
 		} else {
-			lines = append(lines, t.row(rowStr, false))
+			b.WriteString(t.row(rowStr, false))
 		}
+		b.WriteByte('\n')
 	}
 
-	return strings.Join(lines, "\n")
+	return b.String()
 }
 
 func (t *TableView) RenderFiles(files []domain.FileItem, selectedIdx int, selected map[int]bool, paneWidth, maxLines int) string {
