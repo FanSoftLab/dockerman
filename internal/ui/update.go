@@ -229,70 +229,11 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		} else if len(c) > 0 {
 			cmds = append(cmds, c...)
 		}
-	case docker.LocalFilesLoadedMsg:
-		if msg.Err == nil {
-			m.localPath = msg.Path
-			m.localFiles = msg.Files
-		} else {
-			m.statusNotification = "Cannot list directory: " + msg.Err.Error()
-		}
-
-	case docker.VolumeBrowseMsg:
-		// The browser stays open on failure and explains why, instead of
-		// disappearing without a trace.
-		if msg.Err != nil {
-			m.volumeBrowseFiles = nil
-			m.volumeBrowseNote = msg.Err.Error()
-			m.statusNotification = "Volume browse failed: " + msg.Err.Error()
-		} else {
-			m.volumeBrowseName = msg.VolumeName
-			m.volumeBrowseMount = msg.MountPoint
-			m.volumeBrowseSub = msg.Sub
-			m.volumeBrowsePath = msg.DisplayPath
-			m.volumeBrowseFiles = msg.Files
-			m.volumeBrowseHelper = msg.ViaHelper
-			m.volumeBrowseNote = msg.Note
-			if m.volumeBrowseSel >= len(msg.Files) {
-				m.volumeBrowseSel = 0
-			}
-			if msg.ViaHelper {
-				m.statusNotification = "Volume " + msg.VolumeName + ": read-only listing via helper container"
-			}
-		}
-
-	case docker.ContainerFilesLoadedMsg:
-		if msg.Err == nil {
-			m.containerPath = msg.Path
-			m.containerFiles = msg.Files
-			if msg.ContainerID != "" {
-				m.containerFileCache[containerFileCacheKey(msg.ContainerID, msg.Path)] = msg.Files
-			}
-		}
-
-	case docker.FileContentLoadedMsg:
-		if msg.Err != nil {
-			m.statusNotification = "Error reading file: " + msg.Err.Error()
-			if m.volumeBrowseReturn {
-				m.volumeBrowseReturn = false
-				m.activeModal = domain.ModalVolumeBrowse
-			}
-		} else {
-			if m.activeModal == domain.ModalEditFile {
-				m.editFileForm.Content = msg.Content
-				if m.lastModalInit == domain.ModalEditFile {
-					m.modalTextArea.SetValue(msg.Content)
-				}
-			} else {
-				m.viewFileModal = domain.ViewFileModal{
-					FilePath: msg.FilePath,
-					Content:  msg.Content,
-				}
-				m.inspectViewport.SetContent(msg.Content)
-				m.inspectViewport.GotoTop()
-				m.activeModal = domain.ModalViewFile
-			}
-		}
-
+	case docker.LocalFilesLoadedMsg,
+		docker.VolumeBrowseMsg,
+		docker.ContainerFilesLoadedMsg,
+		docker.FileContentLoadedMsg:
+		cmds = append(cmds, m.handleFileBrowserMessages(msg)...)
 	case docker.InspectLoadedMsg:
 		if msg.Err != nil {
 			m.statusNotification = "Inspect failed: " + msg.Err.Error()
