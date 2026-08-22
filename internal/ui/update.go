@@ -516,34 +516,10 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case EnvFileLoadedMsg:
 		m.applyEnvFile(msg)
 
-	case docker.EventsStreamStartedMsg:
-		// Arm the listener here (rather than from a separate message) so there is
-		// no race between the stream opening and the first read.
-		if msg.Gen == m.eventStreamGen {
-			m.eventStreamCh = msg.Ch
-			cmds = append(cmds, m.dockerService.ReadEventsStreamCmd(msg.Ch, msg.Gen))
-		}
-
-	case docker.EventsStreamChunkMsg:
-		if msg.Gen == m.eventStreamGen {
-			if msg.Err != nil {
-				m.statusNotification = "Events error: " + msg.Err.Error()
-			} else if !m.eventPaused {
-				m.events = append(m.events, msg.Events...)
-				if len(m.events) > eventBufferCap {
-					m.events = m.events[len(m.events)-eventBufferCap:]
-				}
-				m.updateCounts()
-			}
-			if m.eventStreamCh != nil {
-				cmds = append(cmds, m.dockerService.ReadEventsStreamCmd(m.eventStreamCh, msg.Gen))
-			}
-		}
-
-	case docker.EventsStreamEndedMsg:
-		if msg.Gen == m.eventStreamGen {
-			m.eventStreamCh = nil
-		}
+	case docker.EventsStreamStartedMsg,
+		docker.EventsStreamChunkMsg,
+		docker.EventsStreamEndedMsg:
+		cmds = append(cmds, m.handleEventsMessages(msg)...)
 
 	case tea.KeyMsg:
 		if m.activeModal != domain.ModalNone {
