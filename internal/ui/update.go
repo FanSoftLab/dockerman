@@ -244,71 +244,16 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.updateCounts()
 		}
 
-	case docker.ContainerLogsLoadedMsg:
-		if msg.Err == nil {
-			m.activeLogs = msg.Logs
-			m.logLines = splitLogLines(msg.Logs)
-			m.setLogsContent()
+	case docker.ContainerLogsLoadedMsg,
+		docker.AllContainerLogsMsg,
+		docker.LogStreamStartedMsg,
+		docker.LogChunkMsg,
+		docker.LogStreamEndedMsg:
+		if stop, c := m.handleLogMessages(msg); stop {
+			return m, tea.Batch(append(cmds, c...)...)
+		} else if len(c) > 0 {
+			cmds = append(cmds, c...)
 		}
-
-	case docker.AllContainerLogsMsg:
-		if msg.Err != nil {
-			m.statusNotification = "All-container logs failed: " + msg.Err.Error()
-		} else {
-			m.logLines = msg.Lines
-			m.logCursorLine = 0
-			m.setLogsContent()
-			if m.logSearchQuery != "" {
-				m.recomputeLogSearch()
-			}
-		}
-
-	case docker.LogStreamStartedMsg:
-		m.logStreamCh = msg.Ch
-		m.logStreamContainer = msg.ContainerID
-		m.logGen = msg.Gen
-		m.logLines = nil
-		m.activeLogs = ""
-		m.setLogsContent()
-		cmds = append(cmds, listenLogStream(msg.Ch))
-
-	case docker.LogChunkMsg:
-		if msg.Gen != m.logGen {
-			return m, tea.Batch(cmds...)
-		}
-		if msg.Err != nil {
-			m.statusNotification = "Log stream error: " + msg.Err.Error()
-			return m, tea.Batch(cmds...)
-		}
-		m.logLines = append(m.logLines, msg.Lines...)
-		if len(m.logLines) > 5000 {
-			m.logLines = m.logLines[len(m.logLines)-5000:]
-		}
-		if m.logFilter.Paused {
-			// Paused freezes the visible buffer while the stream keeps
-			// accumulating, so resuming shows everything that arrived.
-			cmds = append(cmds, listenLogStream(m.logStreamCh))
-			return m, tea.Batch(cmds...)
-		}
-		m.refreshLogView()
-		if m.logSearchQuery != "" {
-			m.recomputeLogSearch()
-		}
-		// During initial load, don't auto-scroll to avoid flickering.
-		// After first chunk, enable follow if it was set.
-		wasInitialLoad := m.logInitialLoad
-		m.logInitialLoad = false
-		m.setLogsContent()
-		if wasInitialLoad && m.logFollow {
-			m.logsViewport.GotoBottom()
-		}
-		cmds = append(cmds, listenLogStream(m.logStreamCh))
-
-	case docker.LogStreamEndedMsg:
-		if msg.Gen == m.logGen {
-			m.logStreamCh = nil
-		}
-
 	case docker.ContainerStatsLoadedMsg:
 		if msg.Err == nil {
 			m.activeStats = msg.Stats
