@@ -1,5 +1,6 @@
 // modal_view.go
 package ui
+
 import "dockerman/internal/docker"
 import "dockerman/internal/domain"
 

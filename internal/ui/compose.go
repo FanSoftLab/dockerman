@@ -78,7 +78,7 @@ func (m *Model) renderComposeDetails(wsWidth int) string {
 	var totalMemLimit uint64
 	var totalNetRx uint64
 	var totalNetTx uint64
-	
+
 	// Build service stats map: service name -> stats (from first container of that service)
 	serviceStats := make(map[string]domain.ContainerRealtimeStats)
 	for _, c := range st.Containers {
@@ -88,7 +88,7 @@ func (m *Model) renderComposeDetails(wsWidth int) string {
 			totalMemLimit += stats.MemoryLimit
 			totalNetRx += stats.NetworkRx
 			totalNetTx += stats.NetworkTx
-			
+
 			// Map container to service (using the first container found for each service)
 			for _, svc := range st.Services {
 				if svc.Name == c.Labels["com.docker.compose.service"] || strings.HasPrefix(c.Name, st.Name+"-"+svc.Name) {

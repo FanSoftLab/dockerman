@@ -1,4 +1,5 @@
 package ui
+
 import "dockerman/internal/docker"
 import "dockerman/internal/domain"
 
@@ -305,7 +306,6 @@ func TestSanitizeImageRepo(t *testing.T) {
 		}
 	}
 }
-
 
 func TestComposeHealth(t *testing.T) {
 	cases := []struct {

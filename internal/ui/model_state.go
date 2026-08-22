@@ -94,17 +94,17 @@ type NetworkState struct {
 // the active tab and the loaded Configuration/Logs payloads for the selected
 // stack.
 type ComposeState struct {
-	compose               []domain.ComposeStackItem
-	composeServiceView    *domain.ComposeStackItem
-	composeServiceSel     int
-	composeTab            domain.ComposeTab
-	composeConfig         string
-	composeLogs           string
-	composeConfigLoaded   bool
-	composeLogsLoaded     bool
-	selectedComposeName   string
+	compose                []domain.ComposeStackItem
+	composeServiceView     *domain.ComposeStackItem
+	composeServiceSel      int
+	composeTab             domain.ComposeTab
+	composeConfig          string
+	composeLogs            string
+	composeConfigLoaded    bool
+	composeLogsLoaded      bool
+	selectedComposeName    string
 	composeInspectViewport viewport.Model
-	composeContainerStats map[string]domain.ContainerRealtimeStats // containerID -> stats
+	composeContainerStats  map[string]domain.ContainerRealtimeStats // containerID -> stats
 }
 
 // LogState holds the active container log stream/projection and its search,

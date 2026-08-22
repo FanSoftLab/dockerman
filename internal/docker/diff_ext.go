@@ -2,6 +2,7 @@
 // container file (or any two text blobs). The diff itself is pure so it can be
 // unit-tested without a Docker daemon.
 package docker
+
 import "dockerman/internal/domain"
 
 import (

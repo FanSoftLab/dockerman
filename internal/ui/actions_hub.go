@@ -1,4 +1,5 @@
 package ui
+
 import "dockerman/internal/domain"
 
 import (
@@ -121,6 +122,7 @@ func systemActionHub() []ActionEntry {
 		},
 	}
 }
+
 // actionsHubLines renders the System section's intent-based Actions list as
 // individual lines, together with a map of hub index -> line offset. The System
 // workspace is scrollable and clickable, so it needs to know exactly which line

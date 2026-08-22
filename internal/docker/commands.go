@@ -45,7 +45,6 @@ func sanitizeDockerLogs(data []byte) string {
 
 var logTimeRe = regexp.MustCompile(`^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d+Z?)\s*(.*)$`)
 
-
 func calculateCPUPercentUnix(v *types.StatsJSON) float64 {
 	var (
 		cpuPercent  = 0.0

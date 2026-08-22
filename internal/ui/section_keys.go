@@ -63,7 +63,6 @@ func (m *Model) composeKeys(key string) (tea.Cmd, bool) {
 	return nil, false
 }
 
-
 func (m *Model) containerKeys(key string) (tea.Cmd, bool) {
 	c := m.getSelectedContainer()
 	if c == nil {
@@ -129,7 +128,6 @@ func (m *Model) containerKeys(key string) (tea.Cmd, bool) {
 	return nil, false
 }
 
-
 func (m *Model) diagnosticsKeys(key string) (tea.Cmd, bool) {
 	if key == "enter" {
 		if m.selectedIdx >= 0 && m.selectedIdx < len(m.diagnosticActions) {
@@ -149,7 +147,6 @@ func (m *Model) diagnosticsKeys(key string) (tea.Cmd, bool) {
 	}
 	return nil, false
 }
-
 
 func (m *Model) eventsKeys(key string) (tea.Cmd, bool) {
 	switch key {
@@ -181,7 +178,6 @@ func (m *Model) eventsKeys(key string) (tea.Cmd, bool) {
 	}
 	return nil, false
 }
-
 
 func (m *Model) imageKeys(key string) (tea.Cmd, bool) {
 	var img *domain.ImageItem
@@ -255,7 +251,6 @@ func (m *Model) imageKeys(key string) (tea.Cmd, bool) {
 	return nil, false
 }
 
-
 func (m *Model) networkKeys(key string) (tea.Cmd, bool) {
 	if key != "t" || m.selectedIdx >= len(m.networks) {
 		return nil, false
@@ -267,7 +262,6 @@ func (m *Model) networkKeys(key string) (tea.Cmd, bool) {
 		m.dockerService.NetworkConnectivityCmd(net.Name, ""),
 	), true
 }
-
 
 func (m *Model) volumeKeys(key string) (tea.Cmd, bool) {
 	if key == "o" {
@@ -317,7 +311,6 @@ func (m *Model) volumeKeys(key string) (tea.Cmd, bool) {
 	}
 	return nil, false
 }
-
 
 func (m *Model) handleSectionKeys(key string) (tea.Cmd, bool) {
 	switch m.currentSection {

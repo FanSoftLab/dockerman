@@ -1,6 +1,7 @@
 // modal_view_diff_env.go — renderers for the Wave 2 modals: the read-only file
 // diff (2.2) and the environment manager (2.3).
 package ui
+
 import "dockerman/internal/docker"
 
 import (

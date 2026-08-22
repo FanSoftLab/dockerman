@@ -7,6 +7,7 @@
 // mode, where a transient `alpine` container mounts the volume read-only and
 // the contents are listed and read through it.
 package ui
+
 import "dockerman/internal/domain"
 
 import "dockerman/internal/docker"

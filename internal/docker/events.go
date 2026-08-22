@@ -1,4 +1,5 @@
 package docker
+
 import "dockerman/internal/domain"
 
 import (
@@ -123,7 +124,6 @@ func (d *DockerService) ReadEventsStreamCmd(ch <-chan domain.DockerEvent, gen in
 		return EventsStreamChunkMsg{Events: batch, Gen: gen}
 	}
 }
-
 
 // EventsFilterOpts is the live filter applied to the events stream, mapped onto
 // docker's events filters by Model.buildEventsOptions.

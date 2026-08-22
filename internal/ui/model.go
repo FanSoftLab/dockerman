@@ -1,5 +1,6 @@
 // model.go
 package ui
+
 import "dockerman/internal/docker"
 import "dockerman/internal/domain"
 
@@ -8,10 +9,10 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
-	"regexp"
 	"time"
 
 	"github.com/charmbracelet/bubbles/key"
@@ -2893,8 +2894,8 @@ func (m *Model) executeConfirmAction() tea.Cmd {
 	case domain.ActionRestartAll:
 		cmds = append(cmds, m.startOp("Restarting all containers"))
 		cmds = append(cmds, m.dockerService.RestartAllContainersCmd())
-	
-		case domain.ActionPruneOrphanVolumes:
+
+	case domain.ActionPruneOrphanVolumes:
 		cmds = append(cmds, m.startOp("Pruning orphan volumes"))
 		cmds = append(cmds, m.dockerService.PruneOrphanVolumesCmd())
 
@@ -2924,7 +2925,7 @@ func (m *Model) executeConfirmAction() tea.Cmd {
 		cmds = append(cmds, m.dockerService.ContainerExportCmd(m.confirmData.TargetID, path))
 
 	// --- Phase 1 image lifecycle ---
-	
+
 	case domain.ActionRemoveDangling:
 		cmds = append(cmds, m.startOp("Removing dangling images"))
 		cmds = append(cmds, m.dockerService.RemoveDanglingCmd())
@@ -5806,7 +5807,6 @@ func (m *Model) buildEventsOptions() types.EventsOptions {
 	return types.EventsOptions{Filters: args}
 }
 
-
 func (m *Model) stopEventStream() {
 	if m.eventStopCh != nil {
 		close(m.eventStopCh)
@@ -5932,7 +5932,6 @@ func (m *Model) renderResourceAlerts() string {
 	return m.styles.TableHeader.Render("RESOURCE ALERTS") + "\n  " + strings.Join(badges, "\n  ")
 }
 
-
 func (m *Model) recordContainerSample(containerID string, st domain.ContainerRealtimeStats) {
 	if containerID == "" {
 		return
@@ -5970,7 +5969,6 @@ func (m *Model) currentResourceSample() domain.ResourceSample {
 	}
 	return s
 }
-
 
 func (m *Model) applyEnvFile(msg EnvFileLoadedMsg) {
 	s := &m.envManager
@@ -6626,7 +6624,6 @@ func imageDetailText(d domain.ImageDetail) string {
 	return b.String()
 }
 
-
 const (
 	saveKindLogs   = ""
 	saveKindEnv    = "env"
@@ -6654,7 +6651,6 @@ func riskBadgeText(risk domain.RiskLevel) string {
 	return lipgloss.NewStyle().Foreground(riskColor(risk)).Render(risk.Badge())
 }
 
-
 func sparkWidth(width int) int {
 	sw := width - 58
 	if sw < 12 {
@@ -6665,7 +6661,6 @@ func sparkWidth(width int) int {
 	}
 	return sw
 }
-
 
 func formatAvgPct(a domain.ResourceAverages, value float64) string {
 	if value == 0 {
@@ -6699,15 +6694,15 @@ func aggregateLine(samples []domain.ResourceSample, now time.Time, pick func(dom
 
 func diagnosticActionCopy(kind domain.ActionType, du domain.DiskUsageInfo) (frees, keeps string) {
 	switch kind {
-		case domain.ActionRemoveImage:
+	case domain.ActionRemoveImage:
 		return "unused images", "running containers' images"
 	case domain.ActionPruneBuildxSourceCache:
 		return "buildx source cache", "buildx cache"
 	case domain.ActionPruneBuildxAll:
 		return "all buildx cache", "buildx cache metadata"
-		case domain.ActionPruneOrphanVolumes:
+	case domain.ActionPruneOrphanVolumes:
 		return "orphan volumes", "volumes in use"
-		case domain.ActionRestartAll:
+	case domain.ActionRestartAll:
 		return "none", "all containers"
 	case domain.ActionUpdateImage:
 		return "old image layers", "current image layers"
@@ -6736,9 +6731,7 @@ func sanitizeImageRepo(name string) string {
 	return name
 }
 
-
 // ---- helpers ----
-
 
 func envVarsToStrings(vars []EnvVar) []string {
 	out := make([]string, len(vars))

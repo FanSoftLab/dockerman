@@ -1,6 +1,7 @@
 // history_test.go — unit tests for the pure  logic: the file
 // diff, the environment manager comparisons and the resource-history ring.
 package ui
+
 import "dockerman/internal/docker"
 import "dockerman/internal/domain"
 

@@ -1,4 +1,5 @@
 package ui
+
 import "dockerman/internal/domain"
 
 import (
