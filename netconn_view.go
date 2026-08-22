@@ -298,9 +298,9 @@ func (m *Model) renderNetConnPanel(width, height int) string {
 
 	switch {
 	case m.netConnFilterMode:
-		b.WriteString(m.styles.AccentText.Render("FILTER: " + m.netConnFilterInput + "_"))
+		b.WriteString(m.styles.MutedText.Render("FILTER: " + m.netConnFilterInput + "_"))
 	case m.netConnSearchMode:
-		b.WriteString(m.styles.AccentText.Render("SEARCH: " + m.netConnSearchInput + "_"))
+		b.WriteString(m.styles.MutedText.Render("SEARCH: " + m.netConnSearchInput + "_"))
 	default:
 		hint := "[/] search  [n/N] jump  [f] filter  [s] state  [esc] clear"
 		state := ""

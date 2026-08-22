@@ -5159,25 +5159,25 @@ func (m *Model) workspaceContextMenu() string {
 	case SectionContainers:
 		return m.renderContainerContextMenu()
 	case SectionImages:
-		return m.styles.AccentText.Render(
+		return m.styles.MutedText.Render(
 			"Actions: [i] Inspect | [D] Detail | [h] History | [l] Layers | [c] Containers | [u] Update | [t] Tag\n" +
 				"         [p] Pull | [P] Push | [S] Search | [s] Save | [d] Remove | [X] Dangling | [Z] Unused | [Enter] Run")
 	case SectionNetworks:
-		return m.styles.AccentText.Render("Actions: [c] Create | [d] Remove | [i] Inspect | [t] Connectivity Test")
+		return m.styles.MutedText.Render("Actions: [c] Create | [d] Remove | [i] Inspect | [t] Connectivity Test")
 	case SectionVolumes:
-		return m.styles.AccentText.Render(
+		return m.styles.MutedText.Render(
 			"Actions: [c] Create | [d] Remove | [i] Inspect | [o] Orphan Volumes | [b] Browse files\n" +
 				"         [B] Backup | [Z] Restore | [X] Export")
 	case SectionCompose:
-		return m.styles.AccentText.Render(
+		return m.styles.MutedText.Render(
 			"Actions: [Enter] Inspect | [v] Services | [u] Up | [d] Down | [R] Restart | [s] Scale | [l] Logs\n" +
 				"         [w] Recreate | [p] Pull | [b] Build | [U] Update | [W] Watch")
 	case SectionSystem:
 		return m.systemContextMenu()
 	case SectionDiagnostics:
-		return m.styles.AccentText.Render("Actions: [up/down] Select | [Enter] Run | [r/g] Generate Report | [i] View Report")
+		return m.styles.MutedText.Render("Actions: [up/down] Select | [Enter] Run | [r/g] Generate Report | [i] View Report")
 	case SectionEvents:
-		return m.styles.AccentText.Render("Actions: [space] Pause/Resume | [c] Clear | [f] Filter")
+		return m.styles.MutedText.Render("Actions: [space] Pause/Resume | [c] Clear | [f] Filter")
 	}
 	return ""
 }
@@ -5208,23 +5208,23 @@ func (m *Model) workspaceBody() string {
 func (m *Model) renderContainerContextMenu() string {
 	switch m.currentTab {
 	case TabDetails:
-		return m.styles.AccentText.Render(
+		return m.styles.MutedText.Render(
 			"Actions: [o] Select | [c] Run | [s] Start | [t] Stop | [R] Restart | [p] Pause | [u] Unpause | [e] Shell\n" +
 				"         [l] Limits/Policy | [m] Rename | [C] Commit | [y] Clone | [w] Recreate | [E] Export | [T] Connectivity | [d] Remove | [i] Inspect")
 	case TabLogs:
-		return m.styles.AccentText.Render(
+		return m.styles.MutedText.Render(
 			"Actions: [o] Select | [f] Follow | [g] Goto | [/] Search | [n/N] Next/Prev | [d] Save | [F] Filter\n" +
 				"         [p] Pause | [C] Clear | [J] JSON | [T] Timestamps | [D] Dim non-match | [A] All containers")
 	case TabTop:
-		return m.styles.AccentText.Render("Actions: [o] Select Container | [x] Kill Process | [↑/↓] Select Process")
+		return m.styles.MutedText.Render("Actions: [o] Select Container | [x] Kill Process | [↑/↓] Select Process")
 	case TabFiles:
-		return m.styles.AccentText.Render(
+		return m.styles.MutedText.Render(
 			"Actions: [o] Select Container | [Tab] Switch Pane | [Enter] Open | [Space] Select | [c] Copy | [v] View | [e] Edit\n" +
 				"         [m] Move/Rename | [x] Delete | [D] Diff local ↔ container")
 	case TabEnv:
-		return m.styles.AccentText.Render("Actions: [o] Select Container | [e] Env Manager | [h] Show/hide secrets | [s] Export .env")
+		return m.styles.MutedText.Render("Actions: [o] Select Container | [e] Env Manager | [h] Show/hide secrets | [s] Export .env")
 	case TabDiagnostics:
-		return m.styles.AccentText.Render(
+		return m.styles.MutedText.Render(
 			"Actions: [o] Select Container | [ctrl+r] Refresh | [↑/↓ PgUp/PgDn Home/End] Sockets | [/] Search\n" +
 				"         [n/N] Jump | [f] Filter (state:listen port:5432 addr:172.17) | [s] State | [esc] Clear")
 	default:
@@ -5657,7 +5657,7 @@ func (m *Model) moveSystemHubSelection(delta int) {
 // and systemScrollRows measures it, so the scroll budget can never disagree
 // with what is actually drawn.
 func (m *Model) systemContextMenu() string {
-	return m.styles.AccentText.Render(
+	return m.styles.MutedText.Render(
 		"Actions:\n" +
 			"  [j/k] select action   [Enter]/click launch   [up/down PgUp/PgDn Home/End] or wheel scroll\n" +
 			"  [c] Disk Cleanup (Moderate)        [p] Prune Docker (Safe) - keeps volumes\n" +

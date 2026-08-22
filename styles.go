@@ -4,35 +4,44 @@ package main
 import "github.com/charmbracelet/lipgloss"
 
 const (
-	ColorActiveBorder     = lipgloss.Color("#8B6DF0")
-	ColorRunning          = lipgloss.Color("#3CE6A0")
-	ColorWarning          = lipgloss.Color("#FFC83D")
-	ColorStopped          = lipgloss.Color("#FF6B61")
-	ColorAccent           = lipgloss.Color("#5CF0E6")
-	ColorDir              = lipgloss.Color("#8AB4E8")
-	ColorMuted            = lipgloss.Color("#9AA0B5")
-	ColorFieldKey         = lipgloss.Color("#B9C0D6")
-	ColorFieldValue       = lipgloss.Color("#FFFFFF")
-	ColorText             = lipgloss.Color("#F5F7FF")
+	// Accent — the single accent color (soft violet). Reserved for focused/active
+	// chrome, the active tab, the primary CTA, and one key metric.
+	ColorActiveBorder = lipgloss.Color("#8B6DF0")
+	ColorAccent       = lipgloss.Color("#8B6DF0")
+	ColorDanger       = lipgloss.Color("#CC615E")
+
+	// Monochrome scale (grays) — canvas, text, hairline borders, subtle surfaces.
+	ColorText             = lipgloss.Color("#E7E9F2")
+	ColorMuted            = lipgloss.Color("#969CAE")
+	ColorFieldKey         = lipgloss.Color("#AEB4C7")
+	ColorFieldValue       = lipgloss.Color("#E7E9F2")
 	ColorBgDark           = lipgloss.Color("#0E0F14")
-	ColorSelectedBg       = lipgloss.Color("#3A2F5C")
-	ColorModalBg          = lipgloss.Color("#1B1826")
-	ColorModalDangerBg    = lipgloss.Color("#4A1818")
-	ColorButtonBg         = lipgloss.Color("#322B4A")
+	ColorBorder           = lipgloss.Color("#262A33")
+	ColorAccentSoft       = lipgloss.Color("#241F33")
+	ColorSelectedBg       = lipgloss.Color("#241F33")
+	ColorModalBg          = lipgloss.Color("#17181F")
+	ColorModalDangerBg    = lipgloss.Color("#241617")
+	ColorButtonBg         = lipgloss.Color("#1E1F27")
 	ColorButtonActiveBg   = lipgloss.Color("#8B6DF0")
-	ColorButtonText       = lipgloss.Color("#D7D2E8")
+	ColorButtonText       = lipgloss.Color("#C9CEDC")
 	ColorButtonActiveText = lipgloss.Color("#0E0B14")
 
-	// Log colors
-	ColorLogTime  = lipgloss.Color("#5CF0E6")
-	ColorLogError = lipgloss.Color("#FF6B61")
-	ColorLogWarn  = lipgloss.Color("#FFC83D")
-	ColorLogInfo  = lipgloss.Color("#3CE6A0")
-	ColorLogDebug = lipgloss.Color("#A98BF0")
-	ColorSearchBg = lipgloss.Color("#5A4700")
-	ColorSearchFg = lipgloss.Color("#FFE680")
-	ColorCursorBg = lipgloss.Color("#2A4D75")
-	ColorCursorFg = lipgloss.Color("#9FE3FF")
+	// Semantic status colors — restrained and desaturated (functional, not decorative).
+	ColorRunning = lipgloss.Color("#4FAE86")
+	ColorStopped = lipgloss.Color("#CC615E")
+	ColorWarning = lipgloss.Color("#D6A241")
+	ColorDir     = lipgloss.Color("#7E90B4")
+
+	// Log colors — default info/debug are muted gray, not color.
+	ColorLogTime  = lipgloss.Color("#6E7488")
+	ColorLogError = lipgloss.Color("#CC615E")
+	ColorLogWarn  = lipgloss.Color("#D6A241")
+	ColorLogInfo  = lipgloss.Color("#969CAE")
+	ColorLogDebug = lipgloss.Color("#6E7488")
+	ColorSearchBg = lipgloss.Color("#3A2F12")
+	ColorSearchFg = lipgloss.Color("#E6C982")
+	ColorCursorBg = lipgloss.Color("#22323F")
+	ColorCursorFg = lipgloss.Color("#A9D8E8")
 )
 
 type Styles struct {
@@ -82,7 +91,6 @@ type Styles struct {
 func DefaultStyles() Styles {
 	return Styles{
 		Header: lipgloss.NewStyle().
-			Bold(true).
 			Foreground(ColorText).
 			Background(ColorBgDark).
 			Padding(0, 1),
@@ -93,34 +101,32 @@ func DefaultStyles() Styles {
 			Padding(0, 1),
 
 		Progress: lipgloss.NewStyle().
-			Foreground(ColorAccent).
-			Bold(true),
+			Foreground(ColorAccent),
 
 		Sidebar: lipgloss.NewStyle().
-			Border(lipgloss.RoundedBorder()).
-			BorderForeground(ColorMuted).
+			Border(lipgloss.NormalBorder()).
+			BorderForeground(ColorBorder).
 			Padding(0, 1),
 
 		SidebarFocused: lipgloss.NewStyle().
-			Border(lipgloss.RoundedBorder()).
+			Border(lipgloss.NormalBorder()).
 			BorderForeground(ColorActiveBorder).
 			Padding(0, 1),
 
 		SidebarActive: lipgloss.NewStyle().
-			Bold(true).
 			Foreground(ColorAccent).
-			Background(lipgloss.Color("#2A2438")),
+			Background(ColorAccentSoft),
 
 		SidebarItem: lipgloss.NewStyle().
 			Foreground(ColorText),
 
 		Workspace: lipgloss.NewStyle().
-			Border(lipgloss.RoundedBorder()).
-			BorderForeground(ColorMuted).
+			Border(lipgloss.NormalBorder()).
+			BorderForeground(ColorBorder).
 			Padding(0, 1),
 
 		WorkspaceFocused: lipgloss.NewStyle().
-			Border(lipgloss.RoundedBorder()).
+			Border(lipgloss.NormalBorder()).
 			BorderForeground(ColorActiveBorder).
 			Padding(0, 1),
 
@@ -128,9 +134,8 @@ func DefaultStyles() Styles {
 			MarginBottom(1),
 
 		TabActive: lipgloss.NewStyle().
-			Bold(true).
 			Foreground(ColorAccent).
-			Background(lipgloss.Color("#3A2F5C")).
+			Background(ColorAccentSoft).
 			Padding(0, 1),
 
 		TabInactive: lipgloss.NewStyle().
@@ -138,29 +143,27 @@ func DefaultStyles() Styles {
 			Padding(0, 1),
 
 		TableHeader: lipgloss.NewStyle().
-			Bold(true).
-			Foreground(ColorAccent).
+			Foreground(ColorMuted).
 			Border(lipgloss.NormalBorder(), false, false, true, false).
-			BorderForeground(ColorMuted),
+			BorderForeground(ColorBorder),
 
 		TableRow: lipgloss.NewStyle().
 			Foreground(ColorText),
 
 		TableRowSelected: lipgloss.NewStyle().
-			Bold(true).
 			Foreground(ColorText).
 			Background(ColorSelectedBg),
 
 		ModalBox: lipgloss.NewStyle().
-			Border(lipgloss.DoubleBorder()).
+			Border(lipgloss.NormalBorder()).
 			BorderForeground(ColorActiveBorder).
 			Background(ColorModalBg).
 			Padding(1, 2),
 
 		ModalDangerBox: lipgloss.NewStyle().
-			Border(lipgloss.DoubleBorder()).
-			BorderForeground(ColorStopped).
-			Background(lipgloss.Color("#4A181C")).
+			Border(lipgloss.NormalBorder()).
+			BorderForeground(ColorDanger).
+			Background(ColorModalDangerBg).
 			Padding(1, 2),
 
 		LogsBox: lipgloss.NewStyle().
@@ -173,49 +176,47 @@ func DefaultStyles() Styles {
 		AccentText:    lipgloss.NewStyle().Foreground(ColorAccent),
 		CleanText:     lipgloss.NewStyle().Foreground(ColorText),
 		FieldKey:      lipgloss.NewStyle().Foreground(ColorFieldKey),
-		FieldValue:    lipgloss.NewStyle().Foreground(ColorFieldValue).Bold(true),
+		FieldValue:    lipgloss.NewStyle().Foreground(ColorFieldValue),
 
 		Button: lipgloss.NewStyle().
 			Foreground(ColorButtonText).
 			Background(ColorButtonBg).
-			Padding(0, 2).
-			Border(lipgloss.RoundedBorder()).
-			BorderForeground(ColorMuted),
+			Padding(0, 1).
+			Border(lipgloss.NormalBorder()).
+			BorderForeground(ColorBorder),
 		ButtonActive: lipgloss.NewStyle().
 			Bold(true).
 			Foreground(ColorButtonActiveText).
 			Background(ColorButtonActiveBg).
-			Padding(0, 2).
-			Border(lipgloss.RoundedBorder()).
+			Padding(0, 1).
+			Border(lipgloss.NormalBorder()).
 			BorderForeground(ColorButtonActiveBg),
 
 		KeyHint: lipgloss.NewStyle().
-			Bold(true).
-			Foreground(ColorAccent),
+			Foreground(ColorMuted),
 
 		FileDir: lipgloss.NewStyle().
-			Foreground(ColorDir).
-			Bold(true),
+			Foreground(ColorDir),
 		FileRegular: lipgloss.NewStyle().
 			Foreground(ColorText),
 
 		LogTime:      lipgloss.NewStyle().Foreground(ColorLogTime),
-		LogError:     lipgloss.NewStyle().Foreground(ColorLogError).Bold(true),
-		LogWarn:      lipgloss.NewStyle().Foreground(ColorLogWarn).Bold(true),
+		LogError:     lipgloss.NewStyle().Foreground(ColorLogError),
+		LogWarn:      lipgloss.NewStyle().Foreground(ColorLogWarn),
 		LogInfo:      lipgloss.NewStyle().Foreground(ColorLogInfo),
 		LogDebug:     lipgloss.NewStyle().Foreground(ColorLogDebug),
 		LogGutter:    lipgloss.NewStyle().Foreground(ColorMuted).Width(6).Align(lipgloss.Right),
-		LogSearchHit: lipgloss.NewStyle().Foreground(ColorSearchFg).Background(ColorSearchBg).Bold(true),
-		LogCursor:    lipgloss.NewStyle().Foreground(ColorCursorFg).Background(ColorCursorBg).Bold(true),
+		LogSearchHit: lipgloss.NewStyle().Foreground(ColorSearchFg).Background(ColorSearchBg),
+		LogCursor:    lipgloss.NewStyle().Foreground(ColorCursorFg).Background(ColorCursorBg),
 
 		ActivePane: lipgloss.NewStyle().
-			Border(lipgloss.RoundedBorder()).
+			Border(lipgloss.NormalBorder()).
 			BorderForeground(ColorActiveBorder).
 			Padding(0, 1),
 
 		InactivePane: lipgloss.NewStyle().
-			Border(lipgloss.RoundedBorder()).
-			BorderForeground(ColorMuted).
+			Border(lipgloss.NormalBorder()).
+			BorderForeground(ColorBorder).
 			Padding(0, 1),
 	}
 }
