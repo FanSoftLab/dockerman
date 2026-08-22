@@ -1341,7 +1341,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		// claim (section, tab, key) combinations the switch below leaves
 		// unhandled.
 		if m.currentFocus != domain.FocusSidebar {
-			if cmd, handled := m.handleWave2Keys(msg.String()); handled {
+			if cmd, handled := m.handleContainerToolKeys(msg.String()); handled {
 				if cmd != nil {
 					cmds = append(cmds, cmd)
 				}
@@ -1352,7 +1352,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		// Phase 1 shortcuts are dispatched first, but only claim (section, tab,
 		// key) combinations that the switch below leaves unhandled.
 		if m.currentFocus != domain.FocusSidebar {
-			if cmd, handled := m.handlePhase1Keys(msg.String()); handled {
+			if cmd, handled := m.handleSectionKeys(msg.String()); handled {
 				if cmd != nil {
 					cmds = append(cmds, cmd)
 				}
@@ -6148,7 +6148,7 @@ func (m *Model) handleEnvManagerKeys(msg tea.KeyMsg) tea.Cmd {
 	return nil
 }
 
-func (m *Model) handleWave2Keys(key string) (tea.Cmd, bool) {
+func (m *Model) handleContainerToolKeys(key string) (tea.Cmd, bool) {
 	if m.currentSection != domain.SectionContainers {
 		return nil, false
 	}
@@ -6486,307 +6486,6 @@ func (m *Model) openVolumeBrowse(name string) tea.Cmd {
 	return m.dockerService.VolumeBrowseCmd(name, "")
 }
 
-func (m *Model) composeKeys(key string) (tea.Cmd, bool) {
-	if m.selectedIdx >= len(m.compose) {
-		return nil, false
-	}
-	st := m.compose[m.selectedIdx]
-	confirm := func(title, msg string, action domain.ActionType, risk domain.RiskLevel, frees, keeps string) (tea.Cmd, bool) {
-		m.confirmData = domain.ConfirmModalData{
-			Title: title, Message: msg, Action: action,
-			TargetID: st.Name, TargetName: st.Name, ConfigPath: st.ConfigPath,
-			IsDangerous: risk == domain.RiskAggressive,
-			Risk:        risk, ShowRisk: true,
-			WhatFrees: frees, WhatKeeps: keeps,
-		}
-		m.activeModal = domain.ModalConfirm
-		return nil, true
-	}
-	switch key {
-	case "v":
-		stack := st
-		m.composeServiceView = &stack
-		m.composeServiceSel = 0
-		m.activeModal = domain.ModalComposeService
-		return nil, true
-	case "w":
-		return confirm("Recreate Compose Stack", "Run `compose down` followed by `compose up -d`.",
-			domain.ActionComposeRecreate, domain.RiskAggressive,
-			"Containers are removed and re-created; unnamed data is lost.",
-			"Named volumes and images defined by the stack.")
-	case "p":
-		return confirm("Pull Compose Images", "Run `compose pull` for every service.",
-			domain.ActionComposePull, domain.RiskSafe,
-			"Nothing — only newer image layers are downloaded.",
-			"All running containers and volumes.")
-	case "b":
-		return confirm("Build Compose Stack", "Run `compose build` for every service with a build context.",
-			domain.ActionComposeBuild, domain.RiskSafe,
-			"Nothing — images are rebuilt.",
-			"Running containers keep their current image until re-created.")
-	case "U":
-		return confirm("Update Compose Stack", "Run `compose pull` then `compose up -d` to roll out newer images.",
-			domain.ActionComposeUpdate, domain.RiskModerate,
-			"Old containers are replaced by ones based on the new images.",
-			"Named volumes and their data.")
-	case "W":
-		return confirm("Compose Watch", "Start `compose watch` and capture its first output.",
-			domain.ActionComposeWatch, domain.RiskSafe,
-			"Nothing — watch only rebuilds/syncs on file changes.",
-			"Everything.")
-	}
-	return nil, false
-}
-
-func (m *Model) containerKeys(key string) (tea.Cmd, bool) {
-	c := m.getSelectedContainer()
-	if c == nil {
-		return nil, false
-	}
-	confirm := func(title, msg string, action domain.ActionType, risk domain.RiskLevel) (tea.Cmd, bool) {
-		m.confirmData = domain.ConfirmModalData{
-			Title:       title,
-			Message:     msg,
-			Action:      action,
-			TargetID:    c.ID,
-			TargetName:  c.Name,
-			IsDangerous: risk == domain.RiskAggressive,
-			Risk:        risk,
-			ShowRisk:    true,
-		}
-		m.activeModal = domain.ModalConfirm
-		return nil, true
-	}
-
-	switch key {
-	case "p":
-		return confirm("Pause Container", "Freeze all processes in this container (state is kept).",
-			domain.ActionPauseContainer, domain.RiskSafe)
-	case "u":
-		return confirm("Unpause Container", "Resume the frozen processes in this container.",
-			domain.ActionUnpauseContainer, domain.RiskSafe)
-	case "w":
-		return confirm("Recreate Container",
-			"Stop, remove and re-create this container from its current spec. Anonymous data outside volumes is lost.",
-			domain.ActionRecreateContainer, domain.RiskAggressive)
-	case "E":
-		return confirm("Export Container", "Write the container filesystem to a tar archive in your home directory.",
-			domain.ActionExportContainer, domain.RiskSafe)
-	case "m":
-		m.renameForm = domain.RenameContainerForm{ContainerID: c.ID, OldName: c.Name, NewName: c.Name}
-		m.formActiveField = 0
-		m.activeModal = domain.ModalRenameContainer
-		return nil, true
-	case "C":
-		m.commitForm = domain.CommitContainerForm{
-			ContainerID:   c.ID,
-			ContainerName: c.Name,
-			Repository:    sanitizeImageRepo(c.Name),
-			Tag:           "latest",
-		}
-		m.formActiveField = 0
-		m.activeModal = domain.ModalCommitContainer
-		return nil, true
-	case "y":
-		return tea.Batch(
-			m.startOp("Cloning container "+c.Name),
-			m.dockerService.ContainerCloneCmd(c.ID),
-		), true
-	case "T":
-		// Connectivity test using this container as the probe source; the
-		// network is taken from the container's first attachment.
-		return tea.Batch(
-			m.startOp("Testing connectivity from "+c.Name),
-			m.dockerService.NetworkConnectivityCmd(m.primaryNetworkFor(c), c.Name),
-		), true
-	}
-	return nil, false
-}
-
-func (m *Model) diagnosticsKeys(key string) (tea.Cmd, bool) {
-	if key == "enter" {
-		if m.selectedIdx >= 0 && m.selectedIdx < len(m.diagnosticActions) {
-			return m.runDiagnosticAction(m.diagnosticActions[m.selectedIdx]), true
-		}
-		return nil, true
-	}
-	if key == "i" && m.diagnosticReport.Body != "" {
-		m.activeModal = domain.ModalDiagnosticReport
-		return nil, true
-	}
-	// Every hub entry keeps its own letter as a quick-access shortcut.
-	for _, a := range m.diagnosticActions {
-		if a.Key == key {
-			return m.runDiagnosticAction(a), true
-		}
-	}
-	return nil, false
-}
-
-func (m *Model) eventsKeys(key string) (tea.Cmd, bool) {
-	switch key {
-	case " ":
-		m.eventPaused = !m.eventPaused
-		if m.eventPaused {
-			m.statusNotification = "Event stream paused"
-		} else {
-			m.statusNotification = "Event stream resumed"
-		}
-		return nil, true
-	case "c":
-		m.events = nil
-		m.selectedIdx = 0
-		m.updateCounts()
-		return nil, true
-	case "f":
-		m.eventsFilterForm = domain.EventsFilterForm{
-			Container: m.eventFilterOpts.Container,
-			Image:     m.eventFilterOpts.Image,
-			Network:   m.eventFilterOpts.Network,
-			Volume:    m.eventFilterOpts.Volume,
-			Service:   m.eventFilterOpts.Service,
-			Type:      m.eventFilterOpts.Type,
-		}
-		m.formActiveField = 0
-		m.activeModal = domain.ModalEventsFilter
-		return nil, true
-	}
-	return nil, false
-}
-
-func (m *Model) imageKeys(key string) (tea.Cmd, bool) {
-	var img *domain.ImageItem
-	if m.selectedIdx >= 0 && m.selectedIdx < len(m.images) {
-		img = &m.images[m.selectedIdx]
-	}
-
-	switch key {
-	case "S":
-		m.imageSearchForm = domain.ImageSearchForm{}
-		m.imageSearchResults = nil
-		m.imageSearchSel = 0
-		m.formActiveField = 0
-		m.activeModal = domain.ModalImageSearch
-		return nil, true
-	case "X":
-		m.confirmData = domain.ConfirmModalData{
-			Title: "Remove Dangling Images", Message: "Remove all untagged (dangling) image layers.",
-			Action: domain.ActionRemoveDangling, TargetID: "dangling", TargetName: "Dangling images",
-			Risk: domain.RiskSafe, ShowRisk: true,
-			WhatFrees: "Untagged intermediate layers left behind by builds.",
-			WhatKeeps: "Every tagged image and all containers.",
-		}
-		m.activeModal = domain.ModalConfirm
-		return nil, true
-	case "Z":
-		m.confirmData = domain.ConfirmModalData{
-			Title: "Remove Unused Images", Message: "Remove every image not used by a container.",
-			Action: domain.ActionRemoveUnused, TargetID: "unused", TargetName: "Unused images",
-			IsDangerous: true, Risk: domain.RiskModerate, ShowRisk: true,
-			WhatFrees: "Images no container references (they can be pulled again).",
-			WhatKeeps: "Images used by existing containers, and all volumes.",
-		}
-		m.activeModal = domain.ModalConfirm
-		return nil, true
-	}
-
-	if img == nil {
-		return nil, false
-	}
-	switch key {
-	case "h":
-		return m.dockerService.ImageHistoryCmd(img.ID, false), true
-	case "l":
-		return m.dockerService.ImageLayersCmd(img.ID), true
-	case "c":
-		return m.dockerService.ContainersUsingImageCmd(img.ID, false), true
-	case "D":
-		return m.dockerService.ImageDetailCmd(img.ID, img.Tag, false), true
-	case "t":
-		m.imageTagForm = domain.ImageTagForm{SourceID: img.ID, SourceTag: img.Tag, Target: img.Tag}
-		m.formActiveField = 0
-		m.activeModal = domain.ModalImageTag
-		return nil, true
-	case "P":
-		m.imagePushForm = domain.ImagePushForm{Reference: img.Tag}
-		m.formActiveField = 0
-		m.activeModal = domain.ModalImagePush
-		return nil, true
-	case "u":
-		m.confirmData = domain.ConfirmModalData{
-			Title: "Update Image", Message: "Re-pull this image's repository to get the latest build.",
-			Action: domain.ActionUpdateImage, TargetID: img.ID, TargetName: img.Tag,
-			Risk: domain.RiskSafe, ShowRisk: true,
-			WhatFrees: "Nothing is deleted; a newer layer set is downloaded.",
-			WhatKeeps: "Running containers keep using the image they started from.",
-		}
-		m.activeModal = domain.ModalConfirm
-		return nil, true
-	}
-	return nil, false
-}
-
-func (m *Model) networkKeys(key string) (tea.Cmd, bool) {
-	if key != "t" || m.selectedIdx >= len(m.networks) {
-		return nil, false
-	}
-	net := m.networks[m.selectedIdx]
-	// The source container is auto-selected from the network's members.
-	return tea.Batch(
-		m.startOp("Testing connectivity on "+net.Name),
-		m.dockerService.NetworkConnectivityCmd(net.Name, ""),
-	), true
-}
-
-func (m *Model) volumeKeys(key string) (tea.Cmd, bool) {
-	if key == "o" {
-		m.openOrphanVolumesModal()
-		return nil, true
-	}
-	if m.selectedIdx >= len(m.volumes) {
-		return nil, false
-	}
-	vol := m.volumes[m.selectedIdx]
-	switch key {
-	case "b":
-		return m.openVolumeBrowse(vol.Name), true
-	case "B":
-		m.confirmData = domain.ConfirmModalData{
-			Title:      "Backup Volume",
-			Message:    "Archive this volume to ~/<volume>.tar.gz using a transient alpine container.",
-			Action:     domain.ActionBackupVolume,
-			TargetID:   vol.Name,
-			TargetName: vol.Name,
-			Risk:       domain.RiskSafe, ShowRisk: true,
-			WhatFrees: "Nothing — this only writes a tar.gz copy.",
-			WhatKeeps: "The volume and its data are untouched.",
-		}
-		m.activeModal = domain.ModalConfirm
-		return nil, true
-	case "Z":
-		m.confirmData = domain.ConfirmModalData{
-			Title:       "Restore Volume",
-			Message:     "Replace this volume's contents with ~/<volume>.tar.gz.",
-			Action:      domain.ActionRestoreVolume,
-			TargetID:    vol.Name,
-			TargetName:  vol.Name,
-			IsDangerous: true,
-			Risk:        domain.RiskAggressive, ShowRisk: true,
-			WhatFrees: "Everything currently inside the volume is deleted first.",
-			WhatKeeps: "Only the data contained in the backup archive.",
-		}
-		m.activeModal = domain.ModalConfirm
-		return nil, true
-	case "X":
-		path := filepath.Join(userHomeDir(), vol.Name+"-export.tar.gz")
-		return tea.Batch(
-			m.startOp("Exporting volume "+vol.Name),
-			m.dockerService.VolumeExportCmd(vol.Name, path),
-		), true
-	}
-	return nil, false
-}
-
 func (m *Model) primaryNetworkFor(c *domain.ContainerItem) string {
 	for _, n := range m.networks {
 		if n.Name == "bridge" || n.Name == "host" || n.Name == "none" {
@@ -6845,29 +6544,6 @@ func (m *Model) submitEnvManagerInput() tea.Cmd {
 		return WriteEnvFileCmd(input, s.Vars)
 	}
 	return nil
-}
-
-func (m *Model) handlePhase1Keys(key string) (tea.Cmd, bool) {
-	switch m.currentSection {
-	case domain.SectionContainers:
-		if m.currentTab == domain.TabFiles {
-			return nil, false
-		}
-		return m.containerKeys(key)
-	case domain.SectionImages:
-		return m.imageKeys(key)
-	case domain.SectionNetworks:
-		return m.networkKeys(key)
-	case domain.SectionVolumes:
-		return m.volumeKeys(key)
-	case domain.SectionCompose:
-		return m.composeKeys(key)
-	case domain.SectionDiagnostics:
-		return m.diagnosticsKeys(key)
-	case domain.SectionEvents:
-		return m.eventsKeys(key)
-	}
-	return nil, false
 }
 
 func imageHistoryText(rows []domain.ImageHistoryEntry) string {
@@ -6977,25 +6653,6 @@ func asciiBar(value, total int64, width int) string {
 func riskBadgeText(risk domain.RiskLevel) string {
 	return lipgloss.NewStyle().Foreground(riskColor(risk)).Render(risk.Badge())
 }
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 
 
 func sparkWidth(width int) int {

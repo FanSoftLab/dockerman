@@ -199,38 +199,38 @@ func TestHandleWave2Keys_ClaimsOnlyItsCombinations(t *testing.T) {
 
 	// Files tab: [D] opens the diff flow.
 	m.currentTab = domain.TabFiles
-	if _, handled := m.handleWave2Keys("D"); !handled {
+	if _, handled := m.handleContainerToolKeys("D"); !handled {
 		t.Error("[D] must be claimed on the Files tab")
 	}
-	if _, handled := m.handleWave2Keys("e"); handled {
+	if _, handled := m.handleContainerToolKeys("e"); handled {
 		t.Error("[e] on the Files tab must stay with the file editor")
 	}
 
 	// Env tab: [e] opens the manager, [h] toggles masking.
 	m.activeModal = domain.ModalNone
 	m.currentTab = domain.TabEnv
-	if _, handled := m.handleWave2Keys("e"); !handled || m.activeModal != domain.ModalEnvManager {
+	if _, handled := m.handleContainerToolKeys("e"); !handled || m.activeModal != domain.ModalEnvManager {
 		t.Errorf("[e] on the Env tab must open the manager (modal=%v)", m.activeModal)
 	}
 	m.activeModal = domain.ModalNone
-	cmd, handled := m.handleWave2Keys("h")
+	cmd, handled := m.handleContainerToolKeys("h")
 	if !handled || !m.envReveal {
 		t.Error("[h] must reveal secrets")
 	}
 	if cmd != nil {
 		cmd()
 	}
-	if _, handled := m.handleWave2Keys("h"); !handled || m.envReveal {
+	if _, handled := m.handleContainerToolKeys("h"); !handled || m.envReveal {
 		t.Error("[h] must toggle back to masked")
 	}
 
 	// Details tab and other sections are untouched.
 	m.currentTab = domain.TabDetails
-	if _, handled := m.handleWave2Keys("e"); handled {
+	if _, handled := m.handleContainerToolKeys("e"); handled {
 		t.Error("[e] on the Details tab must keep opening a shell")
 	}
 	m.currentSection = domain.SectionImages
-	if _, handled := m.handleWave2Keys("D"); handled {
+	if _, handled := m.handleContainerToolKeys("D"); handled {
 		t.Error("[D] in Images must stay with the image detail shortcut")
 	}
 }
