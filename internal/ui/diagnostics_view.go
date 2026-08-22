@@ -1,10 +1,10 @@
 package ui
 
-import "dockerman/internal/domain"
-
 import (
+	"dockerman/internal/domain"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/charmbracelet/lipgloss"
 )
@@ -238,4 +238,31 @@ func (m *Model) eventFilterSummary() string {
 		}
 	}
 	return strings.Join(parts, " ")
+}
+
+func riskBadgeText(risk domain.RiskLevel) string {
+	return lipgloss.NewStyle().Foreground(riskColor(risk)).Render(risk.Badge())
+}
+
+func defaultReportFileName(now time.Time) string {
+	return fmt.Sprintf("dockerman-report-%s.txt", now.Format("20060102-150405"))
+}
+
+func diagnosticActionCopy(kind domain.ActionType, du domain.DiskUsageInfo) (frees, keeps string) {
+	switch kind {
+	case domain.ActionRemoveImage:
+		return "unused images", "running containers' images"
+	case domain.ActionPruneBuildxSourceCache:
+		return "buildx source cache", "buildx cache"
+	case domain.ActionPruneBuildxAll:
+		return "all buildx cache", "buildx cache metadata"
+	case domain.ActionPruneOrphanVolumes:
+		return "orphan volumes", "volumes in use"
+	case domain.ActionRestartAll:
+		return "none", "all containers"
+	case domain.ActionUpdateImage:
+		return "old image layers", "current image layers"
+	default:
+		return "unknown", "unknown"
+	}
 }

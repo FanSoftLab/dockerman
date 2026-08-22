@@ -7,6 +7,7 @@ package ui
 import "dockerman/internal/docker"
 
 import (
+	"dockerman/internal/domain"
 	"fmt"
 	"os"
 	"sort"
@@ -415,4 +416,19 @@ func WriteEnvFileCmd(path string, vars []EnvVar) tea.Cmd {
 		}
 		return docker.ActionResultMsg{Message: fmt.Sprintf("Exported %d variable(s) to %s", len(vars), full)}
 	}
+}
+
+func EnvEditFormFromVars(containerID string, vars string) domain.EditEnvForm {
+	return domain.EditEnvForm{
+		ContainerID: containerID,
+		EnvContent:  vars,
+	}
+}
+
+func envVarsToStrings(vars []EnvVar) []string {
+	out := make([]string, len(vars))
+	for i, v := range vars {
+		out[i] = v.Key + "=" + v.Value
+	}
+	return out
 }

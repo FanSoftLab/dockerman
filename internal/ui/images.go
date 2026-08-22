@@ -4,6 +4,7 @@ package ui
 
 import (
 	"fmt"
+	"regexp"
 	"strings"
 
 	"dockerman/internal/domain"
@@ -138,4 +139,110 @@ func (m *Model) loadImageTabContentCmd() tea.Cmd {
 		return m.dockerService.ContainersUsingImageCmd(img.ID, true)
 	}
 	return nil
+}
+
+func imageHistoryText(rows []domain.ImageHistoryEntry) string {
+	if len(rows) == 0 {
+		return "No history available."
+	}
+	// The bar is scaled to the largest layer so the heavy steps of a build are
+	// immediately visible (2.1).
+	var maxSize int64
+	for _, h := range rows {
+		if h.Size > maxSize {
+			maxSize = h.Size
+		}
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "%-16s %-18s %-10s %-14s %s\n", "LAYER", "CREATED", "SIZE", "SHARE", "CREATED BY")
+	for _, h := range rows {
+		id := h.ID
+		if len(id) > 15 {
+			id = id[:15]
+		}
+		fmt.Fprintf(&b, "%-16s %-18s %-10s %-14s %s\n",
+			id, h.Created, h.SizeStr, asciiBar(h.Size, maxSize, 12), strings.TrimSpace(h.CreatedBy))
+	}
+	return b.String()
+}
+
+func imageLayersText(layers []domain.ImageLayer) string {
+	if len(layers) == 0 {
+		return "No layers available."
+	}
+	var maxSize int64
+	for _, l := range layers {
+		if l.Size > maxSize {
+			maxSize = l.Size
+		}
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "%d layers\n\n", len(layers))
+	for i, l := range layers {
+		id := l.ID
+		if len(id) > 19 {
+			id = id[:19]
+		}
+		fmt.Fprintf(&b, "%3d. %-20s %-10s %s\n", i+1, id, l.SizeStr, asciiBar(l.Size, maxSize, 24))
+		if l.CreatedBy != "" {
+			fmt.Fprintf(&b, "     %s\n", strings.TrimSpace(l.CreatedBy))
+		}
+	}
+	return b.String()
+}
+
+func containersUsingText(items []domain.ContainerItem) string {
+	if len(items) == 0 {
+		return "No containers are using this image."
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "%d container(s) using this image\n\n", len(items))
+	fmt.Fprintf(&b, "%-14s %-28s %-12s %s\n", "ID", "NAME", "STATE", "STATUS")
+	for _, c := range items {
+		fmt.Fprintf(&b, "%-14s %-28s %-12s %s\n", c.ID, c.Name, c.State, c.Status)
+	}
+	return b.String()
+}
+
+func imageDetailText(d domain.ImageDetail) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "Image:       %s\n", orNone(d.Tag))
+	fmt.Fprintf(&b, "ID:          %s\n", d.ID)
+	fmt.Fprintf(&b, "Digest:      %s\n", orNone(d.Digest))
+	fmt.Fprintf(&b, "Platform:    %s\n", orNone(d.Platforms))
+	fmt.Fprintf(&b, "Created:     %s\n", orNone(d.Created))
+	fmt.Fprintf(&b, "Parent:      %s\n", orNone(d.Parent))
+	fmt.Fprintf(&b, "Used by:     %s\n", orNone(strings.Join(d.ContainersUsing, ", ")))
+	fmt.Fprintf(&b, "Layers:      %d\n", len(d.Layers))
+	if len(d.History) > 0 {
+		b.WriteString("\nHISTORY\n")
+		b.WriteString(imageHistoryText(d.History))
+	}
+	return b.String()
+}
+
+const (
+	saveKindLogs   = ""
+	saveKindEnv    = "env"
+	saveKindReport = "report"
+)
+
+func sanitizeImageRepo(name string) string {
+	// Remove tag and digest
+	if i := strings.Index(name, ":"); i >= 0 {
+		name = name[:i]
+	}
+	if i := strings.Index(name, "@"); i >= 0 {
+		name = name[:i]
+	}
+	// Normalize for use as filename/repo
+	name = strings.ToLower(name)
+	// Replace spaces with dashes, but keep underscores
+	name = strings.ReplaceAll(name, " ", "-")
+	// Remove special characters except alphanumeric, dash, dot
+	name = regexp.MustCompile(`[^a-z0-9._-]`).ReplaceAllString(name, "")
+	if name == "" {
+		return "committed-image"
+	}
+	return name
 }
