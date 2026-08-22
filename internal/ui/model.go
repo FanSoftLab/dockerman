@@ -297,7 +297,10 @@ func (m *Model) evaluateAlerts() []domain.ResourceAlert {
 }
 
 // alertBanner renders the persistent alert banner shown above the footer when
-// any resource threshold is breached.
+// thresholds are exceeded. The text is clamped to one terminal line: a wrapped
+// banner would shrink the workspace every frame and shift mouse hit-testing.
+// computeLayout additionally measures the real footer height, so even a
+// wrapped banner can no longer overflow the screen.
 func (m *Model) alertBanner() string {
 	if len(m.activeAlerts) == 0 {
 		return ""
@@ -306,11 +309,7 @@ func (m *Model) alertBanner() string {
 	for _, a := range m.activeAlerts {
 		parts = append(parts, fmt.Sprintf("%s:%s", a.Label, a.Message))
 	}
-	return m.styles.StatusStopped.Render("ALERT: " + strings.Join(parts, "  |  "))
-}
-
-func (m *Model) hasAlertBanner() bool {
-	return len(m.activeAlerts) > 0
+	return m.styles.StatusStopped.Render(truncateString("ALERT: "+strings.Join(parts, "  |  "), m.termWidth-2))
 }
 
 func (m *Model) tickEvery() tea.Cmd {

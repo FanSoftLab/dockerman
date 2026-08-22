@@ -1,5 +1,7 @@
 package ui
 
+import "github.com/charmbracelet/lipgloss"
+
 // Layout holds the derived dimensions used across the UI. Computing these in a
 // single place keeps the sidebar, workspace and table views aligned.
 type Layout struct {
@@ -24,12 +26,17 @@ func (m *Model) computeLayout() Layout {
 		wsWidth = 20
 	}
 
-	// Footer is 2 lines normally, 3 when there's an alert banner
-	footerHeight := 2
-	if m.hasAlertBanner() {
-		footerHeight = 3
-	}
-	mainHeight := m.termHeight - 1 - footerHeight // header (1) + footer
+	// Measure the real footer instead of guessing its height. The alert
+	// banner wraps onto extra lines whenever several alerts or long messages
+	// exceed the terminal width, and the operation-progress state renders as
+	// a single line without a banner. A wrong guess makes header + content +
+	// footer taller than the terminal; the terminal then scrolls every frame
+	// and ALL mouse hit-testing shifts by the overflow amount — clicks on
+	// list rows select the wrong item. renderFooter does not call
+	// computeLayout, so this cannot recurse. It costs a few small string
+	// builds per frame, which is negligible for a TUI redraw.
+	footerHeight := lipgloss.Height(m.renderFooter())
+	mainHeight := m.termHeight - 1 - footerHeight // header occupies one row
 	if mainHeight < 5 {
 		mainHeight = 5
 	}
