@@ -149,76 +149,27 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		docker.ContainerDetailMsg,
 		docker.ContainerActionMsg:
 		cmds = append(cmds, m.handleContainerMessages(msg)...)
-	case docker.SystemStatsMsg:
-		if msg.Err != nil {
-			m.err = msg.Err
-		} else {
-			m.systemStats = msg.Stats
-			// Sidebar counts are derived from already-loaded slices rather
-			// than re-fetched on every stats tick (see FetchSystemStatsCmd).
-			m.updateCounts()
+	case docker.SystemStatsMsg,
+		docker.DiskUsageMsg,
+		docker.ImagesLoadedMsg,
+		docker.NetworksLoadedMsg,
+		docker.VolumesLoadedMsg,
+		docker.ComposeStacksLoadedMsg,
+		docker.InspectLoadedMsg,
+		docker.DockerContextsMsg,
+		docker.ContextSwitchMsg,
+		docker.SwarmViewMsg,
+		docker.ActionResultMsg,
+		docker.ConnectivityMsg,
+		docker.DiagnosticReportMsg,
+		docker.ResourceSampleMsg,
+		docker.FileDiffMsg,
+		EnvFileLoadedMsg:
+		if stop, c := m.handleCoreMessages(msg); stop {
+			return m, tea.Batch(append(cmds, c...)...)
+		} else if len(c) > 0 {
+			cmds = append(cmds, c...)
 		}
-
-	case docker.DiskUsageMsg:
-		if msg.Err == nil {
-			m.diskUsage = msg.DiskUsage
-		}
-
-	case docker.ImagesLoadedMsg:
-		if msg.Err != nil {
-			m.statusNotification = "Error loading images: " + msg.Err.Error()
-		} else {
-			m.images = msg.Images
-			m.applySort(domain.SectionImages)
-			m.clampSelection(len(m.images))
-			m.restoreSectionSelection()
-			cmds = append(cmds, m.loadSectionEntityCmd())
-			m.updateCounts()
-		}
-
-	case docker.NetworksLoadedMsg:
-		if msg.Err != nil {
-			m.statusNotification = "Error loading networks: " + msg.Err.Error()
-		} else {
-			m.networks = msg.Networks
-			m.applySort(domain.SectionNetworks)
-			m.clampSelection(len(m.networks))
-			m.updateCounts()
-		}
-
-	case docker.VolumesLoadedMsg:
-		if msg.Err != nil {
-			m.statusNotification = "Error loading volumes: " + msg.Err.Error()
-		} else {
-			m.volumes = msg.Volumes
-			m.applySort(domain.SectionVolumes)
-			m.clampSelection(len(m.volumes))
-			m.restoreSectionSelection()
-			cmds = append(cmds, m.loadSectionEntityCmd())
-			m.updateCounts()
-			if m.activeModal == domain.ModalOrphanVolumes {
-				// Re-snapshot so the modal's indices stay aligned with the list
-				// after volumes were removed or added.
-				m.orphanVolumes = docker.OrphanVolumes(m.volumes)
-				m.orphanSelected = map[int]bool{}
-				if m.orphanSel >= len(m.orphanVolumes) {
-					m.orphanSel = 0
-				}
-			}
-		}
-
-	case docker.ComposeStacksLoadedMsg:
-		if msg.Err != nil {
-			m.statusNotification = "Error loading compose stacks: " + msg.Err.Error()
-		} else {
-			m.compose = msg.Stacks
-			m.applySort(domain.SectionCompose)
-			m.clampSelection(len(m.compose))
-			m.restoreSectionSelection()
-			cmds = append(cmds, m.loadSectionEntityCmd())
-			m.updateCounts()
-		}
-
 	case docker.ContainerLogsLoadedMsg,
 		docker.AllContainerLogsMsg,
 		docker.LogStreamStartedMsg,
@@ -234,101 +185,6 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		docker.ContainerFilesLoadedMsg,
 		docker.FileContentLoadedMsg:
 		cmds = append(cmds, m.handleFileBrowserMessages(msg)...)
-	case docker.InspectLoadedMsg:
-		if msg.Err != nil {
-			m.statusNotification = "Inspect failed: " + msg.Err.Error()
-			break
-		}
-		switch msg.Kind {
-		case "compose-config":
-			m.composeConfig = msg.Content
-			m.composeConfigLoaded = true
-		case "compose-logs":
-			m.composeLogs = msg.Content
-			m.composeLogsLoaded = true
-		default:
-			m.inspectTitle = msg.Title
-			m.inspectContent = msg.Content
-			m.inspectViewport.SetContent(msg.Content)
-			m.inspectViewport.GotoTop()
-			m.activeModal = domain.ModalInspect
-		}
-
-	case docker.DockerContextsMsg:
-		if msg.Err == nil {
-			m.contexts = msg.Contexts
-			if m.activeModal != domain.ModalContexts {
-				m.activeModal = domain.ModalContexts
-			}
-		} else {
-			m.statusNotification = "Contexts failed: " + msg.Err.Error()
-		}
-
-	case docker.ContextSwitchMsg:
-		if msg.OK {
-			m.statusNotification = "Switched to context " + msg.Name + "; refreshing data..."
-			cmds = append(cmds, m.refreshAllData()...)
-		} else {
-			m.statusNotification = "Context switch failed: " + msg.Err.Error()
-		}
-
-	case docker.SwarmViewMsg:
-		if msg.Err == nil {
-			m.inspectTitle = "Swarm Status"
-			m.inspectContent = msg.Content
-			m.inspectViewport.SetContent(msg.Content)
-			m.inspectViewport.GotoTop()
-			m.activeModal = domain.ModalInspect
-		} else {
-			m.statusNotification = "Swarm inspect failed: " + msg.Err.Error()
-		}
-
-	case docker.ActionResultMsg:
-		// Multi-step operations (e.g. Disk Cleanup) report one result per step.
-		// Keep the progress bar alive until every step has reported back.
-		if m.opRunning && m.opTotal > 1 {
-			m.opDone++
-			if m.opDone < m.opTotal {
-				if msg.Err != nil {
-					m.statusNotification = "Step failed: " + msg.Err.Error()
-					m.opViewport.SetContent(m.opViewport.View() + "\nError: " + msg.Err.Error())
-				} else {
-					m.statusNotification = msg.Message
-					m.opViewport.SetContent(m.opViewport.View() + "\n" + msg.Message)
-				}
-				return m, tea.Batch(cmds...)
-			}
-		}
-		// Any in-flight file operation has now completed; stop the progress
-		// animation regardless of success/failure.
-		m.opRunning = false
-		m.opTotal = 0
-		m.opDone = 0
-		if msg.Err != nil {
-			m.opViewport.SetContent(m.opViewport.View() + "\nError: " + msg.Err.Error())
-			m.statusNotification = "Action failed: " + msg.Err.Error()
-		} else {
-			m.opViewport.SetContent(m.opViewport.View() + "\n" + msg.Message + "\n\nDone!")
-			m.statusNotification = msg.Message
-			cmds = append(cmds, m.refreshCurrentSectionCmd())
-			// Also refresh system stats and disk usage after cleanup/prune operations
-			// since they affect the System section data
-			cmds = append(cmds, m.dockerService.FetchSystemStatsCmd())
-			cmds = append(cmds, m.dockerService.FetchDiskUsageCmd())
-			cmds = append(cmds, m.dockerService.FetchAllContainerStatsCmd())
-			if m.currentSection == domain.SectionContainers {
-				if m.currentTab == domain.TabFiles {
-					// Re-fetch both panes so uploads/downloads/moves/deletes
-					// are reflected immediately (the container listing cache is
-					// bypassed here).
-					cmds = append(cmds, m.refreshFilePanesCmd())
-				} else {
-					cmds = append(cmds, m.loadContainerTabContentCmd())
-				}
-			}
-		}
-
-	// ---- Phase 1 message handlers ----
 	case docker.ImageHistoryMsg,
 		docker.ImageLayersMsg,
 		docker.ContainersUsingImageMsg,
@@ -340,39 +196,10 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		docker.ImageDetailMsg,
 		docker.ImageCompareMsg:
 		cmds = append(cmds, m.handleImageMessages(msg)...)
-	case docker.ConnectivityMsg:
-		if msg.Err != nil {
-			m.statusNotification = "Connectivity failed: " + msg.Err.Error()
-		} else {
-			m.connectivityResults = msg.Results
-			m.connectivityNetwork = msg.Network
-			m.connectivitySource = msg.Source
-			m.activeModal = domain.ModalConnectivity
-		}
-
 	case docker.VolumeBackupMsg,
 		docker.VolumeRestoreMsg,
 		docker.VolumeExportMsg:
 		cmds = append(cmds, m.handleVolumeTransferMessages(msg)...)
-	case docker.DiagnosticReportMsg:
-		if msg.Err != nil {
-			m.statusNotification = "Report failed: " + msg.Err.Error()
-		} else {
-			m.diagnosticReport = msg.Report
-			m.statusNotification = "Diagnostic report ready — [i] to view, [s] inside to save"
-		}
-
-	case docker.ResourceSampleMsg:
-		if msg.Err == nil {
-			m.recordResourceSample(msg.Sample)
-		}
-
-	case docker.FileDiffMsg:
-		m.applyFileDiff(msg)
-
-	case EnvFileLoadedMsg:
-		m.applyEnvFile(msg)
-
 	case docker.EventsStreamStartedMsg,
 		docker.EventsStreamChunkMsg,
 		docker.EventsStreamEndedMsg:

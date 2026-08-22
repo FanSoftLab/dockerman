@@ -1,0 +1,214 @@
+// messages_core.go — handlers for the remaining cross-domain result
+// messages (stats, disk usage, list refreshes, inspect, contexts, action
+// results, connectivity, diagnostics, diff, env-file), moved verbatim from
+// Update's type switch.
+package ui
+
+import (
+	tea "github.com/charmbracelet/bubbletea"
+
+	"dockerman/internal/docker"
+	"dockerman/internal/domain"
+)
+
+// handleCoreMessages applies a core message and returns follow-up commands;
+// stop reports that the original case exited Update early.
+func (m *Model) handleCoreMessages(msg tea.Msg) (stop bool, cmds []tea.Cmd) {
+	switch msg := msg.(type) {
+	case EnvFileLoadedMsg:
+		m.applyEnvFile(msg)
+
+	case docker.FileDiffMsg:
+		m.applyFileDiff(msg)
+
+	case docker.ResourceSampleMsg:
+		if msg.Err == nil {
+			m.recordResourceSample(msg.Sample)
+		}
+
+	case docker.DiagnosticReportMsg:
+		if msg.Err != nil {
+			m.statusNotification = "Report failed: " + msg.Err.Error()
+		} else {
+			m.diagnosticReport = msg.Report
+			m.statusNotification = "Diagnostic report ready — [i] to view, [s] inside to save"
+		}
+
+	case docker.ConnectivityMsg:
+		if msg.Err != nil {
+			m.statusNotification = "Connectivity failed: " + msg.Err.Error()
+		} else {
+			m.connectivityResults = msg.Results
+			m.connectivityNetwork = msg.Network
+			m.connectivitySource = msg.Source
+			m.activeModal = domain.ModalConnectivity
+		}
+
+	case docker.ActionResultMsg:
+		// Multi-step operations (e.g. Disk Cleanup) report one result per step.
+		// Keep the progress bar alive until every step has reported back.
+		if m.opRunning && m.opTotal > 1 {
+			m.opDone++
+			if m.opDone < m.opTotal {
+				if msg.Err != nil {
+					m.statusNotification = "Step failed: " + msg.Err.Error()
+					m.opViewport.SetContent(m.opViewport.View() + "\nError: " + msg.Err.Error())
+				} else {
+					m.statusNotification = msg.Message
+					m.opViewport.SetContent(m.opViewport.View() + "\n" + msg.Message)
+				}
+				return true, cmds
+			}
+		}
+		// Any in-flight file operation has now completed; stop the progress
+		// animation regardless of success/failure.
+		m.opRunning = false
+		m.opTotal = 0
+		m.opDone = 0
+		if msg.Err != nil {
+			m.opViewport.SetContent(m.opViewport.View() + "\nError: " + msg.Err.Error())
+			m.statusNotification = "Action failed: " + msg.Err.Error()
+		} else {
+			m.opViewport.SetContent(m.opViewport.View() + "\n" + msg.Message + "\n\nDone!")
+			m.statusNotification = msg.Message
+			cmds = append(cmds, m.refreshCurrentSectionCmd())
+			// Also refresh system stats and disk usage after cleanup/prune operations
+			// since they affect the System section data
+			cmds = append(cmds, m.dockerService.FetchSystemStatsCmd())
+			cmds = append(cmds, m.dockerService.FetchDiskUsageCmd())
+			cmds = append(cmds, m.dockerService.FetchAllContainerStatsCmd())
+			if m.currentSection == domain.SectionContainers {
+				if m.currentTab == domain.TabFiles {
+					// Re-fetch both panes so uploads/downloads/moves/deletes
+					// are reflected immediately (the container listing cache is
+					// bypassed here).
+					cmds = append(cmds, m.refreshFilePanesCmd())
+				} else {
+					cmds = append(cmds, m.loadContainerTabContentCmd())
+				}
+			}
+		}
+
+	// ---- Phase 1 message handlers ----
+
+	case docker.SwarmViewMsg:
+		if msg.Err == nil {
+			m.inspectTitle = "Swarm Status"
+			m.inspectContent = msg.Content
+			m.inspectViewport.SetContent(msg.Content)
+			m.inspectViewport.GotoTop()
+			m.activeModal = domain.ModalInspect
+		} else {
+			m.statusNotification = "Swarm inspect failed: " + msg.Err.Error()
+		}
+
+	case docker.ContextSwitchMsg:
+		if msg.OK {
+			m.statusNotification = "Switched to context " + msg.Name + "; refreshing data..."
+			cmds = append(cmds, m.refreshAllData()...)
+		} else {
+			m.statusNotification = "Context switch failed: " + msg.Err.Error()
+		}
+
+	case docker.DockerContextsMsg:
+		if msg.Err == nil {
+			m.contexts = msg.Contexts
+			if m.activeModal != domain.ModalContexts {
+				m.activeModal = domain.ModalContexts
+			}
+		} else {
+			m.statusNotification = "Contexts failed: " + msg.Err.Error()
+		}
+
+	case docker.InspectLoadedMsg:
+		if msg.Err != nil {
+			m.statusNotification = "Inspect failed: " + msg.Err.Error()
+			break
+		}
+		switch msg.Kind {
+		case "compose-config":
+			m.composeConfig = msg.Content
+			m.composeConfigLoaded = true
+		case "compose-logs":
+			m.composeLogs = msg.Content
+			m.composeLogsLoaded = true
+		default:
+			m.inspectTitle = msg.Title
+			m.inspectContent = msg.Content
+			m.inspectViewport.SetContent(msg.Content)
+			m.inspectViewport.GotoTop()
+			m.activeModal = domain.ModalInspect
+		}
+
+	case docker.ComposeStacksLoadedMsg:
+		if msg.Err != nil {
+			m.statusNotification = "Error loading compose stacks: " + msg.Err.Error()
+		} else {
+			m.compose = msg.Stacks
+			m.applySort(domain.SectionCompose)
+			m.clampSelection(len(m.compose))
+			m.restoreSectionSelection()
+			cmds = append(cmds, m.loadSectionEntityCmd())
+			m.updateCounts()
+		}
+
+	case docker.VolumesLoadedMsg:
+		if msg.Err != nil {
+			m.statusNotification = "Error loading volumes: " + msg.Err.Error()
+		} else {
+			m.volumes = msg.Volumes
+			m.applySort(domain.SectionVolumes)
+			m.clampSelection(len(m.volumes))
+			m.restoreSectionSelection()
+			cmds = append(cmds, m.loadSectionEntityCmd())
+			m.updateCounts()
+			if m.activeModal == domain.ModalOrphanVolumes {
+				// Re-snapshot so the modal's indices stay aligned with the list
+				// after volumes were removed or added.
+				m.orphanVolumes = docker.OrphanVolumes(m.volumes)
+				m.orphanSelected = map[int]bool{}
+				if m.orphanSel >= len(m.orphanVolumes) {
+					m.orphanSel = 0
+				}
+			}
+		}
+
+	case docker.NetworksLoadedMsg:
+		if msg.Err != nil {
+			m.statusNotification = "Error loading networks: " + msg.Err.Error()
+		} else {
+			m.networks = msg.Networks
+			m.applySort(domain.SectionNetworks)
+			m.clampSelection(len(m.networks))
+			m.updateCounts()
+		}
+
+	case docker.ImagesLoadedMsg:
+		if msg.Err != nil {
+			m.statusNotification = "Error loading images: " + msg.Err.Error()
+		} else {
+			m.images = msg.Images
+			m.applySort(domain.SectionImages)
+			m.clampSelection(len(m.images))
+			m.restoreSectionSelection()
+			cmds = append(cmds, m.loadSectionEntityCmd())
+			m.updateCounts()
+		}
+
+	case docker.DiskUsageMsg:
+		if msg.Err == nil {
+			m.diskUsage = msg.DiskUsage
+		}
+
+	case docker.SystemStatsMsg:
+		if msg.Err != nil {
+			m.err = msg.Err
+		} else {
+			m.systemStats = msg.Stats
+			// Sidebar counts are derived from already-loaded slices rather
+			// than re-fetched on every stats tick (see FetchSystemStatsCmd).
+			m.updateCounts()
+		}
+	}
+	return false, cmds
+}
