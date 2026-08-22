@@ -470,25 +470,10 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.activeModal = domain.ModalConnectivity
 		}
 
-	case docker.VolumeBackupMsg:
-		if msg.Err != nil {
-			m.statusNotification = "Backup failed: " + msg.Err.Error()
-		} else {
-			m.statusNotification = msg.Output
-		}
-	case docker.VolumeRestoreMsg:
-		if msg.Err != nil {
-			m.statusNotification = "Restore failed: " + msg.Err.Error()
-		} else {
-			m.statusNotification = msg.Output
-		}
-	case docker.VolumeExportMsg:
-		if msg.Err != nil {
-			m.statusNotification = "Export failed: " + msg.Err.Error()
-		} else {
-			m.statusNotification = "Exported to " + msg.FilePath
-		}
-
+	case docker.VolumeBackupMsg,
+		docker.VolumeRestoreMsg,
+		docker.VolumeExportMsg:
+		cmds = append(cmds, m.handleVolumeTransferMessages(msg)...)
 	case docker.ContainerActionMsg:
 		if msg.Err != nil {
 			m.statusNotification = fmt.Sprintf("%s failed: %s", msg.Action, msg.Err.Error())
