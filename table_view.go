@@ -209,7 +209,7 @@ func (t *TableView) RenderVolumes(volumes []VolumeItem, selectedIdx int) string 
 		return t.styles.MutedText.Render("No volumes found.")
 	}
 
-	headers := fmt.Sprintf("%-30s %-12s %-10s %s", "VOLUME NAME", "DRIVER", "SCOPE", "MOUNT POINT")
+	headers := fmt.Sprintf("%-30s %-10s %-10s %-22s %s", "VOLUME NAME", "DRIVER", "SIZE", "USED BY", "MOUNT POINT")
 	lines := make([]string, 0, 128)
 	lines = append(lines, t.styles.TableHeader.Render(truncateString(headers, t.width)))
 
@@ -226,11 +226,12 @@ func (t *TableView) RenderVolumes(volumes []VolumeItem, selectedIdx int) string 
 
 	for i := startIdx; i < endIdx; i++ {
 		v := volumes[i]
-		rowStr := fmt.Sprintf("%-30s %-12s %-10s %s",
+		rowStr := fmt.Sprintf("%-30s %-10s %-10s %-22s %s",
 			truncateString(v.Name, 28),
-			v.Driver,
-			v.Scope,
-			truncateString(v.MountPoint, 40),
+			truncateString(v.Driver, 9),
+			formatVolumeSize(v.UsageBytes),
+			truncateString(volumeUsedByLabel(v), 21),
+			truncateString(v.MountPoint, 36),
 		)
 
 		if i == selectedIdx {
@@ -405,9 +406,11 @@ func (t *TableView) RenderFiles(files []FileItem, selectedIdx int, selected map[
 			modStr = f.ModTime.Format("2006-01-02 15:04")
 		}
 
+		// Multi-selection marker (plain ASCII); the cursor row is shown by the
+		// row style instead, so the two cannot be confused.
 		mark := "  "
 		if selected != nil && selected[i] {
-			mark = "✓ "
+			mark = "* "
 		}
 
 		var rowBuilder strings.Builder
@@ -493,4 +496,17 @@ func truncateString(s string, maxLen int) string {
 		return string(runes[:maxLen])
 	}
 	return s
+}
+
+// volumeUsedByLabel summarizes which containers mount a volume, or flags it as
+// an orphan when nothing does.
+func volumeUsedByLabel(v VolumeItem) string {
+	switch len(v.UsedByContainers) {
+	case 0:
+		return "— ORPHAN"
+	case 1:
+		return v.UsedByContainers[0]
+	default:
+		return fmt.Sprintf("%s +%d", v.UsedByContainers[0], len(v.UsedByContainers)-1)
+	}
 }

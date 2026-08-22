@@ -336,3 +336,22 @@ func (d *DockerService) ComposeDownPruneCmd(project, until string) tea.Cmd {
 		return ActionResultMsg{Message: fmt.Sprintf("Compose project '%s' brought down", project)}
 	}
 }
+
+// humanizeAge renders how long ago t was in a compact, human-readable form
+// (used by the orphan-volume list and event timestamps).
+func humanizeAge(t time.Time) string {
+	if t.IsZero() {
+		return "unknown"
+	}
+	d := time.Since(t)
+	switch {
+	case d < time.Minute:
+		return "just now"
+	case d < time.Hour:
+		return fmt.Sprintf("%dm", int(d.Minutes()))
+	case d < 24*time.Hour:
+		return fmt.Sprintf("%dh", int(d.Hours()))
+	default:
+		return fmt.Sprintf("%dd", int(d.Hours()/24))
+	}
+}

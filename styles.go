@@ -4,23 +4,23 @@ package main
 import "github.com/charmbracelet/lipgloss"
 
 const (
-	ColorActiveBorder  = lipgloss.Color("#8B6DF0")
-	ColorRunning       = lipgloss.Color("#3CE6A0")
-	ColorWarning       = lipgloss.Color("#FFC83D")
-	ColorStopped       = lipgloss.Color("#FF6B61")
-	ColorAccent        = lipgloss.Color("#5CF0E6")
-	ColorDir           = lipgloss.Color("#8AB4E8")
-	ColorMuted         = lipgloss.Color("#9AA0B5")
-	ColorFieldKey      = lipgloss.Color("#B9C0D6")
-	ColorFieldValue    = lipgloss.Color("#FFFFFF")
-	ColorText          = lipgloss.Color("#F5F7FF")
-	ColorBgDark        = lipgloss.Color("#0E0F14")
-	ColorSelectedBg    = lipgloss.Color("#3A2F5C")
-	ColorModalBg       = lipgloss.Color("#1B1826")
-	ColorModalDangerBg = lipgloss.Color("#4A1818")
-	ColorButtonBg      = lipgloss.Color("#322B4A")
-	ColorButtonActiveBg = lipgloss.Color("#8B6DF0")
-	ColorButtonText    = lipgloss.Color("#D7D2E8")
+	ColorActiveBorder     = lipgloss.Color("#8B6DF0")
+	ColorRunning          = lipgloss.Color("#3CE6A0")
+	ColorWarning          = lipgloss.Color("#FFC83D")
+	ColorStopped          = lipgloss.Color("#FF6B61")
+	ColorAccent           = lipgloss.Color("#5CF0E6")
+	ColorDir              = lipgloss.Color("#8AB4E8")
+	ColorMuted            = lipgloss.Color("#9AA0B5")
+	ColorFieldKey         = lipgloss.Color("#B9C0D6")
+	ColorFieldValue       = lipgloss.Color("#FFFFFF")
+	ColorText             = lipgloss.Color("#F5F7FF")
+	ColorBgDark           = lipgloss.Color("#0E0F14")
+	ColorSelectedBg       = lipgloss.Color("#3A2F5C")
+	ColorModalBg          = lipgloss.Color("#1B1826")
+	ColorModalDangerBg    = lipgloss.Color("#4A1818")
+	ColorButtonBg         = lipgloss.Color("#322B4A")
+	ColorButtonActiveBg   = lipgloss.Color("#8B6DF0")
+	ColorButtonText       = lipgloss.Color("#D7D2E8")
 	ColorButtonActiveText = lipgloss.Color("#0E0B14")
 
 	// Log colors
@@ -29,10 +29,10 @@ const (
 	ColorLogWarn  = lipgloss.Color("#FFC83D")
 	ColorLogInfo  = lipgloss.Color("#3CE6A0")
 	ColorLogDebug = lipgloss.Color("#A98BF0")
-	ColorSearchBg  = lipgloss.Color("#5A4700")
-	ColorSearchFg  = lipgloss.Color("#FFE680")
-	ColorCursorBg  = lipgloss.Color("#2A4D75")
-	ColorCursorFg  = lipgloss.Color("#9FE3FF")
+	ColorSearchBg = lipgloss.Color("#5A4700")
+	ColorSearchFg = lipgloss.Color("#FFE680")
+	ColorCursorBg = lipgloss.Color("#2A4D75")
+	ColorCursorFg = lipgloss.Color("#9FE3FF")
 )
 
 type Styles struct {
@@ -73,10 +73,10 @@ type Styles struct {
 	LogError         lipgloss.Style
 	LogWarn          lipgloss.Style
 	LogInfo          lipgloss.Style
-	LogDebug        lipgloss.Style
-	LogGutter       lipgloss.Style
-	LogSearchHit    lipgloss.Style
-	LogCursor       lipgloss.Style
+	LogDebug         lipgloss.Style
+	LogGutter        lipgloss.Style
+	LogSearchHit     lipgloss.Style
+	LogCursor        lipgloss.Style
 }
 
 func DefaultStyles() Styles {
@@ -199,14 +199,14 @@ func DefaultStyles() Styles {
 		FileRegular: lipgloss.NewStyle().
 			Foreground(ColorText),
 
-		LogTime:  lipgloss.NewStyle().Foreground(ColorLogTime),
-		LogError: lipgloss.NewStyle().Foreground(ColorLogError).Bold(true),
-		LogWarn:  lipgloss.NewStyle().Foreground(ColorLogWarn).Bold(true),
-		LogInfo:  lipgloss.NewStyle().Foreground(ColorLogInfo),
-		LogDebug: lipgloss.NewStyle().Foreground(ColorLogDebug),
-		LogGutter: lipgloss.NewStyle().Foreground(ColorMuted).Width(6).Align(lipgloss.Right),
+		LogTime:      lipgloss.NewStyle().Foreground(ColorLogTime),
+		LogError:     lipgloss.NewStyle().Foreground(ColorLogError).Bold(true),
+		LogWarn:      lipgloss.NewStyle().Foreground(ColorLogWarn).Bold(true),
+		LogInfo:      lipgloss.NewStyle().Foreground(ColorLogInfo),
+		LogDebug:     lipgloss.NewStyle().Foreground(ColorLogDebug),
+		LogGutter:    lipgloss.NewStyle().Foreground(ColorMuted).Width(6).Align(lipgloss.Right),
 		LogSearchHit: lipgloss.NewStyle().Foreground(ColorSearchFg).Background(ColorSearchBg).Bold(true),
-		LogCursor: lipgloss.NewStyle().Foreground(ColorCursorFg).Background(ColorCursorBg).Bold(true),
+		LogCursor:    lipgloss.NewStyle().Foreground(ColorCursorFg).Background(ColorCursorBg).Bold(true),
 
 		ActivePane: lipgloss.NewStyle().
 			Border(lipgloss.RoundedBorder()).

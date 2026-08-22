@@ -209,12 +209,16 @@ func (d *DockerService) FetchSystemStatsCmd() tea.Cmd {
 		cpuPct, ramPct := readHostMetrics(info.NCPU)
 
 		stats := SystemStats{
-			HostName:    info.Name,
-			EngineVer:   info.ServerVersion,
-			CPUUsagePct: cpuPct,
-			RAMUsagePct: ramPct,
-			TotalMemory: uint64(info.MemTotal),
-			Connected:   true,
+			HostName:      info.Name,
+			EngineVer:     info.ServerVersion,
+			CPUUsagePct:   cpuPct,
+			RAMUsagePct:   ramPct,
+			TotalMemory:   uint64(info.MemTotal),
+			Connected:     true,
+			StorageDriver: info.Driver,
+			DockerRootDir: info.DockerRootDir,
+			CgroupVersion: info.CgroupVersion,
+			Architecture:  info.Architecture,
 		}
 
 		return SystemStatsMsg{Stats: stats}
@@ -433,22 +437,15 @@ func (d *DockerService) FetchVolumesCmd() tea.Cmd {
 			return VolumesLoadedMsg{Err: fmt.Errorf("failed to list volumes: %w. Is Docker daemon running and accessible?", err)}
 		}
 
-		var items []VolumeItem
-		for _, v := range vols.Volumes {
-			created := ""
-			if v.CreatedAt != "" {
-				created = v.CreatedAt
-			}
-
-			items = append(items, VolumeItem{
-				Name:       v.Name,
-				Driver:     v.Driver,
-				Scope:      v.Scope,
-				MountPoint: v.Mountpoint,
-				CreatedAt:  created,
-			})
+		// Cross-reference every volume against the containers' Mounts so orphan
+		// volumes (used by nobody) can be surfaced. A container-list failure is
+		// not fatal: the volumes are still listed, just without usage data.
+		containers, cerr := d.cli.ContainerList(ctx, container.ListOptions{All: true})
+		if cerr != nil {
+			containers = nil
 		}
 
+		items := buildVolumeItems(vols.Volumes, containers)
 		return VolumesLoadedMsg{Volumes: items}
 	}
 }
@@ -458,7 +455,7 @@ func (d *DockerService) FetchComposeStacksCmd() tea.Cmd {
 		if err := d.ensureClient(); err != nil {
 			return ComposeStacksLoadedMsg{Err: err}
 		}
-		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 		defer cancel()
 
 		containers, err := d.cli.ContainerList(ctx, container.ListOptions{All: true})
@@ -466,64 +463,18 @@ func (d *DockerService) FetchComposeStacksCmd() tea.Cmd {
 			return ComposeStacksLoadedMsg{Err: fmt.Errorf("failed to list containers for compose: %w. Is Docker daemon running and accessible?", err)}
 		}
 
-		projects := make(map[string][]ContainerItem)
-		for _, c := range containers {
-			proj := c.Labels["com.docker.compose.project"]
-			if proj == "" {
-				continue
-			}
-
-			name := "unnamed"
-			if len(c.Names) > 0 {
-				name = strings.TrimPrefix(c.Names[0], "/")
-			}
-
-			id := c.ID
-			if len(id) > 12 {
-				id = id[:12]
-			}
-
-			item := ContainerItem{
-				ID:     id,
-				Name:   name,
-				Image:  c.Image,
-				Status: c.Status,
-				State:  c.State,
-			}
-			projects[proj] = append(projects[proj], item)
-		}
-
-		var stacks []ComposeStackItem
-		for pName, cList := range projects {
-			running := 0
-			for _, c := range cList {
-				if c.State == "running" {
-					running++
-				}
-			}
-			stacks = append(stacks, ComposeStackItem{
-				Name:            pName,
-				TotalContainers: len(cList),
-				RunningCount:    running,
-				Containers:      cList,
-			})
-		}
-
-		return ComposeStacksLoadedMsg{Stacks: stacks}
+		// Label-based grouping plus filesystem detection, so stopped stacks and
+		// their services are listed too.
+		return ComposeStacksLoadedMsg{Stacks: d.buildComposeStacks(containers)}
 	}
 }
 
-func (d *DockerService) FetchContainerLogsCmd(id, name string) tea.Cmd {
+func (d *DockerService) FetchContainerLogsCmd(id, name string, f LogFilterState) tea.Cmd {
 	return func() tea.Msg {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 
-		options := container.LogsOptions{
-			ShowStdout: true,
-			ShowStderr: true,
-			Timestamps: true,
-			Tail:       "5000",
-		}
+		options := logsOptionsFor(f, false)
 
 		reader, err := d.cli.ContainerLogs(ctx, id, options)
 		if err != nil {
@@ -551,7 +502,7 @@ func (d *DockerService) FetchContainerLogsCmd(id, name string) tea.Cmd {
 // LogStreamStartedMsg carrying the channel; a separate listener command reads
 // from it. The stream is cancelled by closing stopCh, which also cancels the
 // Docker request so the blocking read unwinds (no leaked goroutines).
-func (d *DockerService) StreamContainerLogsCmd(id, name string, stopCh <-chan struct{}, gen int) tea.Cmd {
+func (d *DockerService) StreamContainerLogsCmd(id, name string, stopCh <-chan struct{}, gen int, f LogFilterState) tea.Cmd {
 	return func() tea.Msg {
 		ctx, cancel := context.WithCancel(context.Background())
 		ch := make(chan LogChunkMsg, 16)
@@ -560,12 +511,7 @@ func (d *DockerService) StreamContainerLogsCmd(id, name string, stopCh <-chan st
 			defer close(ch)
 			defer cancel()
 
-			reader, err := d.cli.ContainerLogs(ctx, id, container.LogsOptions{
-				ShowStdout: true,
-				ShowStderr: true,
-				Follow:     true,
-				Tail:       "5000",
-			})
+			reader, err := d.cli.ContainerLogs(ctx, id, logsOptionsFor(f, true))
 			if err != nil {
 				ch <- LogChunkMsg{ContainerID: id, Gen: gen, Err: err}
 				return
@@ -1007,55 +953,76 @@ func parseLSOutput(raw, path string) ([]FileItem, error) {
 	return items, nil
 }
 
+// maxFileRead caps every single-file read (local or container) so opening a
+// large file cannot load it entirely into memory and stall the UI.
+const maxFileRead = 1 << 20
+
+// readLocalFileContent reads a local file, expanding a leading ~, and caps the
+// read at maxFileRead.
+func readLocalFileContent(path string) (string, error) {
+	f, err := os.Open(normalizeUserPath(path))
+	if err != nil {
+		return "", err
+	}
+	defer closeWithLog(f)
+	data, err := io.ReadAll(io.LimitReader(f, maxFileRead))
+	if err != nil {
+		return "", err
+	}
+	return string(data), nil
+}
+
+// readContainerFileContent copies one file out of a container and returns its
+// (capped) contents. A truncation note is appended when the file is larger than
+// maxFileRead.
+func (d *DockerService) readContainerFileContent(ctx context.Context, containerID, path string) (string, error) {
+	reader, _, err := d.cli.CopyFromContainer(ctx, containerID, path)
+	if err != nil {
+		return "", err
+	}
+	defer closeWithLog(reader)
+
+	tarReader := tar.NewReader(reader)
+	for {
+		header, err := tarReader.Next()
+		if err != nil {
+			return "", err
+		}
+		if header.Typeflag != tar.TypeReg {
+			continue
+		}
+		buf := new(bytes.Buffer)
+		n, err := io.Copy(buf, io.LimitReader(tarReader, maxFileRead))
+		if err != nil {
+			return "", err
+		}
+		content := buf.String()
+		if header.Size > maxFileRead {
+			content += fmt.Sprintf("\n\n[… file truncated: showing first %d of %d bytes …]", n, header.Size)
+		}
+		return content, nil
+	}
+}
+
 func (d *DockerService) ReadFileContentCmd(path string, isContainer bool, containerID string) tea.Cmd {
 	return func() tea.Msg {
 		if !isContainer {
-			// Expand tilde (~) in path for local files
-			path = normalizeUserPath(path)
-			f, err := os.Open(path)
+			full := normalizeUserPath(path)
+			content, err := readLocalFileContent(full)
 			if err != nil {
 				return FileContentLoadedMsg{Err: err}
 			}
-			defer closeWithLog(f)
-			// Cap the read at 1 MiB to avoid loading huge files into memory.
-			data, err := io.ReadAll(io.LimitReader(f, 1<<20))
-			if err != nil {
-				return FileContentLoadedMsg{Err: err}
-			}
-			return FileContentLoadedMsg{FilePath: path, Content: string(data), IsContainer: false}
+			return FileContentLoadedMsg{FilePath: full, Content: content, IsContainer: false}
 		}
 
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 
-		reader, _, err := d.cli.CopyFromContainer(ctx, containerID, path)
+		content, err := d.readContainerFileContent(ctx, containerID, path)
 		if err != nil {
 			return FileContentLoadedMsg{Err: err}
 		}
-		defer closeWithLog(reader)
-
-		tarReader := tar.NewReader(reader)
-		for {
-			header, err := tarReader.Next()
-			if err != nil {
-				return FileContentLoadedMsg{Err: err}
-			}
-			if header.Typeflag == tar.TypeReg {
-				// Cap the read at 1 MiB so opening a large container file
-				// doesn't load the whole file into memory and stall the UI.
-				const maxFileRead = 1 << 20
-				buf := new(bytes.Buffer)
-				n, err := io.Copy(buf, io.LimitReader(tarReader, maxFileRead))
-				if err != nil {
-					return FileContentLoadedMsg{Err: err}
-				}
-				content := buf.String()
-				if header.Size > maxFileRead {
-					content += fmt.Sprintf("\n\n[… file truncated: showing first %d of %d bytes …]", n, header.Size)
-				}
-				return FileContentLoadedMsg{FilePath: path, Content: content, IsContainer: true}
-			}
-		}
+		return FileContentLoadedMsg{FilePath: path, Content: content, IsContainer: true}
 	}
 }
 
@@ -1501,17 +1468,47 @@ func (d *DockerService) UpdateContainerLimitsCmd(form LimitsForm, totalRAM uint6
 			return ActionResultMsg{Err: fmt.Errorf("invalid CPU: %w", err)}
 		}
 
-		_, err = d.cli.ContainerUpdate(ctx, form.ContainerID, container.UpdateConfig{
+		// PIDs limit is optional; an empty field or 0 means "unlimited".
+		var pidsLimit *int64
+		if trimmed := strings.TrimSpace(form.PIDsInput); trimmed != "" {
+			n, perr := strconv.ParseInt(trimmed, 10, 64)
+			if perr != nil || n < 0 {
+				return ActionResultMsg{Err: fmt.Errorf("invalid PIDs limit %q", form.PIDsInput)}
+			}
+			pidsLimit = &n
+		}
+
+		cfg := container.UpdateConfig{
 			Resources: container.Resources{
-				Memory:   memBytes,
-				NanoCPUs: nanoCPUs,
+				Memory:    memBytes,
+				NanoCPUs:  nanoCPUs,
+				PidsLimit: pidsLimit,
 			},
-		})
-		if err != nil {
+		}
+
+		// An empty policy leaves the container's current one untouched, so
+		// "restart with policy" is only applied when the user typed one.
+		policy := strings.TrimSpace(strings.ToLower(form.RestartPolicy))
+		applyPolicy := policy != ""
+		if applyPolicy {
+			if !validRestartPolicy(policy) {
+				return ActionResultMsg{Err: fmt.Errorf("invalid restart policy %q (use no|on-failure|always|unless-stopped)", form.RestartPolicy)}
+			}
+			cfg.RestartPolicy = container.RestartPolicy{Name: container.RestartPolicyMode(policy)}
+		}
+
+		if _, err = d.cli.ContainerUpdate(ctx, form.ContainerID, cfg); err != nil {
 			return ActionResultMsg{Err: err}
 		}
 
 		TrackModifiedContainer(form.ContainerID)
+		if applyPolicy {
+			// Restart so the new policy takes effect immediately.
+			if rerr := d.cli.ContainerRestart(ctx, form.ContainerID, container.StopOptions{}); rerr != nil {
+				return ActionResultMsg{Err: fmt.Errorf("limits updated but restart failed: %w", rerr)}
+			}
+			return ActionResultMsg{Message: "Resource limits updated; restarted with policy " + policy}
+		}
 		return ActionResultMsg{Message: "Resource limits updated"}
 	}
 }
@@ -1606,51 +1603,47 @@ func (d *DockerService) SaveImageCmd(imageID, fileName string) tea.Cmd {
 	}
 }
 
-func (d *DockerService) ComposeUpCmd(project string) tea.Cmd {
+func (d *DockerService) ComposeUpCmd(project, configPath string) tea.Cmd {
 	return func() tea.Msg {
 		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 		defer cancel()
-		cmd := exec.CommandContext(ctx, "docker", "compose", "-p", project, "up", "-d")
-		out, err := cmd.CombinedOutput()
+		out, err := runCompose(ctx, project, configPath, "up", "-d")
 		if err != nil {
-			return ActionResultMsg{Err: fmt.Errorf("compose up: %v: %s", err, string(out))}
+			return ActionResultMsg{Err: fmt.Errorf("compose up: %w: %s", err, out)}
 		}
 		return ActionResultMsg{Message: fmt.Sprintf("Compose stack '%s' started", project)}
 	}
 }
 
-func (d *DockerService) ComposeDownCmd(project string) tea.Cmd {
+func (d *DockerService) ComposeDownCmd(project, configPath string) tea.Cmd {
 	return func() tea.Msg {
 		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 		defer cancel()
-		cmd := exec.CommandContext(ctx, "docker", "compose", "-p", project, "down")
-		out, err := cmd.CombinedOutput()
+		out, err := runCompose(ctx, project, configPath, "down")
 		if err != nil {
-			return ActionResultMsg{Err: fmt.Errorf("compose down: %v: %s", err, string(out))}
+			return ActionResultMsg{Err: fmt.Errorf("compose down: %w: %s", err, out)}
 		}
 		return ActionResultMsg{Message: fmt.Sprintf("Compose stack '%s' stopped", project)}
 	}
 }
 
-func (d *DockerService) ComposeRestartCmd(project string) tea.Cmd {
+func (d *DockerService) ComposeRestartCmd(project, configPath string) tea.Cmd {
 	return func() tea.Msg {
 		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 		defer cancel()
-		cmd := exec.CommandContext(ctx, "docker", "compose", "-p", project, "restart")
-		out, err := cmd.CombinedOutput()
+		out, err := runCompose(ctx, project, configPath, "restart")
 		if err != nil {
-			return ActionResultMsg{Err: fmt.Errorf("compose restart: %v: %s", err, string(out))}
+			return ActionResultMsg{Err: fmt.Errorf("compose restart: %w: %s", err, out)}
 		}
 		return ActionResultMsg{Message: fmt.Sprintf("Compose stack '%s' restarted", project)}
 	}
 }
 
-func (d *DockerService) ComposeLogsCmd(project string) tea.Cmd {
+func (d *DockerService) ComposeLogsCmd(project, configPath string) tea.Cmd {
 	return func() tea.Msg {
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
-		cmd := exec.CommandContext(ctx, "docker", "compose", "-p", project, "logs", "--tail=300")
-		out, err := cmd.CombinedOutput()
+		out, err := runCompose(ctx, project, configPath, "logs", "--tail=300")
 		if err != nil {
 			return InspectLoadedMsg{Title: "Compose Logs: " + project, Content: normalizeLogNewlines(string(out))}
 		}
@@ -1658,12 +1651,11 @@ func (d *DockerService) ComposeLogsCmd(project string) tea.Cmd {
 	}
 }
 
-func (d *DockerService) ComposeInspectCmd(project string) tea.Cmd {
+func (d *DockerService) ComposeInspectCmd(project, configPath string) tea.Cmd {
 	return func() tea.Msg {
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
-		cmd := exec.CommandContext(ctx, "docker", "compose", "-p", project, "config")
-		out, err := cmd.CombinedOutput()
+		out, err := runCompose(ctx, project, configPath, "config")
 		if err != nil {
 			return InspectLoadedMsg{Title: "Compose Config: " + project, Content: string(out)}
 		}
@@ -1697,21 +1689,54 @@ func (d *DockerService) FetchDiskUsageCmd() tea.Cmd {
 			}
 		}
 
-		reclaimable = imgSize + contSize + volSize
-
 		// Get host disk usage for Docker root directory (usually /var/lib/docker)
 		hostTotal, hostUsed, hostFree := getHostDiskUsage("/var/lib/docker")
 
+		// Cross-fill per-category sizes + reclaimable + build cache from
+		// `docker system df`, which gives a stable breakdown (Images / Containers /
+		// Local Volumes / Build Cache) with Size + Reclaimable. The SDK has no
+		// build-cache figure at all, and no per-category reclaimable.
+		df := parseDockerSystemDF()
+		imagesReclaim := df["Images"].Reclaimable
+		containersReclaim := df["Containers"].Reclaimable
+		volumesReclaim := df["Local Volumes"].Reclaimable
+		buildCache := df["Build Cache"].Size
+		buildCacheReclaim := df["Build Cache"].Reclaimable
+
+		// Prefer the SDK sizes, falling back to `docker system df` when the SDK
+		// reports nothing (e.g. containers without size accounting).
+		if imgSize == 0 {
+			imgSize = df["Images"].Size
+		}
+		if contSize == 0 {
+			contSize = df["Containers"].Size
+		}
+		if volSize == 0 {
+			volSize = df["Local Volumes"].Size
+		}
+
+		// ReclaimableSpace is what a full cleanup would actually free. When the
+		// CLI is unavailable, fall back to the coarse "everything unused" sum.
+		reclaimable = imagesReclaim + containersReclaim + volumesReclaim + buildCacheReclaim
+		if reclaimable == 0 {
+			reclaimable = imgSize + contSize + volSize
+		}
+
 		return DiskUsageMsg{
 			DiskUsage: DiskUsageInfo{
-				LayersSize:       du.LayersSize,
-				ImagesSize:       imgSize,
-				ContainersSize:   contSize,
-				VolumesSize:      volSize,
-				ReclaimableSpace: reclaimable,
-				HostTotalBytes:   hostTotal,
-				HostUsedBytes:    hostUsed,
-				HostFreeBytes:    hostFree,
+				LayersSize:            du.LayersSize,
+				ImagesSize:            imgSize,
+				ContainersSize:        contSize,
+				VolumesSize:           volSize,
+				ReclaimableSpace:      reclaimable,
+				HostTotalBytes:        hostTotal,
+				HostUsedBytes:         hostUsed,
+				HostFreeBytes:         hostFree,
+				ImagesReclaimable:     imagesReclaim,
+				ContainersReclaimable: containersReclaim,
+				VolumesReclaimable:    volumesReclaim,
+				BuildCacheSize:        buildCache,
+				BuildCacheReclaimable: buildCacheReclaim,
 			},
 		}
 	}
@@ -1879,3 +1904,12 @@ func (d *DockerService) ExecContainerTTYCmd(id string) tea.Cmd {
 // plugins with no Go-SDK equivalent). Arguments are passed as discrete
 // parameters (never via /bin/sh -c) to avoid shell injection.
 // ---------------------------------------------------------------------------
+
+// validRestartPolicy reports whether name is one of Docker's restart policies.
+func validRestartPolicy(name string) bool {
+	switch name {
+	case "no", "on-failure", "always", "unless-stopped":
+		return true
+	}
+	return false
+}

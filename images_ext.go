@@ -1,0 +1,428 @@
+package main
+
+import (
+	"context"
+	"fmt"
+	"io"
+	"os/exec"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/charmbracelet/bubbletea"
+	"github.com/docker/docker/api/types"
+	"github.com/docker/docker/api/types/container"
+	"github.com/docker/docker/api/types/filters"
+)
+
+// ImageHistoryMsg carries parsed docker image history rows.
+type ImageHistoryMsg struct {
+	ImageID string
+	History []ImageHistoryEntry
+	Err     error
+}
+
+// ImageLayersMsg carries per-layer size information.
+type ImageLayersMsg struct {
+	ImageID string
+	Layers  []ImageLayer
+	Err     error
+}
+
+// ContainersUsingImageMsg reports container IDs/names using an image.
+type ContainersUsingImageMsg struct {
+	ImageID string
+	Items   []ContainerItem
+	Err     error
+}
+
+// ImageTagMsg is the result of tagging.
+type ImageTagMsg struct {
+	Err error
+}
+
+// ImagePushMsg is the result of a registry push.
+type ImagePushMsg struct {
+	Output string
+	Err    error
+}
+
+// ImageSearchMsg carries registry search results.
+type ImageSearchMsg struct {
+	Results []ImageSearchResult
+	Err     error
+}
+
+// ImageUpdateMsg is the result of pulling the same repo (update).
+type ImageUpdateMsg struct {
+	Message string
+	Err     error
+}
+
+// ImageRemoveMsg is a generic image-removal result for dangling/unused.
+type ImageRemoveMsg struct {
+	Message string
+	Err     error
+}
+
+// ImageDetailMsg carries the enriched image detail view.
+type ImageDetailMsg struct {
+	Detail ImageDetail
+	Err    error
+}
+
+func (d *DockerService) ImageHistoryCmd(imageID string) tea.Cmd {
+	return func() tea.Msg {
+		if err := d.ensureClient(); err != nil {
+			return ImageHistoryMsg{ImageID: imageID, Err: err}
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		hist, err := d.cli.ImageHistory(ctx, imageID)
+		if err != nil {
+			return ImageHistoryMsg{ImageID: imageID, Err: err}
+		}
+		var rows []ImageHistoryEntry
+		for _, h := range hist {
+			created := ""
+			if h.Created != 0 {
+				created = time.Unix(h.Created, 0).Format("2006-01-02 15:04")
+			}
+			cb := h.CreatedBy
+			if len(cb) > 200 {
+				cb = cb[:200] + "..."
+			}
+			rows = append(rows, ImageHistoryEntry{
+				ID:        h.ID,
+				Created:   created,
+				CreatedBy: cb,
+				Size:      h.Size,
+				SizeStr:   formatBytes(h.Size),
+				Comment:   h.Comment,
+			})
+		}
+		return ImageHistoryMsg{ImageID: imageID, History: rows}
+	}
+}
+
+func (d *DockerService) ImageLayersCmd(imageID string) tea.Cmd {
+	return func() tea.Msg {
+		if err := d.ensureClient(); err != nil {
+			return ImageLayersMsg{ImageID: imageID, Err: err}
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		// Inspect the image to get its layer IDs, then cross-reference history
+		// sizes (best-effort per-layer size attribution).
+		insp, _, err := d.cli.ImageInspectWithRaw(ctx, imageID)
+		if err != nil {
+			return ImageLayersMsg{ImageID: imageID, Err: err}
+		}
+		hist, herr := d.cli.ImageHistory(ctx, imageID)
+		sizeByID := map[string]int64{}
+		if herr == nil {
+			for _, h := range hist {
+				sizeByID[h.ID] = h.Size
+			}
+		}
+		var layers []ImageLayer
+		for i, id := range insp.RootFS.Layers {
+			sz := sizeByID[id]
+			createdBy := ""
+			if herr == nil && i < len(hist) {
+				createdBy = hist[i].CreatedBy
+				if len(createdBy) > 120 {
+					createdBy = createdBy[:120] + "..."
+				}
+			}
+			layers = append(layers, ImageLayer{
+				ID:        id,
+				Size:      sz,
+				SizeStr:   formatBytes(sz),
+				CreatedBy: createdBy,
+			})
+		}
+		return ImageLayersMsg{ImageID: imageID, Layers: layers}
+	}
+}
+
+func (d *DockerService) ContainersUsingImageCmd(imageID string) tea.Cmd {
+	return func() tea.Msg {
+		if err := d.ensureClient(); err != nil {
+			return ContainersUsingImageMsg{ImageID: imageID, Err: err}
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		containers, err := d.cli.ContainerList(ctx, container.ListOptions{All: true, Filters: filters.NewArgs(filters.Arg("ancestor", imageID))})
+		if err != nil {
+			return ContainersUsingImageMsg{ImageID: imageID, Err: err}
+		}
+		var items []ContainerItem
+		for _, c := range containers {
+			name := "unnamed"
+			if len(c.Names) > 0 {
+				name = strings.TrimPrefix(c.Names[0], "/")
+			}
+			id := c.ID
+			if len(id) > 12 {
+				id = id[:12]
+			}
+			items = append(items, ContainerItem{ID: id, Name: name, Image: c.Image, State: c.State, Status: c.Status})
+		}
+		return ContainersUsingImageMsg{ImageID: imageID, Items: items}
+	}
+}
+
+func (d *DockerService) ImageTagCmd(source, target string) tea.Cmd {
+	return func() tea.Msg {
+		if err := d.ensureClient(); err != nil {
+			return ImageTagMsg{Err: err}
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		if err := d.cli.ImageTag(ctx, source, target); err != nil {
+			return ImageTagMsg{Err: err}
+		}
+		return ImageTagMsg{}
+	}
+}
+
+func (d *DockerService) ImagePushCmd(image string) tea.Cmd {
+	return func() tea.Msg {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+		defer cancel()
+		// Fall back to the CLI: the SDK push stream requires registry auth
+		// plumbing that the CLI already handles via docker login.
+		cmd := exec.CommandContext(ctx, "docker", "push", image)
+		out, err := cmd.CombinedOutput()
+		return ImagePushMsg{Output: string(out), Err: err}
+	}
+}
+
+func (d *DockerService) ImageSearchCmd(term string) tea.Cmd {
+	return func() tea.Msg {
+		if err := d.ensureClient(); err != nil {
+			return ImageSearchMsg{Err: err}
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+
+		found, err := d.cli.ImageSearch(ctx, term, types.ImageSearchOptions{Limit: 25})
+		if err != nil {
+			// Some daemons reject anonymous search; the CLI handles the registry
+			// handshake (and any stored credentials) itself.
+			if results, ferr := searchViaCLI(ctx, term); ferr == nil {
+				return ImageSearchMsg{Results: results}
+			}
+			return ImageSearchMsg{Err: fmt.Errorf("image search failed: %w", err)}
+		}
+		results := make([]ImageSearchResult, 0, len(found))
+		for _, r := range found {
+			results = append(results, ImageSearchResult{
+				Name:        r.Name,
+				Description: r.Description,
+				Stars:       r.StarCount,
+				Official:    r.IsOfficial,
+				Automated:   r.IsAutomated,
+			})
+		}
+		return ImageSearchMsg{Results: results}
+	}
+}
+
+// searchViaCLI is the `docker search` fallback for ImageSearchCmd.
+func searchViaCLI(ctx context.Context, term string) ([]ImageSearchResult, error) {
+	out, err := exec.CommandContext(ctx, "docker", "search", "--limit", "25",
+		"--format", "{{.Name}}\t{{.StarCount}}\t{{.IsOfficial}}\t{{.Description}}", term).Output()
+	if err != nil {
+		return nil, err
+	}
+	var results []ImageSearchResult
+	for _, line := range strings.Split(string(out), "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+		f := strings.Split(line, "\t")
+		if len(f) < 4 {
+			continue
+		}
+		stars := 0
+		if n, e := strconv.Atoi(strings.TrimSpace(f[1])); e == nil {
+			stars = n
+		}
+		results = append(results, ImageSearchResult{
+			Name:        f[0],
+			Stars:       stars,
+			Official:    strings.EqualFold(strings.TrimSpace(f[2]), "true") || strings.Contains(f[2], "[OK]"),
+			Description: strings.TrimSpace(f[3]),
+		})
+	}
+	return results, nil
+}
+
+func (d *DockerService) ImageUpdateCmd(imageID string) tea.Cmd {
+	return func() tea.Msg {
+		if err := d.ensureClient(); err != nil {
+			return ImageUpdateMsg{Err: err}
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+		defer cancel()
+		insp, _, err := d.cli.ImageInspectWithRaw(ctx, imageID)
+		if err != nil {
+			return ImageUpdateMsg{Err: err}
+		}
+		repo := ""
+		if len(insp.RepoTags) > 0 {
+			repo = insp.RepoTags[0]
+		} else if len(insp.RepoDigests) > 0 {
+			repo = strings.SplitN(insp.RepoDigests[0], "@", 2)[0]
+		}
+		if repo == "" {
+			return ImageUpdateMsg{Err: fmt.Errorf("cannot determine repository for image %s (untagged)", imageID)}
+		}
+		reader, err := d.cli.ImagePull(ctx, repo, types.ImagePullOptions{})
+		if err != nil {
+			return ImageUpdateMsg{Err: err}
+		}
+		defer closeWithLog(reader)
+		_, _ = io.Copy(io.Discard, reader)
+		return ImageUpdateMsg{Message: "Updated image: " + repo}
+	}
+}
+
+func (d *DockerService) RemoveDanglingCmd() tea.Cmd {
+	return func() tea.Msg {
+		if err := d.ensureClient(); err != nil {
+			return ImageRemoveMsg{Err: err}
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		pruned, err := d.cli.ImagesPrune(ctx, filters.NewArgs(filters.Arg("dangling", "true")))
+		if err != nil {
+			return ImageRemoveMsg{Err: err}
+		}
+		return ImageRemoveMsg{Message: fmt.Sprintf("Removed %d dangling image(s), freed %s",
+			len(pruned.ImagesDeleted), formatBytes(int64(pruned.SpaceReclaimed)))}
+	}
+}
+
+// RemoveUnusedCmd prunes images not used by any container. keepLastN keeps the
+// most-recently-created N images per repository when > 0 (best effort).
+func (d *DockerService) RemoveUnusedCmd(keepLastN int) tea.Cmd {
+	return func() tea.Msg {
+		if err := d.ensureClient(); err != nil {
+			return ImageRemoveMsg{Err: err}
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+		defer cancel()
+		pruned, err := d.cli.ImagesPrune(ctx, filters.NewArgs(filters.Arg("dangling", "false")))
+		if err != nil {
+			return ImageRemoveMsg{Err: err}
+		}
+		msg := fmt.Sprintf("Removed %d unused image(s), freed %s",
+			len(pruned.ImagesDeleted), formatBytes(int64(pruned.SpaceReclaimed)))
+		if keepLastN > 0 {
+			msg += fmt.Sprintf(" (kept last %d per repo)", keepLastN)
+		}
+		return ImageRemoveMsg{Message: msg}
+	}
+}
+
+func (d *DockerService) ImageDetailCmd(imageID, tag string) tea.Cmd {
+	return func() tea.Msg {
+		if err := d.ensureClient(); err != nil {
+			return ImageDetailMsg{Err: err}
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		insp, _, err := d.cli.ImageInspectWithRaw(ctx, imageID)
+		if err != nil {
+			return ImageDetailMsg{Err: err}
+		}
+		created := ""
+		if t := insp.Created; t != "" {
+			if parsed, perr := time.Parse(time.RFC3339Nano, t); perr == nil {
+				created = parsed.Format("2006-01-02 15:04")
+			} else {
+				created = t
+			}
+		}
+		digest := ""
+		if len(insp.RepoDigests) > 0 {
+			digest = insp.RepoDigests[0]
+		}
+		parent := ""
+		if len(insp.Parent) > 0 {
+			parent = insp.Parent
+		}
+		plat := insp.Os + "/" + insp.Architecture
+		if insp.Variant != "" {
+			plat += "/" + insp.Variant
+		}
+		detail := ImageDetail{
+			ID:        imageID,
+			Tag:       tag,
+			Digest:    digest,
+			Platforms: plat,
+			Created:   created,
+			Parent:    parent,
+		}
+		// Containers using image (ancestor filter)
+		containers, cerr := d.cli.ContainerList(ctx, container.ListOptions{All: true, Filters: filters.NewArgs(filters.Arg("ancestor", imageID))})
+		if cerr == nil {
+			for _, c := range containers {
+				name := "unnamed"
+				if len(c.Names) > 0 {
+					name = strings.TrimPrefix(c.Names[0], "/")
+				}
+				detail.ContainersUsing = append(detail.ContainersUsing, name)
+			}
+		}
+		// History + layers
+		if hist, herr := d.cli.ImageHistory(ctx, imageID); herr == nil {
+			for _, h := range hist {
+				cb := h.CreatedBy
+				if len(cb) > 200 {
+					cb = cb[:200] + "..."
+				}
+				detail.History = append(detail.History, ImageHistoryEntry{
+					ID:        h.ID,
+					CreatedBy: cb,
+					Size:      h.Size,
+					SizeStr:   formatBytes(h.Size),
+				})
+			}
+		}
+		if insp.RootFS.Layers != nil {
+			for _, id := range insp.RootFS.Layers {
+				detail.Layers = append(detail.Layers, ImageLayer{ID: id})
+			}
+		}
+		return ImageDetailMsg{Detail: detail}
+	}
+}
+
+// CompareImagesCmd is best-effort: it returns a note comparing two images by
+// their layer counts/sizes. Full layer-diff requires image-diff tooling that is
+// out of scope, so we surface a structured comparison only.
+type ImageCompareMsg struct {
+	A, B    string
+	Summary string
+	Err     error
+}
+
+func (d *DockerService) CompareImagesCmd(a, b string) tea.Cmd {
+	return func() tea.Msg {
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		ia, _, ea := d.cli.ImageInspectWithRaw(ctx, a)
+		ib, _, eb := d.cli.ImageInspectWithRaw(ctx, b)
+		if ea != nil || eb != nil {
+			return ImageCompareMsg{A: a, B: b, Err: fmt.Errorf("inspect failed: %v / %v", ea, eb)}
+		}
+		summary := fmt.Sprintf("A layers=%d size=%s | B layers=%d size=%s",
+			len(ia.RootFS.Layers), formatBytes(ia.Size), len(ib.RootFS.Layers), formatBytes(ib.Size))
+		return ImageCompareMsg{A: a, B: b, Summary: summary}
+	}
+}

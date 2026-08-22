@@ -7,9 +7,11 @@ import (
 
 	"github.com/docker/docker/api/types"
 	"github.com/docker/docker/api/types/container"
+	"github.com/docker/docker/api/types/events"
 	"github.com/docker/docker/api/types/filters"
 	"github.com/docker/docker/api/types/image"
 	"github.com/docker/docker/api/types/network"
+	"github.com/docker/docker/api/types/registry"
 	"github.com/docker/docker/api/types/system"
 	"github.com/docker/docker/api/types/volume"
 	specs "github.com/opencontainers/image-spec/specs-go/v1"
@@ -184,6 +186,42 @@ func (m *MockDockerClient) VolumeInspect(ctx context.Context, volumeID string) (
 func (m *MockDockerClient) DiskUsage(ctx context.Context, options types.DiskUsageOptions) (types.DiskUsage, error) {
 	args := m.Called(ctx, options)
 	return args.Get(0).(types.DiskUsage), args.Error(1)
+}
+
+func (m *MockDockerClient) ContainerRename(ctx context.Context, containerID, newName string) error {
+	return nil
+}
+
+func (m *MockDockerClient) ContainerCommit(ctx context.Context, containerID string, options container.CommitOptions) (types.IDResponse, error) {
+	return types.IDResponse{}, nil
+}
+
+func (m *MockDockerClient) ContainerExport(ctx context.Context, containerID string) (io.ReadCloser, error) {
+	return nil, nil
+}
+
+func (m *MockDockerClient) ImageHistory(ctx context.Context, imageID string) ([]image.HistoryResponseItem, error) {
+	return nil, nil
+}
+
+func (m *MockDockerClient) ImageTag(ctx context.Context, source, target string) error {
+	return nil
+}
+
+func (m *MockDockerClient) ImageSearch(ctx context.Context, term string, options types.ImageSearchOptions) ([]registry.SearchResult, error) {
+	return nil, nil
+}
+
+func (m *MockDockerClient) Events(ctx context.Context, options types.EventsOptions) (<-chan events.Message, <-chan error) {
+	return make(chan events.Message), make(chan error, 1)
+}
+
+func (m *MockDockerClient) ContainerPause(ctx context.Context, containerID string) error {
+	return nil
+}
+
+func (m *MockDockerClient) ContainerUnpause(ctx context.Context, containerID string) error {
+	return nil
 }
 
 func TestDockerService_FetchSystemStatsCmd(t *testing.T) {

@@ -14,11 +14,14 @@ import (
 
 	"github.com/charmbracelet/bubbles/key"
 	"github.com/charmbracelet/bubbles/spinner"
-	"github.com/charmbracelet/bubbles/textinput"
 	"github.com/charmbracelet/bubbles/textarea"
+	"github.com/charmbracelet/bubbles/textinput"
 	"github.com/charmbracelet/bubbles/viewport"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
+
+	"github.com/docker/docker/api/types"
+	"github.com/docker/docker/api/types/filters"
 )
 
 // userHomeDir returns the current user's home directory, falling back to "."
@@ -36,6 +39,10 @@ type TickMsg time.Time
 // ListTickMsg drives the slower container-list refresh (every ~10s), separate
 // from the 3s stats heartbeat, to avoid hammering the Docker API.
 type ListTickMsg time.Time
+
+// ScheduledCleanupTickMsg fires on a long interval to run policies whose
+// Scheduled flag is enabled (after explicit enable).
+type ScheduledCleanupTickMsg time.Time
 
 // Progress animation is now driven by bubbles/spinner (spinner.TickMsg) instead
 // of a hand-rolled OpTickMsg.
@@ -72,40 +79,40 @@ type Model struct {
 	// a different container after a refresh or re-sort.
 	selectedContainerID string
 
-	activeLogs         string
-	logLines           []string
-	logFollow          bool
-	logInitialLoad     bool
-	logStreamCh        <-chan LogChunkMsg
-	logStreamContainer string
-	logGen             int
-	logStopCh          chan struct{}
-	logMu              sync.Mutex
-	logGotoMode        bool
-	logGotoInput       string
-	logSearchMode      bool
-	logSearchInput     string
-	logSearchQuery     string
-	logSearchMatches   []int
-	logSearchIdx       int
-	logCursorLine      int
-	lastClickTime      time.Time
-	lastClickX         int
-	lastClickY         int
-	lastClickPane      FocusArea
-	modalInputs        []textinput.Model
-	modalTextArea      textarea.Model
-	lastModalInit      ModalType
-	logsViewport       viewport.Model
-	inspectViewport    viewport.Model
-	activeProcesses        []ProcessItem
-	activeStats            ContainerRealtimeStats
-	allContainerCPU        float64
-	allContainerMemUsage   uint64
-	allContainerMemLimit   uint64
-	allContainerRunning    int
-	localFiles             []FileItem
-	containerFiles     []FileItem
+	activeLogs           string
+	logLines             []string
+	logFollow            bool
+	logInitialLoad       bool
+	logStreamCh          <-chan LogChunkMsg
+	logStreamContainer   string
+	logGen               int
+	logStopCh            chan struct{}
+	logMu                sync.Mutex
+	logGotoMode          bool
+	logGotoInput         string
+	logSearchMode        bool
+	logSearchInput       string
+	logSearchQuery       string
+	logSearchMatches     []int
+	logSearchIdx         int
+	logCursorLine        int
+	lastClickTime        time.Time
+	lastClickX           int
+	lastClickY           int
+	lastClickPane        FocusArea
+	modalInputs          []textinput.Model
+	modalTextArea        textarea.Model
+	lastModalInit        ModalType
+	logsViewport         viewport.Model
+	inspectViewport      viewport.Model
+	activeProcesses      []ProcessItem
+	activeStats          ContainerRealtimeStats
+	allContainerCPU      float64
+	allContainerMemUsage uint64
+	allContainerMemLimit uint64
+	allContainerRunning  int
+	localFiles           []FileItem
+	containerFiles       []FileItem
 	// containerFileCache caches directory listings by "containerID\x00path" so
 	// that toggling back to a previously viewed container/path avoids a fresh
 	// `ls` exec round-trip.
@@ -121,7 +128,7 @@ type Model struct {
 	// the footer while an upload/download/move/delete is in flight.
 	opRunning bool
 
-	opLabel   string
+	opLabel string
 
 	// opTotal/opDone track multi-step operations (e.g. Disk Cleanup) so the
 	// progress indicator stays visible until every step finishes and can show a
@@ -133,7 +140,7 @@ type Model struct {
 	// opSpinner renders an indeterminate spinner while an operation is in flight
 	// (single-step ops, or between steps of a multi-step run). For multi-step runs
 	// we additionally show a step counter + a simple determinate bar.
-	opSpinner spinner.Model
+	opSpinner            spinner.Model
 	activeModal          ModalType
 	confirmData          ConfirmModalData
 	runForm              RunContainerForm
@@ -150,15 +157,153 @@ type Model struct {
 	modalContainerSelect int
 	formActiveField      int
 	cleanupForm          CleanupForm
+	// Wave 3 (Phase 3) state
+	thresholds       ThresholdsConfig
+	cleanupPolicies  []CleanupPolicy
+	dockerfilePath   string
+	alertFields      [4]string // disk%, mem%, dockerStorage%, buildCacheGB (editor)
+	contexts         []ContextInfo
+	contextSel       int
+	activeAlerts     []ResourceAlert
+	lastAlertEval    time.Time
+	cleanupPolicySel int
 
 	// Multi-selection for the file manager. Items are indexed by their position
 	// in the pane's file slice; operations act on the whole set when non-empty.
-	localSelection      map[int]bool
-	containerSelection  map[int]bool
-	localSelAnchor      int // shift-selection anchor (-1 = none)
-	containerSelAnchor  int
-	pendingDeletes      []string // container-or-local paths awaiting confirm
-	pendingDeleteCont   bool     // true => container paths, false => local paths
+	localSelection     map[int]bool
+	containerSelection map[int]bool
+	localSelAnchor     int // shift-selection anchor (-1 = none)
+	containerSelAnchor int
+	pendingDeletes     []string // container-or-local paths awaiting confirm
+	pendingDeleteCont  bool     // true => container paths, false => local paths
+
+	// Phase 1: Diagnostics + Events + advanced features
+	events           []DockerEvent
+	eventStreamCh    <-chan DockerEvent
+	eventStreamGen   int
+	eventStopCh      chan struct{}
+	eventPaused      bool
+	eventFilterOpts  EventsFilterOpts
+	eventFilterField int
+
+	diagnosticActions []DiagnosticAction
+	diagnosticSel     int
+	// diagnosticActionRows is the terminal-row -> action-index hit test recorded
+	// by renderDiagnosticsSection so the hub can be clicked.
+	diagnosticActionRows map[int]int
+
+	systemActions []ActionEntry
+
+	connectivityResults []NetworkConnectivityResult
+	connectivityNetwork string
+	connectivitySource  string
+
+	// resourceHistory is the bounded host/Docker-aggregate sample ring (2.4);
+	// containerHistory is the per-container series for the container whose
+	// Details tab is open and is reset when that selection changes.
+	resourceHistory    ResourceRing
+	containerHistory   ResourceRing
+	containerHistoryID string
+
+	// Wave 2 state: read-only file diff, the environment manager and the Env
+	// tab's secret-masking toggle.
+	diffData   FileDiffData
+	envManager EnvManagerState
+	envReveal  bool
+
+	imageHistoryCache    map[string][]ImageHistoryEntry
+	imageLayersCache     map[string][]ImageLayer
+	containersUsingCache map[string][]ContainerItem
+	imageDetailCache     map[string]ImageDetail
+
+	volumeBrowsePath string
+	orphanVolumes    []VolumeItem
+	orphanSelected   map[int]bool
+
+	composeServiceView *ComposeStackItem
+	composeServiceSel  int
+
+	logFilter LogFilterState
+	// logView is the filtered/formatted projection of logLines that the
+	// viewport actually renders; logViewDim marks lines kept only for context
+	// by the dim-non-match toggle. Both are rebuilt by refreshLogView.
+	logView       []string
+	logViewDim    []bool
+	logAllMode    bool
+	logFilterForm LogFilterForm
+
+	renameForm       RenameContainerForm
+	commitForm       CommitContainerForm
+	imageTagForm     ImageTagForm
+	imagePushForm    ImagePushForm
+	imageSearchForm  ImageSearchForm
+	eventsFilterForm EventsFilterForm
+	diffContent      string
+
+	imageSearchResults []ImageSearchResult
+	imageSearchSel     int
+	diagnosticReport   DiagnosticReport
+
+	// Orphan-volume modal state: cursor plus the multi-select mark set, and the
+	// snapshot the modal was opened with (so indices stay valid while a
+	// background refresh replaces m.volumes).
+	orphanSel int
+
+	// Read-only volume browser state.
+	volumeBrowseName  string
+	volumeBrowseFiles []FileItem
+	volumeBrowseSel   int
+
+	containerDetail   ContainerDetail
+	containerDetailID string
+
+	// System section scrolling. renderSystemSection produces more content than
+	// one screen, so the workspace keeps a line offset and renders only the
+	// visible slice. systemActionRows is the terminal-row -> hub-index hit test
+	// recorded by the last render so clicks can launch an action.
+	// workspaceChromeRows is the measured height of the current section's
+	// context menu plus its blank separator, recorded by renderWorkspace so a
+	// section can size its own scroll window.
+	workspaceChromeRows int
+
+	systemScroll      int
+	systemFollowHub   bool
+	systemLineCount   int
+	systemVisibleRows int
+	systemActionRows  map[int]int
+
+	// Container Diagnostics tab: the socket list is scrollable, filterable and
+	// searchable. netConnFilter is a filter expression (see MatchNetConn),
+	// netConnSearch the active `/` query and netConnMatches its hit indexes.
+	netConnScroll      int
+	netConnSel         int
+	netConnRows        int
+	netConnFilter      string
+	netConnFilterMode  bool
+	netConnFilterInput string
+	netConnStateIdx    int
+	netConnSearch      string
+	netConnSearchMode  bool
+	netConnSearchInput string
+	netConnMatches     []int
+	netConnMatchIdx    int
+	netConnDataTop     int
+	// netConnPanelHeaderRows is how many rows the socket panel draws above its
+	// first data row, recorded by the renderer for the mouse hit test.
+	netConnPanelHeaderRows int
+
+	// Volume browser: browsing is host-side when the mountpoint is readable and
+	// falls back to a transient helper container otherwise (volumeBrowseHelper).
+	// volumeBrowseSub is the path inside the volume, volumeBrowseMount its host
+	// mountpoint.
+	volumeBrowseHelper bool
+	volumeBrowseSub    string
+	volumeBrowseMount  string
+	volumeBrowseNote   string
+	// volumeBrowseReturn re-opens the browser after a file viewer/editor opened
+	// from it is closed, so browsing is not lost on every preview.
+	volumeBrowseReturn bool
+
 	err error
 }
 
@@ -170,30 +315,48 @@ func NewModel() *Model {
 	inspectVp := viewport.New(80, 20)
 
 	m := &Model{
-		dockerService:   ds,
-		styles:          styles,
-		tableView:       NewTableView(styles),
-		modalView:       NewModalView(styles),
-		currentSection:  SectionContainers,
-		currentFocus:    FocusWorkspace,
-		currentTab:      TabDetails,
-		logsViewport:    logsVp,
-		logFollow:       true,
-		inspectViewport: inspectVp,
-		localPath:       userHomeDir(),
-		containerPath:   "/",
+		dockerService:      ds,
+		styles:             styles,
+		tableView:          NewTableView(styles),
+		modalView:          NewModalView(styles),
+		currentSection:     SectionContainers,
+		currentFocus:       FocusWorkspace,
+		currentTab:         TabDetails,
+		logsViewport:       logsVp,
+		logFollow:          true,
+		inspectViewport:    inspectVp,
+		localPath:          userHomeDir(),
+		containerPath:      "/",
 		containerFileCache: make(map[string][]FileItem),
-		localSelAnchor:    -1,
+		localSelAnchor:     -1,
 		containerSelAnchor: -1,
-		sortPrefs:         defaultSortPrefs(),
-		runForm:         RunContainerForm{ImageName: "", ContainerName: "", PortBindings: "8080:80"},
-		createNetForm:   CreateNetworkForm{Name: "my_network", Driver: "bridge"},
-		createVolForm:   CreateVolumeForm{Name: "my_volume", Driver: "local"},
-		opSpinner:       spinner.New(spinner.WithSpinner(spinner.Dot)),
-		err:             err,
+		sortPrefs:          defaultSortPrefs(),
+		runForm:            RunContainerForm{ImageName: "", ContainerName: "", PortBindings: "8080:80"},
+		createNetForm:      CreateNetworkForm{Name: "my_network", Driver: "bridge"},
+		createVolForm:      CreateVolumeForm{Name: "my_volume", Driver: "local"},
+		opSpinner:          spinner.New(spinner.WithSpinner(spinner.Dot)),
+		logFilter:          DefaultLogFilterState(),
+		orphanSelected:     make(map[int]bool),
+		resourceHistory:    NewResourceRing(resourceHistoryCap),
+		containerHistory:   NewResourceRing(resourceHistoryCap),
+		err:                err,
 	}
 
+	// The Diagnostics section is an intent-based action list rather than a
+	// Docker resource list, so its entries are built once at startup.
+	m.diagnosticActions = m.diagnosticActionsList()
+
+	// The System section also surfaces an intent-based actions hub so the
+	// same cleanup/runtime operations are reachable from the control surface.
+	m.systemActions = systemActionHub()
+
 	m.loadPrefs()
+	if m.thresholds == (ThresholdsConfig{}) {
+		m.thresholds = DefaultThresholds()
+	}
+	if len(m.cleanupPolicies) == 0 {
+		m.cleanupPolicies = DefaultCleanupPolicies()
+	}
 	return m
 }
 
@@ -222,15 +385,23 @@ func (m *Model) loadPrefs() {
 		return
 	}
 	var p struct {
-		Sort    SortPrefs `json:"sort"`
-		Section Section   `json:"section"`
+		Sort       SortPrefs        `json:"sort"`
+		Section    Section          `json:"section"`
+		Thresholds ThresholdsConfig `json:"thresholds"`
+		Policies   []CleanupPolicy  `json:"cleanupPolicies"`
 	}
 	if err := json.Unmarshal(data, &p); err != nil {
 		return
 	}
 	m.sortPrefs = p.Sort
-	if p.Section >= SectionContainers && p.Section <= SectionSystem {
+	if p.Section >= SectionContainers && p.Section <= SectionEvents {
 		m.currentSection = p.Section
+	}
+	if p.Thresholds != (ThresholdsConfig{}) {
+		m.thresholds = p.Thresholds
+	}
+	if len(p.Policies) > 0 {
+		m.cleanupPolicies = p.Policies
 	}
 }
 
@@ -241,9 +412,11 @@ func (m *Model) savePrefs() {
 		return
 	}
 	p := struct {
-		Sort    SortPrefs `json:"sort"`
-		Section Section   `json:"section"`
-	}{Sort: m.sortPrefs, Section: m.currentSection}
+		Sort       SortPrefs        `json:"sort"`
+		Section    Section          `json:"section"`
+		Thresholds ThresholdsConfig `json:"thresholds"`
+		Policies   []CleanupPolicy  `json:"cleanupPolicies"`
+	}{Sort: m.sortPrefs, Section: m.currentSection, Thresholds: m.thresholds, Policies: m.cleanupPolicies}
 	data, err := json.MarshalIndent(p, "", "  ")
 	if err != nil {
 		return
@@ -268,9 +441,65 @@ func (m *Model) Init() tea.Cmd {
 		m.dockerService.FetchComposeStacksCmd(),
 		m.dockerService.FetchDiskUsageCmd(),
 		m.dockerService.FetchAllContainerStatsCmd(),
+		// The scheduled-cleanup ticker only acts when a policy's Scheduled
+		// flag is enabled, so it is safe to always include.
 		m.tickEvery(),
 		m.listTickEvery(),
+		m.scheduledCleanupTick(),
 	)
+}
+
+// refreshAllData re-fetches every section after a context switch so the UI
+// reflects the newly connected Docker daemon. It mirrors Init's initial batch.
+func (m *Model) refreshAllData() []tea.Cmd {
+	return []tea.Cmd{
+		m.dockerService.FetchSystemStatsCmd(),
+		m.dockerService.FetchContainersCmd(),
+		m.dockerService.FetchImagesCmd(),
+		m.dockerService.FetchNetworksCmd(),
+		m.dockerService.FetchVolumesCmd(),
+		m.dockerService.FetchComposeStacksCmd(),
+		m.dockerService.FetchDiskUsageCmd(),
+		m.dockerService.FetchAllContainerStatsCmd(),
+	}
+}
+
+// scheduledCleanupTick returns a command that runs any policies whose
+// Scheduled flag is enabled, on a long interval. It is only wired into Init
+// when at least one policy is scheduled, and never deletes data without the
+// policy having been explicitly enabled (data-loss guarded).
+func (m *Model) scheduledCleanupTick() tea.Cmd {
+	return tea.Every(60*time.Minute, func(t time.Time) tea.Msg {
+		return ScheduledCleanupTickMsg(t)
+	})
+}
+
+// evaluateAlerts computes the currently-active resource alerts from the
+// latest measurements and the (persisted, configurable) thresholds. It is
+// debounced by the caller so the status line is not recomputed every tick.
+func (m *Model) evaluateAlerts() []ResourceAlert {
+	var hostUsedPct, dockerStoragePct float64
+	if m.diskUsage.HostTotalBytes > 0 {
+		hostUsedPct = 100.0 * float64(m.diskUsage.HostUsedBytes) / float64(m.diskUsage.HostTotalBytes)
+	}
+	dockerTotal := m.diskUsage.ImagesSize + m.diskUsage.ContainersSize + m.diskUsage.VolumesSize
+	if m.diskUsage.HostTotalBytes > 0 {
+		dockerStoragePct = 100.0 * float64(dockerTotal) / float64(m.diskUsage.HostTotalBytes)
+	}
+	return EvaluateThresholds(hostUsedPct, m.systemStats.RAMUsagePct, dockerStoragePct, m.diskUsage.BuildCacheSize, m.thresholds)
+}
+
+// alertBanner renders the persistent alert banner shown above the footer when
+// any resource threshold is breached.
+func (m *Model) alertBanner() string {
+	if len(m.activeAlerts) == 0 {
+		return ""
+	}
+	var parts []string
+	for _, a := range m.activeAlerts {
+		parts = append(parts, fmt.Sprintf("%s:%s", a.Label, a.Message))
+	}
+	return m.styles.StatusStopped.Render("ALERT: " + strings.Join(parts, "  |  "))
 }
 
 func (m *Model) tickEvery() tea.Cmd {
@@ -338,6 +567,10 @@ func (m *Model) refreshSelectedContainerID() {
 	}
 	if m.selectedContainerID != prev {
 		m.clearFileSelections()
+		// The resource-history series belongs to one container, so it must not
+		// carry over to the newly selected one (2.4).
+		m.containerHistory.Reset()
+		m.containerHistoryID = m.selectedContainerID
 	}
 }
 
@@ -384,24 +617,71 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 						cmds = append(cmds, m.dockerService.FetchContainerTopCmd(id))
 					}
 				}
+				// The host sample feeds the resource-history sparklines (2.4).
+				cmds = append(cmds, m.dockerService.ResourceSampleCmd())
 			case SectionSystem:
 				// Disk usage is relatively expensive, so it is refreshed on the
 				// slower 10s timer (ListTickMsg) and on section entry instead of
-				// on every 3s stats tick.
+				// on every 3s stats tick. Only the cheap host sample runs here,
+				// so the resource-history dashboard keeps moving (2.4).
+				cmds = append(cmds, m.dockerService.ResourceSampleCmd())
+			case SectionVolumes, SectionCompose:
+				// Volume sizes (host `du` per mountpoint) and compose-file
+				// scanning + YAML parsing are both expensive, so these lists also
+				// move to the slower 10s timer.
+			case SectionEvents:
+				// The event list is fed by a live stream; re-fetching here would
+				// tear the stream down and re-open it every three seconds.
+			case SectionDiagnostics:
+				// Only the cheap resource sample runs on the fast tick so the
+				// sparklines animate; the report is generated on demand.
+				cmds = append(cmds, m.dockerService.ResourceSampleCmd())
 			default:
 				cmds = append(cmds, m.refreshCurrentSectionCmd())
 			}
 		}
+		// Debounced resource-alert evaluation (3.4): recompute at most every
+		// 10s so the banner does not churn on every 3s tick.
+		if time.Since(m.lastAlertEval) >= 10*time.Second {
+			m.lastAlertEval = time.Now()
+			m.activeAlerts = m.evaluateAlerts()
+		}
+
 		cmds = append(cmds, m.tickEvery())
+
+	case ScheduledCleanupTickMsg:
+		// Run any policies explicitly marked Scheduled. This only deletes data
+		// for policies the user enabled via the cleanup-policy modal, never
+		// silently.
+		for _, p := range m.cleanupPolicies {
+			if p.Scheduled {
+				cmds = append(cmds, m.runCleanupPolicyCmd(p.ID)...)
+			}
+		}
 
 	case ListTickMsg:
 		// Slower cadence: refresh the (potentially expensive) container list
 		// and the system disk-usage snapshot.
 		if m.dockerService != nil && m.activeModal == ModalNone {
-			if m.currentSection == SectionContainers {
+			switch m.currentSection {
+			case SectionContainers:
 				cmds = append(cmds, m.dockerService.FetchContainersCmd())
-			} else if m.currentSection == SectionSystem {
+				// The Diagnostics tab inspects the container and reads its
+				// socket table, which is too expensive for the 3s heartbeat.
+				if m.currentTab == TabDiagnostics {
+					if id := m.activeContainerID(); id != "" {
+						cmds = append(cmds, m.dockerService.ContainerDetailCmd(id))
+					}
+				}
+			case SectionSystem:
 				cmds = append(cmds, m.dockerService.FetchDiskUsageCmd())
+			case SectionVolumes:
+				cmds = append(cmds, m.dockerService.FetchVolumesCmd())
+			case SectionCompose:
+				cmds = append(cmds, m.dockerService.FetchComposeStacksCmd())
+			case SectionDiagnostics:
+				cmds = append(cmds, m.dockerService.FetchDiskUsageCmd())
+				cmds = append(cmds, m.dockerService.FetchAllContainerStatsCmd())
 			}
 		}
 		cmds = append(cmds, m.listTickEvery())
@@ -424,6 +704,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					break
 				}
 			}
+			m.envManagerEnvLoaded(msg.ContainerID, msg.Env)
 		}
 
 	case SystemStatsMsg:
@@ -492,6 +773,15 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.applySort(SectionVolumes)
 			m.clampSelection(len(m.volumes))
 			m.updateCounts()
+			if m.activeModal == ModalOrphanVolumes {
+				// Re-snapshot so the modal's indices stay aligned with the list
+				// after volumes were removed or added.
+				m.orphanVolumes = OrphanVolumes(m.volumes)
+				m.orphanSelected = map[int]bool{}
+				if m.orphanSel >= len(m.orphanVolumes) {
+					m.orphanSel = 0
+				}
+			}
 		}
 
 	case ComposeStacksLoadedMsg:
@@ -509,6 +799,18 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.activeLogs = msg.Logs
 			m.logLines = splitLogLines(msg.Logs)
 			m.setLogsContent()
+		}
+
+	case AllContainerLogsMsg:
+		if msg.Err != nil {
+			m.statusNotification = "All-container logs failed: " + msg.Err.Error()
+		} else {
+			m.logLines = msg.Lines
+			m.logCursorLine = 0
+			m.setLogsContent()
+			if m.logSearchQuery != "" {
+				m.recomputeLogSearch()
+			}
 		}
 
 	case LogStreamStartedMsg:
@@ -532,6 +834,13 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if len(m.logLines) > 5000 {
 			m.logLines = m.logLines[len(m.logLines)-5000:]
 		}
+		if m.logFilter.Paused {
+			// Paused freezes the visible buffer while the stream keeps
+			// accumulating, so resuming shows everything that arrived.
+			cmds = append(cmds, listenLogStream(m.logStreamCh))
+			return m, tea.Batch(cmds...)
+		}
+		m.refreshLogView()
 		if m.logSearchQuery != "" {
 			m.recomputeLogSearch()
 		}
@@ -553,6 +862,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case ContainerStatsLoadedMsg:
 		if msg.Err == nil {
 			m.activeStats = msg.Stats
+			m.recordContainerSample(msg.ContainerID, msg.Stats)
 		}
 
 	case AllContainerStatsLoadedMsg:
@@ -578,6 +888,31 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if msg.Err == nil {
 			m.localPath = msg.Path
 			m.localFiles = msg.Files
+		} else {
+			m.statusNotification = "Cannot list directory: " + msg.Err.Error()
+		}
+
+	case VolumeBrowseMsg:
+		// The browser stays open on failure and explains why, instead of
+		// disappearing without a trace.
+		if msg.Err != nil {
+			m.volumeBrowseFiles = nil
+			m.volumeBrowseNote = msg.Err.Error()
+			m.statusNotification = "Volume browse failed: " + msg.Err.Error()
+		} else {
+			m.volumeBrowseName = msg.VolumeName
+			m.volumeBrowseMount = msg.MountPoint
+			m.volumeBrowseSub = msg.Sub
+			m.volumeBrowsePath = msg.DisplayPath
+			m.volumeBrowseFiles = msg.Files
+			m.volumeBrowseHelper = msg.ViaHelper
+			m.volumeBrowseNote = msg.Note
+			if m.volumeBrowseSel >= len(msg.Files) {
+				m.volumeBrowseSel = 0
+			}
+			if msg.ViaHelper {
+				m.statusNotification = "Volume " + msg.VolumeName + ": read-only listing via helper container"
+			}
 		}
 
 	case ContainerFilesLoadedMsg:
@@ -592,6 +927,10 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case FileContentLoadedMsg:
 		if msg.Err != nil {
 			m.statusNotification = "Error reading file: " + msg.Err.Error()
+			if m.volumeBrowseReturn {
+				m.volumeBrowseReturn = false
+				m.activeModal = ModalVolumeBrowse
+			}
 		} else {
 			if m.activeModal == ModalEditFile {
 				m.editFileForm.Content = msg.Content
@@ -618,6 +957,35 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.activeModal = ModalInspect
 		} else {
 			m.statusNotification = "Inspect failed: " + msg.Err.Error()
+		}
+
+	case DockerContextsMsg:
+		if msg.Err == nil {
+			m.contexts = msg.Contexts
+			if m.activeModal != ModalContexts {
+				m.activeModal = ModalContexts
+			}
+		} else {
+			m.statusNotification = "Contexts failed: " + msg.Err.Error()
+		}
+
+	case ContextSwitchMsg:
+		if msg.OK {
+			m.statusNotification = "Switched to context " + msg.Name + "; refreshing data..."
+			cmds = append(cmds, m.refreshAllData()...)
+		} else {
+			m.statusNotification = "Context switch failed: " + msg.Err.Error()
+		}
+
+	case SwarmViewMsg:
+		if msg.Err == nil {
+			m.inspectTitle = "Swarm Status"
+			m.inspectContent = msg.Content
+			m.inspectViewport.SetContent(msg.Content)
+			m.inspectViewport.GotoTop()
+			m.activeModal = ModalInspect
+		} else {
+			m.statusNotification = "Swarm inspect failed: " + msg.Err.Error()
 		}
 
 	case ActionResultMsg:
@@ -659,6 +1027,194 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					cmds = append(cmds, m.loadContainerTabContentCmd())
 				}
 			}
+		}
+
+	// ---- Phase 1 message handlers ----
+	case ContainerDetailMsg:
+		if msg.Err == nil {
+			m.containerDetail = msg.Detail
+			m.containerDetailID = msg.Detail.ID
+		}
+
+	case ImageHistoryMsg:
+		if msg.Err != nil {
+			m.statusNotification = "History failed: " + msg.Err.Error()
+		} else {
+			if m.imageHistoryCache == nil {
+				m.imageHistoryCache = map[string][]ImageHistoryEntry{}
+			}
+			m.imageHistoryCache[msg.ImageID] = msg.History
+			m.statusNotification = fmt.Sprintf("Loaded %d history rows", len(msg.History))
+			m.showInspectText("Image History: "+msg.ImageID, imageHistoryText(msg.History))
+		}
+
+	case ImageLayersMsg:
+		if msg.Err != nil {
+			m.statusNotification = "Layers failed: " + msg.Err.Error()
+		} else {
+			if m.imageLayersCache == nil {
+				m.imageLayersCache = map[string][]ImageLayer{}
+			}
+			m.imageLayersCache[msg.ImageID] = msg.Layers
+			m.statusNotification = fmt.Sprintf("Loaded %d layers", len(msg.Layers))
+			m.showInspectText("Image Layers: "+msg.ImageID, imageLayersText(msg.Layers))
+		}
+
+	case ContainersUsingImageMsg:
+		if msg.Err != nil {
+			m.statusNotification = "Containers-using failed: " + msg.Err.Error()
+		} else {
+			if m.containersUsingCache == nil {
+				m.containersUsingCache = map[string][]ContainerItem{}
+			}
+			m.containersUsingCache[msg.ImageID] = msg.Items
+			m.statusNotification = fmt.Sprintf("%d containers using image", len(msg.Items))
+			m.showInspectText("Containers using "+msg.ImageID, containersUsingText(msg.Items))
+		}
+
+	case ImageTagMsg:
+		if msg.Err != nil {
+			m.statusNotification = "Tag failed: " + msg.Err.Error()
+		} else {
+			m.statusNotification = "Image tagged"
+			cmds = append(cmds, m.dockerService.FetchImagesCmd())
+		}
+
+	case ImagePushMsg:
+		if msg.Err != nil {
+			m.statusNotification = "Push failed: " + msg.Err.Error()
+		} else {
+			m.statusNotification = "Push complete"
+		}
+
+	case ImageSearchMsg:
+		if msg.Err != nil {
+			m.statusNotification = "Search failed: " + msg.Err.Error()
+		} else {
+			m.statusNotification = fmt.Sprintf("Found %d results", len(msg.Results))
+			m.imageSearchResults = msg.Results
+			m.imageSearchSel = 0
+			// Keep the modal open so a result can be selected and pulled.
+			m.activeModal = ModalImageSearch
+		}
+
+	case ImageUpdateMsg:
+		if msg.Err != nil {
+			m.statusNotification = "Update failed: " + msg.Err.Error()
+		} else {
+			m.statusNotification = msg.Message
+			cmds = append(cmds, m.dockerService.FetchImagesCmd())
+		}
+
+	case ImageRemoveMsg:
+		if msg.Err != nil {
+			m.statusNotification = "Image cleanup failed: " + msg.Err.Error()
+		} else {
+			m.statusNotification = msg.Message
+			cmds = append(cmds, m.dockerService.FetchImagesCmd())
+		}
+
+	case ImageDetailMsg:
+		if msg.Err != nil {
+			m.statusNotification = "Image detail failed: " + msg.Err.Error()
+		} else {
+			if m.imageDetailCache == nil {
+				m.imageDetailCache = map[string]ImageDetail{}
+			}
+			m.imageDetailCache[msg.Detail.ID] = msg.Detail
+			m.showInspectText("Image: "+orNone(msg.Detail.Tag), imageDetailText(msg.Detail))
+		}
+
+	case ImageCompareMsg:
+		if msg.Err != nil {
+			m.statusNotification = "Compare failed: " + msg.Err.Error()
+		} else {
+			m.statusNotification = msg.Summary
+		}
+
+	case ConnectivityMsg:
+		if msg.Err != nil {
+			m.statusNotification = "Connectivity failed: " + msg.Err.Error()
+		} else {
+			m.connectivityResults = msg.Results
+			m.connectivityNetwork = msg.Network
+			m.connectivitySource = msg.Source
+			m.activeModal = ModalConnectivity
+		}
+
+	case VolumeBackupMsg:
+		if msg.Err != nil {
+			m.statusNotification = "Backup failed: " + msg.Err.Error()
+		} else {
+			m.statusNotification = msg.Output
+		}
+	case VolumeRestoreMsg:
+		if msg.Err != nil {
+			m.statusNotification = "Restore failed: " + msg.Err.Error()
+		} else {
+			m.statusNotification = msg.Output
+		}
+	case VolumeExportMsg:
+		if msg.Err != nil {
+			m.statusNotification = "Export failed: " + msg.Err.Error()
+		} else {
+			m.statusNotification = "Exported to " + msg.FilePath
+		}
+
+	case ContainerActionMsg:
+		if msg.Err != nil {
+			m.statusNotification = fmt.Sprintf("%s failed: %s", msg.Action, msg.Err.Error())
+		} else {
+			m.statusNotification = msg.Message
+		}
+		cmds = append(cmds, m.refreshCurrentSectionCmd())
+
+	case DiagnosticReportMsg:
+		if msg.Err != nil {
+			m.statusNotification = "Report failed: " + msg.Err.Error()
+		} else {
+			m.diagnosticReport = msg.Report
+			m.statusNotification = "Diagnostic report ready — [i] to view, [s] inside to save"
+		}
+
+	case ResourceSampleMsg:
+		if msg.Err == nil {
+			m.recordResourceSample(msg.Sample)
+		}
+
+	case FileDiffMsg:
+		m.applyFileDiff(msg)
+
+	case EnvFileLoadedMsg:
+		m.applyEnvFile(msg)
+
+	case EventsStreamStartedMsg:
+		// Arm the listener here (rather than from a separate message) so there is
+		// no race between the stream opening and the first read.
+		if msg.Gen == m.eventStreamGen {
+			m.eventStreamCh = msg.Ch
+			cmds = append(cmds, m.dockerService.readEventsStreamCmd(msg.Ch, msg.Gen))
+		}
+
+	case EventsStreamChunkMsg:
+		if msg.Gen == m.eventStreamGen {
+			if msg.Err != nil {
+				m.statusNotification = "Events error: " + msg.Err.Error()
+			} else if !m.eventPaused {
+				m.events = append(m.events, msg.Events...)
+				if len(m.events) > eventBufferCap {
+					m.events = m.events[len(m.events)-eventBufferCap:]
+				}
+				m.updateCounts()
+			}
+			if m.eventStreamCh != nil {
+				cmds = append(cmds, m.dockerService.readEventsStreamCmd(m.eventStreamCh, msg.Gen))
+			}
+		}
+
+	case EventsStreamEndedMsg:
+		if msg.Gen == m.eventStreamGen {
+			m.eventStreamCh = nil
 		}
 
 	case tea.KeyMsg:
@@ -734,7 +1290,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					m.logFollow = false
 				}
 			case "down", "j":
-				if m.logCursorLine < len(m.logLines)-1 {
+				if m.logCursorLine < len(m.logView)-1 {
 					m.logCursorLine++
 					m.logFollow = false
 				}
@@ -743,8 +1299,8 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.logFollow = false
 				m.logsViewport.GotoTop()
 			case "end":
-				if len(m.logLines) > 0 {
-					m.logCursorLine = len(m.logLines) - 1
+				if len(m.logView) > 0 {
+					m.logCursorLine = len(m.logView) - 1
 				} else {
 					m.logCursorLine = 0
 				}
@@ -770,12 +1326,106 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			case "N":
 				m.nextLogSearch(-1)
 				return m, tea.Batch(cmds...)
+
+			// --- Phase 1 advanced log controls ---
+			case "F":
+				// Filter modal: level threshold, regex, tail N, since/until.
+				m.logFilterForm = LogFilterForm{
+					TailN: m.logFilter.TailN,
+					Since: m.logFilter.Since,
+					Until: m.logFilter.Until,
+					Level: m.logFilter.Level,
+					Regex: m.logFilter.Regex,
+				}
+				m.formActiveField = 0
+				m.activeModal = ModalLogFilter
+				return m, tea.Batch(cmds...)
+			case "p":
+				m.logFilter.Paused = !m.logFilter.Paused
+				if m.logFilter.Paused {
+					m.logFollow = false
+					m.statusNotification = "Logs paused (buffer still filling)"
+				} else {
+					m.statusNotification = "Logs resumed"
+					m.setLogsContent()
+				}
+				return m, tea.Batch(cmds...)
+			case "C":
+				m.logLines = nil
+				m.logCursorLine = 0
+				m.logSearchMatches = nil
+				m.logSearchIdx = 0
+				m.setLogsContent()
+				return m, tea.Batch(cmds...)
+			case "J":
+				m.logFilter.JSONMode = !m.logFilter.JSONMode
+				m.setLogsContent()
+				return m, tea.Batch(cmds...)
+			case "D":
+				m.logFilter.DimNonMatch = !m.logFilter.DimNonMatch
+				m.setLogsContent()
+				return m, tea.Batch(cmds...)
+			case "T":
+				// Timestamps are a daemon-side option, so the stream restarts.
+				m.logFilter.Timestamps = !m.logFilter.Timestamps
+				if c := m.restartLogStreamForFilter(); c != nil {
+					cmds = append(cmds, c)
+				}
+				return m, tea.Batch(cmds...)
+			case "A":
+				m.logAllMode = !m.logAllMode
+				m.logLines = nil
+				m.logCursorLine = 0
+				if m.logAllMode {
+					m.statusNotification = "Aggregating logs from all running containers"
+				} else {
+					m.statusNotification = "Single-container logs"
+				}
+				if c := m.restartLogStreamForFilter(); c != nil {
+					cmds = append(cmds, c)
+				}
+				return m, tea.Batch(cmds...)
 			}
 
 			var vpCmd tea.Cmd
 			m.logsViewport, vpCmd = m.logsViewport.Update(msg)
 			if vpCmd != nil {
 				cmds = append(cmds, vpCmd)
+			}
+		}
+
+		// The container Diagnostics tab owns the socket-list keys (navigation,
+		// filter prompt, search prompt) while it is focused. Keys it does not
+		// claim fall through to the global shortcuts below.
+		if m.currentSection == SectionContainers && m.currentTab == TabDiagnostics && m.currentFocus != FocusSidebar {
+			if cmd, handled := m.handleNetConnKeys(msg); handled {
+				if cmd != nil {
+					cmds = append(cmds, cmd)
+				}
+				return m, tea.Batch(cmds...)
+			}
+		}
+
+		// Wave 2 shortcuts are dispatched before the Phase 1 ones; both only
+		// claim (section, tab, key) combinations the switch below leaves
+		// unhandled.
+		if m.currentFocus != FocusSidebar {
+			if cmd, handled := m.handleWave2Keys(msg.String()); handled {
+				if cmd != nil {
+					cmds = append(cmds, cmd)
+				}
+				return m, tea.Batch(cmds...)
+			}
+		}
+
+		// Phase 1 shortcuts are dispatched first, but only claim (section, tab,
+		// key) combinations that the switch below leaves unhandled.
+		if m.currentFocus != FocusSidebar {
+			if cmd, handled := m.handlePhase1Keys(msg.String()); handled {
+				if cmd != nil {
+					cmds = append(cmds, cmd)
+				}
+				return m, tea.Batch(cmds...)
 			}
 		}
 
@@ -798,12 +1448,13 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				}
 			}
 
-		case "1", "2", "3", "4", "5", "6":
+		case "1", "2", "3", "4", "5", "6", "7", "8":
 			if len(msg.Runes) > 0 {
 				idx := int(msg.Runes[0] - '1')
-				if idx >= 0 && idx <= 5 {
+				if idx >= 0 && idx <= 7 {
 					m.currentSection = Section(idx)
 					m.selectedIdx = 0
+					m.systemScroll = 0
 					m.currentFocus = FocusWorkspace
 					m.clearFileSelections()
 					if m.currentSection != SectionContainers {
@@ -811,20 +1462,28 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					} else {
 						m.syncContainerSelection()
 					}
+					if m.currentSection != SectionEvents {
+						// Mirror the log-stream lifecycle: leaving the section
+						// cancels the listener so no goroutine is left behind.
+						m.stopEventStream()
+					}
 					cmds = append(cmds, m.refreshCurrentSectionCmd())
 				}
 			}
 
-		case "alt+1", "alt+2", "alt+3", "alt+4", "alt+5":
+		case "alt+1", "alt+2", "alt+3", "alt+4", "alt+5", "alt+6":
 			if m.currentSection == SectionContainers {
 				strKey := msg.String()
+				tabs := containerTabs()
 				if len(strKey) > 0 {
 					tabIdx := int(strKey[len(strKey)-1] - '1')
-					if tabIdx >= 0 && tabIdx <= 4 {
-						m.currentTab = ContainerTab(tabIdx)
+					if tabIdx >= 0 && tabIdx < len(tabs) {
+						m.currentTab = tabs[tabIdx]
 						m.clearFileSelections()
 						if m.currentTab == TabFiles {
 							m.currentFocus = FocusFilePaneLocal
+						} else {
+							m.currentFocus = FocusWorkspace
 						}
 						cmds = append(cmds, m.loadContainerTabContentCmd())
 					}
@@ -838,10 +1497,21 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 
 		case "up", "k":
-			if m.currentFocus == FocusSidebar {
+			if m.currentSection == SectionSystem && m.currentFocus != FocusSidebar {
+				// The System workspace is taller than the screen: arrows scroll
+				// it, while j/k keep moving the Actions hub selection.
+				if msg.String() == "k" {
+					m.moveSystemHubSelection(-1)
+				} else {
+					m.scrollSystem(-1)
+				}
+			} else if m.currentFocus == FocusSidebar {
 				if m.currentSection > SectionContainers {
 					m.currentSection--
 					m.selectedIdx = 0
+					if m.currentSection != SectionEvents {
+						m.stopEventStream()
+					}
 					cmds = append(cmds, m.refreshCurrentSectionCmd())
 				}
 			} else if m.currentSection == SectionContainers && m.currentTab == TabFiles {
@@ -878,10 +1548,19 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 
 		case "down", "j":
-			if m.currentFocus == FocusSidebar {
-				if m.currentSection < SectionSystem {
+			if m.currentSection == SectionSystem && m.currentFocus != FocusSidebar {
+				if msg.String() == "j" {
+					m.moveSystemHubSelection(1)
+				} else {
+					m.scrollSystem(1)
+				}
+			} else if m.currentFocus == FocusSidebar {
+				if m.currentSection < SectionEvents {
 					m.currentSection++
 					m.selectedIdx = 0
+					if m.currentSection != SectionEvents {
+						m.stopEventStream()
+					}
 					cmds = append(cmds, m.refreshCurrentSectionCmd())
 				}
 			} else if m.currentSection == SectionContainers && m.currentTab == TabFiles {
@@ -960,7 +1639,18 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 
 		case "home", "end", "pgup", "pgdown":
-			if m.currentSection == SectionContainers && m.currentTab == TabFiles {
+			if m.currentSection == SectionSystem && m.currentFocus != FocusSidebar {
+				switch msg.String() {
+				case "home":
+					m.scrollSystemTo(0)
+				case "end":
+					m.scrollSystemTo(m.systemLineCount)
+				case "pgup":
+					m.scrollSystem(-m.systemScrollRows())
+				case "pgdown":
+					m.scrollSystem(m.systemScrollRows())
+				}
+			} else if m.currentSection == SectionContainers && m.currentTab == TabFiles {
 				page := m.termHeight / 3
 				if page < 5 {
 					page = 5
@@ -1015,13 +1705,18 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 
 		case "enter":
-			if m.currentSection == SectionContainers && m.currentTab == TabFiles {
+			if m.currentSection == SectionSystem && len(m.systemActions) > m.selectedIdx {
+				cmd := m.launchSystemAction(m.selectedIdx)
+				if cmd != nil {
+					cmds = append(cmds, cmd)
+				}
+			} else if m.currentSection == SectionContainers && m.currentTab == TabFiles {
 				if m.currentFocus == FocusFilePaneLocal && len(m.localFiles) > m.selectedLocalIdx {
 					f := m.localFiles[m.selectedLocalIdx]
 					if f.IsDir {
 						m.localPath = filepath.Join(m.localPath, f.Name)
 						m.selectedLocalIdx = 0
-					m.clearFileSelections()
+						m.clearFileSelections()
 						cmds = append(cmds, m.dockerService.FetchLocalFilesCmd(m.localPath))
 					}
 				} else if m.currentFocus == FocusFilePaneContainer && len(m.containerFiles) > m.selectedContIdx {
@@ -1042,19 +1737,83 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				}
 			} else if m.currentSection == SectionImages && len(m.images) > m.selectedIdx {
 				img := m.images[m.selectedIdx]
+				m.statusNotification = "Scanning " + img.Tag + " for vulnerabilities..."
+				cmds = append(cmds, m.dockerService.RunVulnScanCmd(img.Tag))
+			} else if m.currentSection == SectionCompose && len(m.compose) > m.selectedIdx {
+				st := m.compose[m.selectedIdx]
+				cmds = append(cmds, m.dockerService.ComposeInspectCmd(st.Name, st.ConfigPath))
+			}
+
+		case "V":
+			if m.currentSection == SectionImages && len(m.images) > m.selectedIdx {
+				img := m.images[m.selectedIdx]
 				m.runForm = RunContainerForm{ImageName: img.Tag, ContainerName: "", PortBindings: "8080:80"}
 				m.formActiveField = 0
 				m.activeModal = ModalRunContainer
+			}
+
+		case "a":
+			if m.currentSection == SectionImages && len(m.images) > m.selectedIdx {
+				m.dockerfilePath = ""
+				m.formActiveField = 0
+				m.activeModal = ModalDockerfile
 			} else if m.currentSection == SectionCompose && len(m.compose) > m.selectedIdx {
 				st := m.compose[m.selectedIdx]
-				cmds = append(cmds, m.dockerService.ComposeInspectCmd(st.Name))
+				if st.ConfigPath == "" {
+					m.statusNotification = "No compose file path known for this stack"
+				} else {
+					data, err := os.ReadFile(normalizeUserPath(st.ConfigPath))
+					if err != nil {
+						m.activeModal = ModalInspect
+						m.inspectTitle = "Compose Analysis: " + st.Name
+						m.inspectContent = "Could not read compose file: " + err.Error()
+					} else {
+						m.activeModal = ModalInspect
+						m.inspectTitle = "Compose Analysis: " + st.Name
+						m.inspectContent = FormatComposeReport(string(data))
+					}
+				}
+			}
+
+		case "A":
+			if m.currentSection == SectionSystem {
+				m.alertFields = [4]string{
+					fmt.Sprintf("%.0f", m.thresholds.DiskUsagePct),
+					fmt.Sprintf("%.0f", m.thresholds.MemUsagePct),
+					fmt.Sprintf("%.0f", m.thresholds.DockerStoragePct),
+					fmt.Sprintf("%.0f", float64(m.thresholds.BuildCacheBytes)/(1024*1024*1024)),
+				}
+				m.formActiveField = 0
+				m.activeModal = ModalAlerts
+			}
+
+		case "C":
+			if m.currentSection == SectionSystem {
+				m.contextSel = 0
+				m.activeModal = ModalContexts
+				cmds = append(cmds, m.dockerService.ListDockerContextsCmd())
+			}
+
+		case "P":
+			if m.currentSection == SectionSystem {
+				if len(m.cleanupPolicies) == 0 {
+					m.cleanupPolicies = DefaultCleanupPolicies()
+				}
+				m.cleanupPolicySel = 0
+				m.activeModal = ModalCleanupPolicy
+			}
+
+		case "w":
+			if m.currentSection == SectionDiagnostics {
+				m.statusNotification = "Loading swarm status..."
+				cmds = append(cmds, m.dockerService.SwarmInspectCmd())
 			}
 
 		case "u":
 			if m.currentSection == SectionCompose && len(m.compose) > m.selectedIdx {
 				st := m.compose[m.selectedIdx]
 				cmds = append(cmds, m.startOp(fmt.Sprintf("Starting compose stack '%s'", st.Name)))
-				cmds = append(cmds, m.dockerService.ComposeUpCmd(st.Name))
+				cmds = append(cmds, m.dockerService.ComposeUpCmd(st.Name, st.ConfigPath))
 			}
 
 		case "v":
@@ -1170,36 +1929,36 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 		case "e":
 			if m.currentSection == SectionContainers && m.currentTab == TabFiles {
-			if m.currentFocus == FocusFilePaneLocal && len(m.localFiles) > m.selectedLocalIdx {
-				f := m.localFiles[m.selectedLocalIdx]
-				if !f.IsDir {
-					if !isTextFile(f.Name) {
-						m.statusNotification = "Editing not supported for binary file: " + f.Name
-					} else {
-						m.editFileForm = EditFileForm{
-							FilePath:    filepath.Join(m.localPath, f.Name),
-							IsContainer: false,
+				if m.currentFocus == FocusFilePaneLocal && len(m.localFiles) > m.selectedLocalIdx {
+					f := m.localFiles[m.selectedLocalIdx]
+					if !f.IsDir {
+						if !isTextFile(f.Name) {
+							m.statusNotification = "Editing not supported for binary file: " + f.Name
+						} else {
+							m.editFileForm = EditFileForm{
+								FilePath:    filepath.Join(m.localPath, f.Name),
+								IsContainer: false,
+							}
+							m.activeModal = ModalEditFile
+							cmds = append(cmds, m.dockerService.ReadFileContentCmd(m.editFileForm.FilePath, false, ""))
 						}
-						m.activeModal = ModalEditFile
-						cmds = append(cmds, m.dockerService.ReadFileContentCmd(m.editFileForm.FilePath, false, ""))
+					}
+				} else if m.currentFocus == FocusFilePaneContainer && len(m.containerFiles) > m.selectedContIdx && len(m.containers) > m.selectedIdx {
+					f := m.containerFiles[m.selectedContIdx]
+					if !f.IsDir {
+						if !isTextFile(f.Name) {
+							m.statusNotification = "Viewing/editing not supported for binary file: " + f.Name
+						} else {
+							c := m.containers[m.selectedIdx]
+							m.editFileForm = EditFileForm{
+								FilePath:    filepath.Join(m.containerPath, f.Name),
+								IsContainer: true,
+							}
+							m.activeModal = ModalEditFile
+							cmds = append(cmds, m.dockerService.ReadFileContentCmd(m.editFileForm.FilePath, true, c.ID))
+						}
 					}
 				}
-			} else if m.currentFocus == FocusFilePaneContainer && len(m.containerFiles) > m.selectedContIdx && len(m.containers) > m.selectedIdx {
-				f := m.containerFiles[m.selectedContIdx]
-				if !f.IsDir {
-					if !isTextFile(f.Name) {
-						m.statusNotification = "Viewing/editing not supported for binary file: " + f.Name
-					} else {
-						c := m.containers[m.selectedIdx]
-						m.editFileForm = EditFileForm{
-							FilePath:    filepath.Join(m.containerPath, f.Name),
-							IsContainer: true,
-						}
-						m.activeModal = ModalEditFile
-						cmds = append(cmds, m.dockerService.ReadFileContentCmd(m.editFileForm.FilePath, true, c.ID))
-					}
-				}
-			}
 			} else if m.currentSection == SectionContainers && m.currentTab == TabEnv && len(m.containers) > m.selectedIdx {
 				c := m.containers[m.selectedIdx]
 				m.editEnvForm = EditEnvForm{
@@ -1221,12 +1980,14 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					ContainerName: c.Name,
 					CPUInput:      "1.0",
 					MemoryInput:   "512MB",
+					PIDsInput:     "",
+					RestartPolicy: "",
 				}
 				m.formActiveField = 0
 				m.activeModal = ModalLimits
 			} else if m.currentSection == SectionCompose && len(m.compose) > m.selectedIdx {
 				st := m.compose[m.selectedIdx]
-				cmds = append(cmds, m.dockerService.ComposeLogsCmd(st.Name))
+				cmds = append(cmds, m.dockerService.ComposeLogsCmd(st.Name, st.ConfigPath))
 			}
 
 		case "d":
@@ -1275,7 +2036,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			} else if m.currentSection == SectionCompose && len(m.compose) > m.selectedIdx {
 				st := m.compose[m.selectedIdx]
 				cmds = append(cmds, m.startOp(fmt.Sprintf("Stopping compose stack '%s'", st.Name)))
-				cmds = append(cmds, m.dockerService.ComposeDownCmd(st.Name))
+				cmds = append(cmds, m.dockerService.ComposeDownCmd(st.Name, st.ConfigPath))
 			}
 
 		case "s":
@@ -1285,6 +2046,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					ContainerID: c.ID,
 					Directory:   userHomeDir(),
 					FileName:    fmt.Sprintf("%s.env", c.Name),
+					Kind:        saveKindEnv,
 				}
 				m.formActiveField = 0
 				m.activeModal = ModalSaveLog
@@ -1324,7 +2086,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			} else if m.currentSection == SectionCompose && len(m.compose) > m.selectedIdx {
 				st := m.compose[m.selectedIdx]
 				cmds = append(cmds, m.startOp(fmt.Sprintf("Restarting compose stack '%s'", st.Name)))
-				cmds = append(cmds, m.dockerService.ComposeRestartCmd(st.Name))
+				cmds = append(cmds, m.dockerService.ComposeRestartCmd(st.Name, st.ConfigPath))
 			}
 
 		case "p":
@@ -1333,54 +2095,54 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.formActiveField = 0
 				m.activeModal = ModalPullImage
 			} else if m.currentSection == SectionSystem {
-			m.confirmData = ConfirmModalData{
-				Title:       "Prune Docker",
-				Message:     "Removes stopped containers, unused networks, and images not used for 24+ hours. Your volumes (data) are kept.",
-				Action:      ActionPruneSystem,
-				TargetID:    "system",
-				TargetName:  "Docker resources",
-				IsDangerous: false,
-				Risk:        RiskSafe,
-				ShowRisk:    true,
-				WhatFrees:   "Stopped containers, unused networks, and images unused for 24+ hours.",
-				WhatKeeps:   "Volumes (your data), running containers, and images still in use.",
+				m.confirmData = ConfirmModalData{
+					Title:       "Prune Docker",
+					Message:     "Removes stopped containers, unused networks, and images not used for 24+ hours. Your volumes (data) are kept.",
+					Action:      ActionPruneSystem,
+					TargetID:    "system",
+					TargetName:  "Docker resources",
+					IsDangerous: false,
+					Risk:        RiskSafe,
+					ShowRisk:    true,
+					WhatFrees:   "Stopped containers, unused networks, and images unused for 24+ hours.",
+					WhatKeeps:   "Volumes (your data), running containers, and images still in use.",
+				}
+				m.activeModal = ModalConfirm
 			}
-			m.activeModal = ModalConfirm
-		}
 
-	case "b":
-		if m.currentSection == SectionSystem {
-			m.confirmData = ConfirmModalData{
-				Title:       "Clean Build Cache",
-				Message:     "Removes build artifacts while keeping the source cache so rebuilds stay fast.",
-				Action:      ActionPruneBuildxSourceCache,
-				TargetID:    "buildx-source",
-				TargetName:  "Build cache",
-				IsDangerous: false,
-				Risk:        RiskSafe,
-				ShowRisk:    true,
-				WhatFrees:   "Build artifacts (exec cache).",
-				WhatKeeps:   "Source cache (git, local context) — rebuilds stay fast.",
+		case "b":
+			if m.currentSection == SectionSystem {
+				m.confirmData = ConfirmModalData{
+					Title:       "Clean Build Cache",
+					Message:     "Removes build artifacts while keeping the source cache so rebuilds stay fast.",
+					Action:      ActionPruneBuildxSourceCache,
+					TargetID:    "buildx-source",
+					TargetName:  "Build cache",
+					IsDangerous: false,
+					Risk:        RiskSafe,
+					ShowRisk:    true,
+					WhatFrees:   "Build artifacts (exec cache).",
+					WhatKeeps:   "Source cache (git, local context) — rebuilds stay fast.",
+				}
+				m.activeModal = ModalConfirm
 			}
-			m.activeModal = ModalConfirm
-		}
 
-	case "B":
-		if m.currentSection == SectionSystem {
-			m.confirmData = ConfirmModalData{
-				Title:       "Clean ALL Build Cache",
-				Message:     "Removes ALL build cache, including the source cache. Sources may need to be re-downloaded afterwards.",
-				Action:      ActionPruneBuildxAll,
-				TargetID:    "buildx-all",
-				TargetName:  "All build cache",
-				IsDangerous: true,
-				Risk:        RiskAggressive,
-				ShowRisk:    true,
-				WhatFrees:   "ALL build cache, including the source cache.",
-				WhatKeeps:   "Nothing — git/local sources may need re-downloading.",
+		case "B":
+			if m.currentSection == SectionSystem {
+				m.confirmData = ConfirmModalData{
+					Title:       "Clean ALL Build Cache",
+					Message:     "Removes ALL build cache, including the source cache. Sources may need to be re-downloaded afterwards.",
+					Action:      ActionPruneBuildxAll,
+					TargetID:    "buildx-all",
+					TargetName:  "All build cache",
+					IsDangerous: true,
+					Risk:        RiskAggressive,
+					ShowRisk:    true,
+					WhatFrees:   "ALL build cache, including the source cache.",
+					WhatKeeps:   "Nothing — git/local sources may need re-downloading.",
+				}
+				m.activeModal = ModalConfirm
 			}
-			m.activeModal = ModalConfirm
-		}
 
 		case "i":
 			cmd := m.triggerInspectForSelected()
@@ -1391,7 +2153,11 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		case "r":
 			// Reverse the sort direction of the current list (or toggle via a
 			// column header click with the mouse — see hitTest).
-			if m.currentSection != SectionSystem {
+			if m.currentSection == SectionDiagnostics {
+				// Diagnostics has no sortable list; [r] generates the report.
+				cmds = append(cmds, m.startOp("Generating diagnostic report"))
+				cmds = append(cmds, m.generateDiagnosticReportCmd())
+			} else if m.sortStateFor(m.currentSection) != nil {
 				m.toggleSortDir(m.currentSection)
 				m.clampSelection(m.getCurrentSectionListLength())
 			}
@@ -1527,6 +2293,8 @@ func (m *Model) formFields() []formField {
 		return []formField{
 			{"CPU Limit (cores):", "1.0", &m.limitsForm.CPUInput},
 			{"Memory Limit:", "512M", &m.limitsForm.MemoryInput},
+			{"PIDs Limit:", "0 = unlimited", &m.limitsForm.PIDsInput},
+			{"Restart Policy:", "no|on-failure|always|unless-stopped", &m.limitsForm.RestartPolicy},
 		}
 	case ModalSaveLog:
 		return []formField{
@@ -1553,6 +2321,55 @@ func (m *Model) formFields() []formField {
 			{"Reserved Space (buildx):", "5g", &m.cleanupForm.ReservedSpace},
 			{"Build Cache Max Age:", "168h", &m.cleanupForm.BuildCacheMaxAge},
 			{"Prune Until Filter:", "24h", &m.cleanupForm.Until},
+		}
+	case ModalRenameContainer:
+		return []formField{
+			{"New Name:*", "my-container", &m.renameForm.NewName},
+		}
+	case ModalCommitContainer:
+		return []formField{
+			{"Repository:*", "myrepo/myimage", &m.commitForm.Repository},
+			{"Tag:", "latest", &m.commitForm.Tag},
+		}
+	case ModalImageTag:
+		return []formField{
+			{"New Tag (repo:tag):*", "myrepo/app:v2", &m.imageTagForm.Target},
+		}
+	case ModalImagePush:
+		return []formField{
+			{"Reference:*", "registry/repo:tag", &m.imagePushForm.Reference},
+		}
+	case ModalImageSearch:
+		return []formField{
+			{"Search Term:*", "nginx", &m.imageSearchForm.Term},
+		}
+	case ModalLogFilter:
+		return []formField{
+			{"Tail N lines:", "5000", &m.logFilterForm.TailN},
+			{"Since (ts or 10m):", "10m", &m.logFilterForm.Since},
+			{"Until (ts):", "", &m.logFilterForm.Until},
+			{"Level:", "error|warn|info|debug", &m.logFilterForm.Level},
+			{"Regex:", "timeout|refused", &m.logFilterForm.Regex},
+		}
+	case ModalEventsFilter:
+		return []formField{
+			{"Container:", "name or id", &m.eventsFilterForm.Container},
+			{"Image:", "nginx", &m.eventsFilterForm.Image},
+			{"Network:", "bridge", &m.eventsFilterForm.Network},
+			{"Volume:", "my-vol", &m.eventsFilterForm.Volume},
+			{"Service:", "web", &m.eventsFilterForm.Service},
+			{"Type:", "container|image|network|volume", &m.eventsFilterForm.Type},
+		}
+	case ModalDockerfile:
+		return []formField{
+			{"Dockerfile path:*", "/path/to/Dockerfile", &m.dockerfilePath},
+		}
+	case ModalAlerts:
+		return []formField{
+			{"Disk usage % (alert):", "80", &m.alertFields[0]},
+			{"Memory usage % (alert):", "85", &m.alertFields[1]},
+			{"Docker storage % (alert):", "80", &m.alertFields[2]},
+			{"Build cache limit (GB):", "2", &m.alertFields[3]},
 		}
 	}
 	return nil
@@ -1586,7 +2403,9 @@ func newModalTextArea(content string) textarea.Model {
 func (m *Model) isTextInputModal() bool {
 	switch m.activeModal {
 	case ModalRunContainer, ModalCreateNetwork, ModalCreateVolume, ModalLimits,
-		ModalSaveLog, ModalPullImage, ModalScaleCompose, ModalMoveFile:
+		ModalSaveLog, ModalPullImage, ModalScaleCompose, ModalMoveFile,
+		ModalRenameContainer, ModalCommitContainer, ModalImageTag, ModalImagePush,
+		ModalLogFilter, ModalEventsFilter, ModalDockerfile, ModalAlerts:
 		return true
 	}
 	return false
@@ -1705,11 +2524,27 @@ func (m *Model) handleMouseMsg(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 	// scrollable viewport so logs / inspect panes can be scrolled with the
 	// wheel. This also prevents a stray container selection while scrolling.
 	if msg.Button != tea.MouseButtonLeft {
+		const wheelStep = 3
 		switch {
 		case m.activeModal == ModalInspect || m.activeModal == ModalViewFile:
 			m.inspectViewport, _ = m.inspectViewport.Update(msg)
 		case m.currentSection == SectionContainers && m.currentTab == TabLogs && m.currentFocus == FocusWorkspace:
 			m.logsViewport, _ = m.logsViewport.Update(msg)
+		case m.currentSection == SectionSystem && m.activeModal == ModalNone:
+			// The System workspace scrolls as a whole (it is taller than the screen).
+			switch msg.Button {
+			case tea.MouseButtonWheelUp:
+				m.scrollSystem(-wheelStep)
+			case tea.MouseButtonWheelDown:
+				m.scrollSystem(wheelStep)
+			}
+		case m.currentSection == SectionContainers && m.currentTab == TabDiagnostics && m.activeModal == ModalNone:
+			switch msg.Button {
+			case tea.MouseButtonWheelUp:
+				m.scrollNetConn(-wheelStep)
+			case tea.MouseButtonWheelDown:
+				m.scrollNetConn(wheelStep)
+			}
 		}
 		return m, tea.Batch(cmds...)
 	}
@@ -1730,10 +2565,22 @@ func (m *Model) handleMouseMsg(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 	// content spans columns [0, SidebarWidth-2).
 	if x < layout.SidebarWidth-2 {
 		secIdx := (y - 2) / 2
-		if secIdx >= 0 && secIdx <= 5 {
+		if secIdx >= 0 && secIdx <= int(SectionEvents) {
 			m.currentSection = Section(secIdx)
 			m.currentFocus = FocusSidebar
 			m.selectedIdx = 0
+			m.systemScroll = 0
+			m.clearFileSelections()
+			// Mirror the keyboard section switch: leaving Containers/Events
+			// tears down the streams those sections own.
+			if m.currentSection != SectionContainers {
+				m.stopLogStream()
+			} else {
+				m.syncContainerSelection()
+			}
+			if m.currentSection != SectionEvents {
+				m.stopEventStream()
+			}
 			cmds = append(cmds, m.refreshCurrentSectionCmd())
 		}
 		return m, tea.Batch(cmds...)
@@ -1776,6 +2623,12 @@ func (m *Model) handleMouseMsg(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 				m.currentFocus = FocusWorkspace
 				m.selectedProcIdx = idx
 			}
+		case TabDiagnostics:
+			m.currentFocus = FocusWorkspace
+			if idx := m.netConnRowIndex(y); idx >= 0 {
+				m.netConnSel = idx
+				m.clampNetConnView(len(m.netConnFiltered()))
+			}
 		case TabFiles:
 			paneWidth := (layout.WorkspaceWidth - 4) / 2
 			if contentX < paneWidth {
@@ -1816,6 +2669,31 @@ func (m *Model) handleMouseMsg(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 			}
 		default:
 			m.currentFocus = FocusWorkspace
+		}
+		return m, tea.Batch(cmds...)
+	}
+
+	// System: the workspace is a scrolled block, so the last render recorded
+	// which terminal row each Actions-hub entry landed on.
+	if m.currentSection == SectionSystem {
+		m.currentFocus = FocusWorkspace
+		if idx, ok := m.systemActionRows[y]; ok {
+			m.selectedIdx = idx
+			if cmd := m.launchSystemAction(idx); cmd != nil {
+				cmds = append(cmds, cmd)
+			}
+		}
+		return m, tea.Batch(cmds...)
+	}
+
+	// Diagnostics renders a dashboard above its actions hub, so the rows the hub
+	// landed on are taken from the last render. Events is a live stream and only
+	// takes focus.
+	if m.currentSection == SectionDiagnostics || m.currentSection == SectionEvents {
+		m.currentFocus = FocusWorkspace
+		if idx, ok := m.diagnosticActionRows[y]; ok && m.currentSection == SectionDiagnostics {
+			m.selectedIdx = idx
+			m.diagnosticSel = idx
 		}
 		return m, tea.Batch(cmds...)
 	}
@@ -1880,7 +2758,7 @@ func (m *Model) handleContainerTabClick(wx int) {
 	if wx < 0 {
 		return
 	}
-	tabs := []ContainerTab{TabDetails, TabLogs, TabTop, TabFiles, TabEnv}
+	tabs := containerTabs()
 	pos := 0
 	for _, t := range tabs {
 		var w int
@@ -1972,8 +2850,15 @@ func (m *Model) executeConfirmAction() tea.Cmd {
 		cmds = append(cmds, m.startOp("Removing image "+m.confirmData.TargetName))
 		cmds = append(cmds, m.dockerService.RemoveImageCmd(m.confirmData.TargetID))
 	case ActionRemoveVolume:
+		// TargetID carries a comma-separated list when the orphan-volumes modal
+		// confirmed a multi-selection.
+		names := strings.Split(m.confirmData.TargetID, ",")
 		cmds = append(cmds, m.startOp("Removing volume "+m.confirmData.TargetName))
-		cmds = append(cmds, m.dockerService.RemoveVolumeCmd(m.confirmData.TargetID))
+		if len(names) > 1 {
+			cmds = append(cmds, m.dockerService.RemoveVolumesCmd(names))
+		} else {
+			cmds = append(cmds, m.dockerService.RemoveVolumeCmd(m.confirmData.TargetID))
+		}
 	case ActionPruneSystem:
 		cmds = append(cmds, m.startOp("Pruning Docker resources"))
 		cmds = append(cmds, m.dockerService.PruneSystemCmd())
@@ -1995,8 +2880,137 @@ func (m *Model) executeConfirmAction() tea.Cmd {
 	case ActionPruneBuildxAll:
 		cmds = append(cmds, m.startOp("Cleaning all build cache"))
 		cmds = append(cmds, m.dockerService.PruneBuildxAllCmd())
+	case ActionOpenCleanupForm:
+		m.openCleanupForm()
+	case ActionUpdateAllImages:
+		cmds = append(cmds, m.startOp("Updating all images"))
+		cmds = append(cmds, m.dockerService.UpdateAllImagesCmd())
+	case ActionRestartAll:
+		cmds = append(cmds, m.startOp("Restarting all containers"))
+		cmds = append(cmds, m.dockerService.RestartAllContainersCmd())
+	case ActionRemoveStopped:
+		cmds = append(cmds, m.startOp("Removing stopped containers"))
+		cmds = append(cmds, m.dockerService.RemoveStoppedContainersCmd())
+	case ActionPruneNetworks:
+		cmds = append(cmds, m.startOp("Pruning unused networks"))
+		cmds = append(cmds, m.dockerService.PruneNetworksCmd())
+	case ActionPruneOrphanVolumes:
+		cmds = append(cmds, m.startOp("Pruning orphan volumes"))
+		cmds = append(cmds, m.dockerService.PruneOrphanVolumesCmd())
+
+	case ActionManageRuntime:
+		// Batch the runtime-maintenance commands. The confirm modal already
+		// showed the risk + what is preserved, so this reuses the existing
+		// commands rather than inventing a new one.
+		cmds = append(cmds, m.startOp("Managing runtime (restart all, prune stopped/orphan)"))
+		cmds = append(cmds, m.dockerService.RestartAllContainersCmd())
+		cmds = append(cmds, m.dockerService.RemoveStoppedContainersCmd())
+		cmds = append(cmds, m.dockerService.PruneNetworksCmd())
+		cmds = append(cmds, m.dockerService.PruneOrphanVolumesCmd())
+
+	// --- Phase 1 container lifecycle ---
+	case ActionPauseContainer:
+		cmds = append(cmds, m.startOp("Pausing "+m.confirmData.TargetName))
+		cmds = append(cmds, m.dockerService.ContainerPauseCmd(m.confirmData.TargetID))
+	case ActionUnpauseContainer:
+		cmds = append(cmds, m.startOp("Unpausing "+m.confirmData.TargetName))
+		cmds = append(cmds, m.dockerService.ContainerUnpauseCmd(m.confirmData.TargetID))
+	case ActionRecreateContainer:
+		cmds = append(cmds, m.startOp("Recreating "+m.confirmData.TargetName))
+		cmds = append(cmds, m.dockerService.ContainerRecreateCmd(m.confirmData.TargetID))
+	case ActionExportContainer:
+		path := filepath.Join(userHomeDir(), m.confirmData.TargetName+".tar")
+		cmds = append(cmds, m.startOp("Exporting "+m.confirmData.TargetName))
+		cmds = append(cmds, m.dockerService.ContainerExportCmd(m.confirmData.TargetID, path))
+
+	// --- Phase 1 image lifecycle ---
+	case ActionUpdateImage:
+		cmds = append(cmds, m.startOp("Updating "+m.confirmData.TargetName))
+		cmds = append(cmds, m.dockerService.ImageUpdateCmd(m.confirmData.TargetID))
+	case ActionRemoveDangling:
+		cmds = append(cmds, m.startOp("Removing dangling images"))
+		cmds = append(cmds, m.dockerService.RemoveDanglingCmd())
+	case ActionRemoveUnused:
+		cmds = append(cmds, m.startOp("Removing unused images"))
+		cmds = append(cmds, m.dockerService.RemoveUnusedCmd(0))
+
+	// --- Phase 1 volume data operations ---
+	case ActionBackupVolume:
+		cmds = append(cmds, m.startOp("Backing up volume "+m.confirmData.TargetName))
+		cmds = append(cmds, m.dockerService.VolumeBackupCmd(m.confirmData.TargetID, ""))
+	case ActionRestoreVolume:
+		cmds = append(cmds, m.startOp("Restoring volume "+m.confirmData.TargetName))
+		cmds = append(cmds, m.dockerService.VolumeRestoreCmd(m.confirmData.TargetID, ""))
+
+	// --- Phase 1 compose lifecycle ---
+	case ActionComposeRecreate:
+		cmds = append(cmds, m.startOp("Recreating stack "+m.confirmData.TargetName))
+		cmds = append(cmds, m.dockerService.ComposeRecreateCmd(m.confirmData.TargetID, m.confirmData.ConfigPath))
+	case ActionComposePull:
+		cmds = append(cmds, m.startOp("Pulling images for "+m.confirmData.TargetName))
+		cmds = append(cmds, m.dockerService.ComposePullCmd(m.confirmData.TargetID, m.confirmData.ConfigPath))
+	case ActionComposeBuild:
+		cmds = append(cmds, m.startOp("Building stack "+m.confirmData.TargetName))
+		cmds = append(cmds, m.dockerService.ComposeBuildCmd(m.confirmData.TargetID, m.confirmData.ConfigPath))
+	case ActionComposeUpdate:
+		cmds = append(cmds, m.startOp("Updating stack "+m.confirmData.TargetName))
+		cmds = append(cmds, m.dockerService.ComposeUpdateCmd(m.confirmData.TargetID, m.confirmData.ConfigPath))
+	case ActionComposeWatch:
+		cmds = append(cmds, m.startOp("Starting compose watch for "+m.confirmData.TargetName))
+		cmds = append(cmds, m.dockerService.ComposeWatchCmd(m.confirmData.TargetID, m.confirmData.ConfigPath))
+	case ActionRunCleanupPolicy:
+		cmds = append(cmds, m.runCleanupPolicyCmd(m.confirmData.TargetID)...)
 	}
 	return tea.Batch(cmds...)
+}
+
+// runCleanupPolicyCmd translates a persisted cleanup policy into the matching
+// prune commands. It is only ever invoked AFTER an explicit confirm (the UI
+// always shows a dry-run estimate first), so it never deletes silently.
+func (m *Model) runCleanupPolicyCmd(id string) []tea.Cmd {
+	var cmds []tea.Cmd
+	var p *CleanupPolicy
+	for i := range m.cleanupPolicies {
+		if m.cleanupPolicies[i].ID == id {
+			p = &m.cleanupPolicies[i]
+			break
+		}
+	}
+	if p == nil {
+		return cmds
+	}
+	if p.hasScope(ScopeSystem) {
+		cmds = append(cmds, m.startOp("Running cleanup policy: system prune"))
+		cmds = append(cmds, m.dockerService.PruneSystemCmd())
+	}
+	if p.hasScope(ScopeImages) {
+		cmds = append(cmds, m.startOp("Running cleanup policy: prune images"))
+		cmds = append(cmds, m.dockerService.RemoveUnusedCmd(0))
+	}
+	if p.hasScope(ScopeBuildx) {
+		cmds = append(cmds, m.startOp("Running cleanup policy: rotate build cache"))
+		cmds = append(cmds, m.dockerService.PruneBuildxAllCmd())
+	}
+	if p.hasScope(ScopeVolumes) {
+		cmds = append(cmds, m.startOp("Running cleanup policy: prune orphan volumes"))
+		cmds = append(cmds, m.dockerService.PruneOrphanVolumesCmd())
+	}
+	return cmds
+}
+
+// openCleanupForm opens the configurable disk-cleanup modal.
+func (m *Model) openCleanupForm() {
+	m.cleanupForm = CleanupForm{
+		ReservedSpace:      "5g",
+		BuildCacheMaxAge:   "168h",
+		Until:              "24h",
+		RunBuildxReserve:   true,
+		RunBuildxUntil:     true,
+		RunSystemPrune:     true,
+		RunContainersPrune: true,
+		RunComposeDown:     false,
+	}
+	m.activeModal = ModalCleanup
 }
 
 // executeOverwriteAction performs the file operation after user confirms overwrite.
@@ -2070,6 +3084,14 @@ func (m *Model) submitModal() tea.Cmd {
 		expandedDir := normalizeUserPath(m.saveLogForm.Directory)
 		expandedFile := normalizeUserPath(m.saveLogForm.FileName)
 		fullPath := filepath.Join(expandedDir, expandedFile)
+		// One prompt serves three destinations: container logs, a .env export
+		// (2.3) and the diagnostic report (2.5).
+		switch m.saveLogForm.Kind {
+		case saveKindEnv:
+			return WriteEnvFileCmd(fullPath, m.envVarsForSave(m.saveLogForm.ContainerID))
+		case saveKindReport:
+			return m.saveReportToPathCmd(fullPath)
+		}
 		return m.dockerService.SaveContainerLogsToFileCmd(m.saveLogForm.ContainerID, fullPath)
 	case ModalPullImage:
 		m.activeModal = ModalNone
@@ -2120,17 +3142,173 @@ func (m *Model) submitModal() tea.Cmd {
 			cmds = append(cmds, m.dockerService.FetchLocalFilesCmd(m.localPath))
 		}
 		return tea.Batch(cmds...)
+
+	case ModalRenameContainer:
+		m.closeFormModal()
+		newName := strings.TrimSpace(m.renameForm.NewName)
+		if newName == "" || newName == m.renameForm.OldName {
+			return nil
+		}
+		cmds = append(cmds, m.startOp("Renaming container "+m.renameForm.OldName))
+		cmds = append(cmds, m.dockerService.ContainerRenameCmd(m.renameForm.ContainerID, newName))
+		return tea.Batch(cmds...)
+
+	case ModalCommitContainer:
+		m.closeFormModal()
+		repo := strings.TrimSpace(m.commitForm.Repository)
+		if repo == "" {
+			return m.setStatus("Commit cancelled: repository is required")
+		}
+		cmds = append(cmds, m.startOp("Committing "+m.commitForm.ContainerName))
+		cmds = append(cmds, m.dockerService.ContainerCommitCmd(m.commitForm.ContainerID, repo, strings.TrimSpace(m.commitForm.Tag)))
+		return tea.Batch(cmds...)
+
+	case ModalImageTag:
+		m.closeFormModal()
+		target := strings.TrimSpace(m.imageTagForm.Target)
+		if target == "" {
+			return m.setStatus("Tag cancelled: target is required")
+		}
+		cmds = append(cmds, m.startOp("Tagging "+m.imageTagForm.SourceTag+" → "+target))
+		cmds = append(cmds, m.dockerService.ImageTagCmd(m.imageTagForm.SourceID, target))
+		return tea.Batch(cmds...)
+
+	case ModalImagePush:
+		m.closeFormModal()
+		ref := strings.TrimSpace(m.imagePushForm.Reference)
+		if ref == "" {
+			return m.setStatus("Push cancelled: reference is required")
+		}
+		cmds = append(cmds, m.startOp("Pushing "+ref))
+		cmds = append(cmds, m.dockerService.ImagePushCmd(ref))
+		return tea.Batch(cmds...)
+
+	case ModalLogFilter:
+		// Level accepts the /e, /w, /j shorthands from the modal hint.
+		level, jsonMode := normalizeLogLevelInput(m.logFilterForm.Level)
+		tailChanged := strings.TrimSpace(m.logFilterForm.TailN) != strings.TrimSpace(m.logFilter.TailN)
+		sinceChanged := strings.TrimSpace(m.logFilterForm.Since) != strings.TrimSpace(m.logFilter.Since)
+		untilChanged := strings.TrimSpace(m.logFilterForm.Until) != strings.TrimSpace(m.logFilter.Until)
+		m.logFilter.TailN = strings.TrimSpace(m.logFilterForm.TailN)
+		m.logFilter.Since = strings.TrimSpace(m.logFilterForm.Since)
+		m.logFilter.Until = strings.TrimSpace(m.logFilterForm.Until)
+		m.logFilter.Level = level
+		m.logFilter.Regex = strings.TrimSpace(m.logFilterForm.Regex)
+		if jsonMode {
+			m.logFilter.JSONMode = true
+		}
+		m.closeFormModal()
+		m.setLogsContent()
+		if m.logSearchQuery != "" {
+			m.recomputeLogSearch()
+		}
+		// Tail/since/until are daemon-side, so they need a fresh stream.
+		if tailChanged || sinceChanged || untilChanged {
+			if c := m.restartLogStreamForFilter(); c != nil {
+				cmds = append(cmds, c)
+			}
+		}
+		return tea.Batch(cmds...)
+
+	case ModalEventsFilter:
+		m.eventFilterOpts = EventsFilterOpts{
+			Container: strings.TrimSpace(m.eventsFilterForm.Container),
+			Image:     strings.TrimSpace(m.eventsFilterForm.Image),
+			Network:   strings.TrimSpace(m.eventsFilterForm.Network),
+			Volume:    strings.TrimSpace(m.eventsFilterForm.Volume),
+			Service:   strings.TrimSpace(m.eventsFilterForm.Service),
+			Type:      strings.TrimSpace(m.eventsFilterForm.Type),
+		}
+		m.closeFormModal()
+		m.events = nil
+		m.updateCounts()
+		return m.restartEventStream()
+
+	case ModalDockerfile:
+		m.closeFormModal()
+		path := normalizeUserPath(m.dockerfilePath)
+		data, err := os.ReadFile(path)
+		if err != nil {
+			m.activeModal = ModalInspect
+			m.inspectTitle = "Dockerfile Analysis: " + path
+			m.inspectContent = "Could not read Dockerfile: " + err.Error()
+			return nil
+		}
+		m.activeModal = ModalInspect
+		m.inspectTitle = "Dockerfile Analysis: " + path
+		m.inspectContent = FormatDockerfileReport(string(data))
+		return nil
+
+	case ModalAlerts:
+		m.closeFormModal()
+		if v, err := strconv.ParseFloat(strings.TrimSpace(m.alertFields[0]), 64); err == nil {
+			m.thresholds.DiskUsagePct = v
+		}
+		if v, err := strconv.ParseFloat(strings.TrimSpace(m.alertFields[1]), 64); err == nil {
+			m.thresholds.MemUsagePct = v
+		}
+		if v, err := strconv.ParseFloat(strings.TrimSpace(m.alertFields[2]), 64); err == nil {
+			m.thresholds.DockerStoragePct = v
+		}
+		if v, err := strconv.ParseFloat(strings.TrimSpace(m.alertFields[3]), 64); err == nil {
+			m.thresholds.BuildCacheBytes = int64(v * 1024 * 1024 * 1024)
+		}
+		m.savePrefs()
+		m.statusNotification = "Alert thresholds updated and saved"
+		return nil
 	}
 	return nil
+}
+
+// closeFormModal dismisses the active text-input modal and resets its state.
+func (m *Model) closeFormModal() {
+	m.activeModal = ModalNone
+	m.modalInputs = nil
+	m.lastModalInit = ModalNone
+	m.formActiveField = 0
+}
+
+// normalizeLogLevelInput maps the /e, /w, /j shorthands (and plain level names)
+// onto a level threshold plus the JSON-pretty-print toggle.
+func normalizeLogLevelInput(in string) (level string, jsonMode bool) {
+	switch strings.ToLower(strings.TrimSpace(in)) {
+	case "/e", "e", "err", "error":
+		return "error", false
+	case "/w", "w", "warn", "warning":
+		return "warn", false
+	case "/j", "j", "json":
+		return "", true
+	case "i", "info":
+		return "info", false
+	case "d", "debug":
+		return "debug", false
+	case "":
+		return "", false
+	}
+	return strings.ToLower(strings.TrimSpace(in)), false
+}
+
+// restartEventStream tears down any running events listener and starts a fresh
+// one using the current filter selection.
+func (m *Model) restartEventStream() tea.Cmd {
+	m.stopEventStream()
+	m.eventStreamGen++
+	gen := m.eventStreamGen
+	stop := make(chan struct{})
+	m.eventStopCh = stop
+	opts := m.buildEventsOptions()
+	return m.dockerService.StreamEventsCmd(stop, gen, opts)
 }
 
 func (m *Model) submitTextArea() tea.Cmd {
 	switch m.activeModal {
 	case ModalEditEnv:
+		// The value must be read before the textarea is reset, otherwise the
+		// saved content is always empty.
+		content := m.modalTextArea.Value()
 		m.activeModal = ModalNone
 		m.modalTextArea = textarea.Model{}
 		m.lastModalInit = ModalNone
-		content := m.modalTextArea.Value()
 		if len(m.containers) > m.selectedIdx {
 			c := m.containers[m.selectedIdx]
 			fileName := fmt.Sprintf("%s.env", c.Name)
@@ -2141,6 +3319,7 @@ func (m *Model) submitTextArea() tea.Cmd {
 		}
 		return func() tea.Msg { return ActionResultMsg{Message: "No container selected; environment not saved"} }
 	case ModalEditFile:
+		content := m.modalTextArea.Value()
 		m.activeModal = ModalNone
 		m.modalTextArea = textarea.Model{}
 		m.lastModalInit = ModalNone
@@ -2148,7 +3327,10 @@ func (m *Model) submitTextArea() tea.Cmd {
 		if m.editFileForm.IsContainer && len(m.containers) > m.selectedIdx {
 			cID = m.containers[m.selectedIdx].ID
 		}
-		return m.dockerService.SaveFileContentCmd(m.editFileForm.FilePath, m.modalTextArea.Value(), m.editFileForm.IsContainer, cID)
+		cmd := m.dockerService.SaveFileContentCmd(m.editFileForm.FilePath, content, m.editFileForm.IsContainer, cID)
+		// A file edited from the volume browser returns to the listing.
+		m.returnToVolumeBrowse(ModalEditFile)
+		return cmd
 	}
 	return nil
 }
@@ -2157,10 +3339,19 @@ func (m *Model) handleModalKeys(msg tea.KeyMsg) tea.Cmd {
 	key := msg.String()
 
 	if key == "esc" {
+		// A sub-prompt of the env manager cancels itself first, so Esc does not
+		// throw away the whole working set.
+		if m.activeModal == ModalEnvManager && m.envManager.Mode != EnvInputNone {
+			m.envManager.Mode = EnvInputNone
+			m.envManager.Input = ""
+			return nil
+		}
+		prev := m.activeModal
 		m.activeModal = ModalNone
 		m.modalInputs = nil
 		m.modalTextArea = textarea.Model{}
 		m.lastModalInit = ModalNone
+		m.returnToVolumeBrowse(prev)
 		return nil
 	}
 
@@ -2266,12 +3457,248 @@ func (m *Model) handleModalKeys(msg tea.KeyMsg) tea.Cmd {
 
 	case ModalInspect, ModalViewFile:
 		if key == "q" || key == "esc" {
+			prev := m.activeModal
 			m.activeModal = ModalNone
+			m.returnToVolumeBrowse(prev)
 			return nil
 		}
 		var vpCmd tea.Cmd
 		m.inspectViewport, vpCmd = m.inspectViewport.Update(msg)
 		return vpCmd
+
+	case ModalConnectivity:
+		if key == "q" || key == "esc" {
+			m.activeModal = ModalNone
+		}
+		return nil
+
+	case ModalDiagnosticReport:
+		switch key {
+		case "q", "esc":
+			m.activeModal = ModalNone
+			return nil
+		case "s":
+			// Ask for the destination path (default ~/dockerman-diagnostic-*.txt)
+			// instead of writing silently.
+			return m.openSaveReportPrompt()
+		case "S":
+			// Quick save straight to the default path.
+			m.activeModal = ModalNone
+			return m.saveDiagnosticReportCmd()
+		}
+		var vpCmd tea.Cmd
+		m.inspectViewport, vpCmd = m.inspectViewport.Update(msg)
+		return vpCmd
+
+	case ModalDiff:
+		return m.handleDiffKeys(key)
+
+	case ModalEnvManager:
+		return m.handleEnvManagerKeys(msg)
+
+	case ModalOrphanVolumes:
+		switch key {
+		case "up", "k":
+			if m.orphanSel > 0 {
+				m.orphanSel--
+			}
+		case "down", "j":
+			if m.orphanSel < len(m.orphanVolumes)-1 {
+				m.orphanSel++
+			}
+		case " ":
+			if m.orphanSelected == nil {
+				m.orphanSelected = map[int]bool{}
+			}
+			m.orphanSelected[m.orphanSel] = !m.orphanSelected[m.orphanSel]
+		case "a":
+			if m.orphanSelected == nil {
+				m.orphanSelected = map[int]bool{}
+			}
+			// Toggle the whole set: select all, or clear when already complete.
+			allMarked := len(m.orphanSelected) > 0
+			for i := range m.orphanVolumes {
+				if !m.orphanSelected[i] {
+					allMarked = false
+					break
+				}
+			}
+			for i := range m.orphanVolumes {
+				m.orphanSelected[i] = !allMarked
+			}
+		case "b":
+			// Browse is reachable from the orphan list as well as the Volumes
+			// section, so a volume can be inspected before it is removed.
+			if m.orphanSel >= 0 && m.orphanSel < len(m.orphanVolumes) {
+				return m.openVolumeBrowse(m.orphanVolumes[m.orphanSel].Name)
+			}
+			m.statusNotification = "No orphan volume selected"
+			return nil
+		case "B", "Z", "X":
+			if cmd := m.orphanVolumeDataAction(key); cmd != nil {
+				return cmd
+			}
+			return nil
+		case "r", "enter":
+			names := m.markedOrphanNames()
+			if len(names) == 0 {
+				m.statusNotification = "No orphan volumes selected"
+				return nil
+			}
+			m.activeModal = ModalConfirm
+			m.confirmData = ConfirmModalData{
+				Title:       "Remove Orphan Volumes",
+				Message:     fmt.Sprintf("Remove %d orphan volume(s)? This deletes their data permanently.", len(names)),
+				Action:      ActionRemoveVolume,
+				TargetID:    strings.Join(names, ","),
+				TargetName:  fmt.Sprintf("%d orphan volume(s)", len(names)),
+				IsDangerous: true,
+				Risk:        RiskAggressive,
+				ShowRisk:    true,
+				WhatFrees:   "Volumes that no container mounts, and all data inside them.",
+				WhatKeeps:   "Every volume still mounted by a container.",
+			}
+		}
+		return nil
+
+	case ModalVolumeBrowse:
+		return m.handleVolumeBrowseKeys(key)
+
+	case ModalComposeService:
+		switch key {
+		case "q", "esc":
+			m.activeModal = ModalNone
+			m.composeServiceView = nil
+		case "up", "k":
+			if m.composeServiceSel > 0 {
+				m.composeServiceSel--
+			}
+		case "down", "j":
+			if m.composeServiceView != nil && m.composeServiceSel < len(m.composeServiceView.Services)-1 {
+				m.composeServiceSel++
+			}
+		}
+		return nil
+
+	case ModalContexts:
+		switch key {
+		case "q", "esc":
+			m.activeModal = ModalNone
+		case "up", "k":
+			if m.contextSel > 0 {
+				m.contextSel--
+			}
+		case "down", "j":
+			if m.contextSel < len(m.contexts)-1 {
+				m.contextSel++
+			}
+		case "r":
+			return m.dockerService.ListDockerContextsCmd()
+		case "enter":
+			if m.contextSel >= 0 && m.contextSel < len(m.contexts) {
+				m.activeModal = ModalNone
+				m.statusNotification = "Switching to context " + m.contexts[m.contextSel].Name
+				return m.dockerService.ConnectContextCmd(m.contexts[m.contextSel].Name)
+			}
+		}
+		return nil
+
+	case ModalCleanupPolicy:
+		switch key {
+		case "q", "esc":
+			m.activeModal = ModalNone
+		case "up", "k":
+			if m.cleanupPolicySel > 0 {
+				m.cleanupPolicySel--
+			}
+		case "down", "j":
+			if m.cleanupPolicySel < len(m.cleanupPolicies)-1 {
+				m.cleanupPolicySel++
+			}
+		case " ":
+			if m.cleanupPolicySel >= 0 && m.cleanupPolicySel < len(m.cleanupPolicies) {
+				m.cleanupPolicies[m.cleanupPolicySel].Enabled = !m.cleanupPolicies[m.cleanupPolicySel].Enabled
+				m.savePrefs()
+			}
+		case "s":
+			if m.cleanupPolicySel >= 0 && m.cleanupPolicySel < len(m.cleanupPolicies) {
+				p := &m.cleanupPolicies[m.cleanupPolicySel]
+				p.Scheduled = !p.Scheduled
+				m.savePrefs()
+				if p.Scheduled {
+					m.statusNotification = "Scheduled cleanup ENABLED for '" + p.Name + "' (runs automatically)"
+				} else {
+					m.statusNotification = "Scheduled cleanup disabled for '" + p.Name + "'"
+				}
+			}
+		case "r":
+			if m.cleanupPolicySel >= 0 && m.cleanupPolicySel < len(m.cleanupPolicies) {
+				p := m.cleanupPolicies[m.cleanupPolicySel]
+				est := EstimateCleanupBytes(m.diskUsage, p)
+				m.activeModal = ModalConfirm
+				m.confirmData = ConfirmModalData{
+					Title:       "Run cleanup policy: " + p.Name,
+					Message:     fmt.Sprintf("Estimated reclaimable space: %s.\n\nThis will prune resources per the policy. This action cannot be undone.", humanBytes(est)),
+					Action:      ActionRunCleanupPolicy,
+					TargetID:    p.ID,
+					TargetName:  p.Name,
+					IsDangerous: true,
+					Risk:        RiskAggressive,
+					ShowRisk:    true,
+					WhatFrees:   "Resources matched by the policy (est. " + humanBytes(est) + ").",
+					WhatKeeps:   "Everything else — nothing is removed without this confirm.",
+				}
+			}
+		}
+		return nil
+
+	case ModalImageSearch:
+		// The search term is a text field, but the results list below it needs
+		// its own navigation, so this modal handles keys itself.
+		if m.lastModalInit != m.activeModal {
+			m.initModalInputs()
+		}
+		switch key {
+		case "esc":
+			m.closeFormModal()
+			return nil
+		case "up":
+			if m.imageSearchSel > 0 {
+				m.imageSearchSel--
+			}
+			return nil
+		case "down":
+			if m.imageSearchSel < len(m.imageSearchResults)-1 {
+				m.imageSearchSel++
+			}
+			return nil
+		case "enter":
+			m.syncInputsToForm()
+			if len(m.imageSearchResults) > 0 && m.imageSearchSel < len(m.imageSearchResults) {
+				// Enter on a result pulls it.
+				ref := m.imageSearchResults[m.imageSearchSel].Name
+				m.closeFormModal()
+				m.imageSearchResults = nil
+				return tea.Batch(
+					m.startOp("Pulling "+ref),
+					m.dockerService.PullImageCmd(PullImageForm{ImageName: ref}),
+				)
+			}
+			term := strings.TrimSpace(m.imageSearchForm.Term)
+			if term == "" {
+				return nil
+			}
+			m.imageSearchSel = 0
+			return tea.Batch(m.startOp("Searching Docker Hub for "+term), m.dockerService.ImageSearchCmd(term))
+		default:
+			if len(m.modalInputs) > 0 {
+				var cmd tea.Cmd
+				m.modalInputs[m.formActiveField], cmd = m.modalInputs[m.formActiveField].Update(msg)
+				m.syncInputsToForm()
+				return cmd
+			}
+			return nil
+		}
 
 	case ModalEditEnv:
 		switch key {
@@ -2626,6 +4053,23 @@ func (m *Model) refreshCurrentSectionCmd() tea.Cmd {
 		return m.dockerService.FetchComposeStacksCmd()
 	case SectionSystem:
 		return m.dockerService.FetchDiskUsageCmd()
+	case SectionDiagnostics:
+		// The diagnostic report is generated on demand ([r]/[g]) because it
+		// enumerates every object; entering the section only refreshes the cheap
+		// dashboard inputs.
+		return tea.Batch(
+			m.dockerService.FetchSystemStatsCmd(),
+			m.dockerService.FetchDiskUsageCmd(),
+			m.dockerService.FetchAllContainerStatsCmd(),
+			m.dockerService.ResourceSampleCmd(),
+		)
+	case SectionEvents:
+		if m.eventStreamCh != nil {
+			// Already streaming: a generic refresh must not tear the live
+			// listener down and lose in-flight events.
+			return nil
+		}
+		return m.restartEventStream()
 	}
 	return nil
 }
@@ -2689,7 +4133,16 @@ func (m *Model) loadContainerTabContent(force bool) tea.Cmd {
 
 	switch m.currentTab {
 	case TabDetails:
+		// The Details tab shows the basic container info plus real-time stats;
+		// the deep inspection lives on the Diagnostics tab.
 		return m.dockerService.FetchContainerStatsCmd(c.ID)
+	case TabDiagnostics:
+		// Switching container resets the socket list so a filter from the
+		// previous container cannot silently hide every row.
+		if m.containerDetailID != c.ID {
+			m.resetNetConnView()
+		}
+		return m.dockerService.ContainerDetailCmd(c.ID)
 	case TabLogs:
 		return m.startLogStream(c.ID, c.Name)
 	case TabTop:
@@ -2746,12 +4199,100 @@ func (m *Model) startLogStream(id, name string) tea.Cmd {
 	m.logMu.Lock()
 	m.logStopCh = stop
 	m.logMu.Unlock()
-	return m.dockerService.StreamContainerLogsCmd(id, name, stop, gen)
+	return m.dockerService.StreamContainerLogsCmd(id, name, stop, gen, m.logFilter)
+}
+
+// refreshLogView rebuilds the filtered/formatted projection of the raw log
+// buffer. Level and regex filtering, plus JSON pretty-printing, are applied
+// client-side so they can be toggled without re-fetching from the daemon.
+func (m *Model) refreshLogView() {
+	re := compileLogRegex(m.logFilter.Regex)
+	level := m.logFilter.Level
+	view := make([]string, 0, len(m.logLines))
+	dim := make([]bool, 0, len(m.logLines))
+	for _, line := range m.logLines {
+		if !logLineMatchesFilter(line, level, re) {
+			if !m.logFilter.DimNonMatch {
+				continue
+			}
+			// Dim-non-match keeps surrounding context visible instead of
+			// dropping it entirely.
+			view = append(view, line)
+			dim = append(dim, true)
+			continue
+		}
+		if m.logFilter.JSONMode {
+			line = prettyJSONLine(line)
+		}
+		view = append(view, line)
+		dim = append(dim, false)
+	}
+	m.logView = view
+	m.logViewDim = dim
+	m.logFilter.RatePerSec = computeLogRate(m.logLines)
+	if m.logCursorLine >= len(m.logView) {
+		m.logCursorLine = len(m.logView) - 1
+	}
+	if m.logCursorLine < 0 {
+		m.logCursorLine = 0
+	}
+}
+
+// logFilterSummary renders the active advanced-log controls for the status line.
+func (m *Model) logFilterSummary() string {
+	var parts []string
+	if m.logFilter.Paused {
+		parts = append(parts, "PAUSED")
+	}
+	if m.logFilter.Level != "" {
+		parts = append(parts, "level>="+m.logFilter.Level)
+	}
+	if m.logFilter.Regex != "" {
+		parts = append(parts, "re:"+m.logFilter.Regex)
+	}
+	if m.logFilter.JSONMode {
+		parts = append(parts, "json")
+	}
+	if m.logFilter.DimNonMatch {
+		parts = append(parts, "dim")
+	}
+	if !m.logFilter.Timestamps {
+		parts = append(parts, "no-ts")
+	}
+	if m.logFilter.Since != "" {
+		parts = append(parts, "since="+m.logFilter.Since)
+	}
+	if m.logFilter.Until != "" {
+		parts = append(parts, "until="+m.logFilter.Until)
+	}
+	if m.logAllMode {
+		parts = append(parts, "ALL CONTAINERS")
+	}
+	if len(parts) == 0 {
+		return ""
+	}
+	return " | " + strings.Join(parts, " ")
+}
+
+// restartLogStreamForFilter re-opens the log stream so daemon-side controls
+// (timestamps, tail, since/until) take effect, or re-fetches the aggregated
+// all-containers buffer when that view is active.
+func (m *Model) restartLogStreamForFilter() tea.Cmd {
+	if m.logAllMode {
+		m.stopLogStream()
+		return m.dockerService.FetchAllContainersLogsCmd(m.logFilter)
+	}
+	c := m.getSelectedContainer()
+	if c == nil {
+		return nil
+	}
+	return m.startLogStream(c.ID, c.Name)
 }
 
 // setLogsContent re-renders the gutter + colorized log lines into the viewport
 // and jumps to the bottom when following (unless initial load).
 func (m *Model) setLogsContent() {
+	m.refreshLogView()
 	content := m.renderLogLines()
 	m.logsViewport.SetContent(content)
 	m.activeLogs = content
@@ -2896,8 +4437,14 @@ func (m *Model) renderLogLines() string {
 		}
 		curMatch = m.logSearchMatches[m.logSearchIdx]
 	}
-	for i, line := range m.logLines {
+	for i, line := range m.logView {
 		gutter := fmt.Sprintf("%5d ", i+1)
+		if i < len(m.logViewDim) && m.logViewDim[i] {
+			// Non-matching context line: dim the whole row so matches pop.
+			b.WriteString(m.styles.MutedText.Render(gutter + line))
+			b.WriteString("\n")
+			continue
+		}
 		full := gutter + colorizeLogLine(line, m.styles)
 		switch {
 		case i == curMatch:
@@ -2931,8 +4478,8 @@ func (m *Model) logLineRow(lineIdx int) int {
 		vw = 1
 	}
 	row := 0
-	for i := 0; i < lineIdx && i < len(m.logLines); i++ {
-		total := gutterW + lipgloss.Width(m.logLines[i])
+	for i := 0; i < lineIdx && i < len(m.logView); i++ {
+		total := gutterW + lipgloss.Width(m.logView[i])
 		rows := (total + vw - 1) / vw
 		if rows < 1 {
 			rows = 1
@@ -2943,7 +4490,7 @@ func (m *Model) logLineRow(lineIdx int) int {
 }
 
 func (m *Model) gotoLogLine(n int) {
-	if n < 1 || n > len(m.logLines) {
+	if n < 1 || n > len(m.logView) {
 		return
 	}
 	height := m.logsViewport.Height
@@ -2951,7 +4498,7 @@ func (m *Model) gotoLogLine(n int) {
 		height = 1
 	}
 	target := m.logLineRow(n - 1)
-	maxRow := m.logLineRow(len(m.logLines))
+	maxRow := m.logLineRow(len(m.logView))
 	// Center the target line vertically for easier reading.
 	target -= height / 2
 	if target > maxRow-height {
@@ -2973,7 +4520,7 @@ func (m *Model) recomputeLogSearch() {
 	}
 	q := m.logSearchQuery
 	m.logSearchMatches = nil
-	for i, line := range m.logLines {
+	for i, line := range m.logView {
 		if strings.Contains(strings.ToLower(line), q) {
 			m.logSearchMatches = append(m.logSearchMatches, i)
 		}
@@ -3074,7 +4621,7 @@ func (m *Model) triggerInspectForSelected() tea.Cmd {
 	case SectionCompose:
 		if len(m.compose) > m.selectedIdx {
 			st := m.compose[m.selectedIdx]
-			return m.dockerService.ComposeInspectCmd(st.Name)
+			return m.dockerService.ComposeInspectCmd(st.Name, st.ConfigPath)
 		}
 	}
 	return nil
@@ -3093,7 +4640,11 @@ func (m *Model) getCurrentSectionListLength() int {
 	case SectionCompose:
 		return len(m.compose)
 	case SectionSystem:
-		return 1
+		return len(m.systemActions)
+	case SectionDiagnostics:
+		return len(m.diagnosticActions)
+	case SectionEvents:
+		return len(m.events)
 	}
 	return 0
 }
@@ -3113,12 +4664,14 @@ func (m *Model) clampSelection(length int) {
 // tick just to recompute the numbers.
 func (m *Model) updateCounts() {
 	m.counts = SidebarCounts{
-		Containers: len(m.containers),
-		Images:     len(m.images),
-		Networks:   len(m.networks),
-		Volumes:    len(m.volumes),
-		Compose:    len(m.compose),
-		System:     0,
+		Containers:  len(m.containers),
+		Images:      len(m.images),
+		Networks:    len(m.networks),
+		Volumes:     len(m.volumes),
+		Compose:     len(m.compose),
+		System:      0,
+		Diagnostics: len(m.diagnosticActions),
+		Events:      len(m.events),
 	}
 }
 
@@ -3168,7 +4721,7 @@ var tableColumnNames = map[Section][]string{
 	SectionContainers: {"ID", "Name", "Image", "State", "Ports", "IP"},
 	SectionImages:     {"ID", "Tag", "Size", "Created"},
 	SectionNetworks:   {"ID", "Name", "Driver", "Scope", "Subnet", "Gateway"},
-	SectionVolumes:    {"Name", "Driver", "Scope", "Mount"},
+	SectionVolumes:    {"Name", "Driver", "Size", "Used By", "Mount"},
 	SectionCompose:    {"Name", "Running"},
 }
 
@@ -3262,16 +4815,22 @@ func (m *Model) sortNetworks() {
 func (m *Model) sortVolumes() {
 	st := m.sortPrefs.Volumes
 	sort.SliceStable(m.volumes, func(i, j int) bool {
+		// Column 2 is SIZE, which must sort numerically rather than
+		// lexicographically ("9 MB" < "10 MB").
+		if st.Column == 2 {
+			if st.Asc {
+				return m.volumes[i].UsageBytes < m.volumes[j].UsageBytes
+			}
+			return m.volumes[i].UsageBytes > m.volumes[j].UsageBytes
+		}
 		var a, b string
 		switch st.Column {
 		case 1:
 			a, b = m.volumes[i].Driver, m.volumes[j].Driver
-		case 2:
-			a, b = m.volumes[i].Scope, m.volumes[j].Scope
 		case 3:
-			a, b = m.volumes[i].MountPoint, m.volumes[j].MountPoint
+			a, b = volumeUsedByLabel(m.volumes[i]), volumeUsedByLabel(m.volumes[j])
 		case 4:
-			a, b = m.volumes[i].CreatedAt, m.volumes[j].CreatedAt
+			a, b = m.volumes[i].MountPoint, m.volumes[j].MountPoint
 		default:
 			a, b = m.volumes[i].Name, m.volumes[j].Name
 		}
@@ -3419,6 +4978,10 @@ func (m *Model) View() string {
 			return m.modalView.RenderSaveLog(m.saveLogForm, m.modalInputs, m.termWidth, m.termHeight)
 		case ModalPullImage:
 			return m.modalView.RenderPullImage(m.pullImageForm, m.modalInputs, m.termWidth, m.termHeight)
+		case ModalDockerfile:
+			return m.modalView.RenderDockerfilePrompt(m.dockerfilePath, m.modalInputs, m.termWidth, m.termHeight)
+		case ModalAlerts:
+			return m.modalView.RenderAlerts(m.alertFields, m.modalInputs, m.termWidth, m.termHeight)
 		case ModalScaleCompose:
 			return m.modalView.RenderScaleCompose(m.scaleComposeForm, m.modalInputs, m.termWidth, m.termHeight)
 		case ModalEditFile:
@@ -3433,6 +4996,54 @@ func (m *Model) View() string {
 			return m.modalView.RenderSelectContainer(m.containers, m.modalContainerSelect, m.termWidth, m.termHeight)
 		case ModalCleanup:
 			return m.modalView.RenderCleanup(m.cleanupForm, m.modalInputs, m.formActiveField, m.termWidth, m.termHeight)
+
+		// --- Phase 1 modals ---
+		case ModalRenameContainer:
+			return m.modalView.RenderRenameContainer(m.renameForm, m.modalInputs, m.termWidth, m.termHeight)
+		case ModalCommitContainer:
+			return m.modalView.RenderCommitContainer(m.commitForm, m.modalInputs, m.termWidth, m.termHeight)
+		case ModalImageTag:
+			return m.modalView.RenderImageTag(m.imageTagForm, m.modalInputs, m.termWidth, m.termHeight)
+		case ModalImagePush:
+			return m.modalView.RenderImagePush(m.imagePushForm, m.modalInputs, m.termWidth, m.termHeight)
+		case ModalImageSearch:
+			return m.modalView.RenderImageSearch(m.imageSearchForm, m.modalInputs, m.imageSearchResults, m.imageSearchSel, m.termWidth, m.termHeight)
+		case ModalConnectivity:
+			return m.modalView.RenderConnectivity(m.connectivityNetwork, m.connectivitySource, m.connectivityResults, m.termWidth, m.termHeight)
+		case ModalOrphanVolumes:
+			return m.modalView.RenderOrphanVolumes(m.orphanVolumes, m.orphanSel, m.orphanSelected, m.termWidth, m.termHeight)
+		case ModalVolumeBrowse:
+			return m.modalView.RenderVolumeBrowse(VolumeBrowseView{
+				Name:     m.volumeBrowseName,
+				Path:     m.volumeBrowsePath,
+				Mode:     m.volumeBrowseModeLabel(),
+				Note:     m.volumeBrowseNote,
+				Hint:     m.volumeBrowseHint(),
+				Files:    m.volumeBrowseFiles,
+				Selected: m.volumeBrowseSel,
+			}, m.termWidth, m.termHeight)
+		case ModalComposeService:
+			if m.composeServiceView != nil {
+				return m.modalView.RenderComposeService(*m.composeServiceView, m.composeServiceSel, m.termWidth, m.termHeight)
+			}
+		case ModalLogFilter:
+			return m.modalView.RenderLogFilter(m.logFilterForm, m.modalInputs, m.formActiveField, m.termWidth, m.termHeight)
+		case ModalEventsFilter:
+			return m.modalView.RenderEventsFilter(m.eventsFilterForm, m.modalInputs, m.formActiveField, m.termWidth, m.termHeight)
+		case ModalDiagnosticReport:
+			return m.modalView.RenderDiagnosticReport(m.diagnosticReport, m.inspectViewport, m.termWidth, m.termHeight)
+
+		// --- Wave 2 modals ---
+		case ModalDiff:
+			return m.modalView.RenderDiff(m.diffData, m.termWidth, m.termHeight)
+		case ModalEnvManager:
+			return m.modalView.RenderEnvManager(m.envManager, m.termWidth, m.termHeight)
+
+		// --- Wave 3 (Phase 3) modals ---
+		case ModalContexts:
+			return m.modalView.RenderContexts(m.contexts, m.contextSel, m.termWidth, m.termHeight)
+		case ModalCleanupPolicy:
+			return m.modalView.RenderCleanupPolicy(m.cleanupPolicies, m.cleanupPolicySel, m.diskUsage, m.termWidth, m.termHeight)
 		}
 	}
 
@@ -3471,6 +5082,8 @@ func (m *Model) renderSidebar() string {
 		{SectionVolumes, "[4] Volumes", m.counts.Volumes},
 		{SectionCompose, "[5] Compose", m.counts.Compose},
 		{SectionSystem, "[6] System", m.counts.System},
+		{SectionDiagnostics, "[7] Diagnostics", m.counts.Diagnostics},
+		{SectionEvents, "[8] Events", m.counts.Events},
 	}
 
 	layout := m.computeLayout()
@@ -3508,35 +5121,14 @@ func (m *Model) renderWorkspace() string {
 	// Set tableView dimensions so tables stretch to fill workspace width.
 	m.tableView.SetDimensions(wsWidth, mainHeight-2)
 
-	var body string
-	var contextMenu string
+	// The context menu is measured at the real content width before the body is
+	// rendered: sections that size themselves (System's scroll window, the
+	// Diagnostics socket list) need to know how many rows the chrome costs, and
+	// a wrapped hint line would otherwise push content off screen.
+	contextMenu := m.workspaceContextMenu()
+	m.workspaceChromeRows = lipgloss.Height(lipgloss.NewStyle().Width(wsWidth).Render(contextMenu)) + 1
 
-	switch m.currentSection {
-	case SectionContainers:
-		contextMenu = m.renderContainerContextMenu()
-		body = m.renderContainersSection()
-	case SectionImages:
-		contextMenu = m.styles.AccentText.Render("Actions: [Enter] Run | [p] Pull | [s] Save | [d] Remove | [i] Inspect")
-		body = m.tableView.RenderImages(m.images, m.selectedIdx)
-	case SectionNetworks:
-		contextMenu = m.styles.AccentText.Render("Actions: [c] Create | [d] Remove | [i] Inspect")
-		body = m.tableView.RenderNetworks(m.networks, m.selectedIdx)
-	case SectionVolumes:
-		contextMenu = m.styles.AccentText.Render("Actions: [c] Create | [d] Remove | [i] Inspect")
-		body = m.tableView.RenderVolumes(m.volumes, m.selectedIdx)
-	case SectionCompose:
-		contextMenu = m.styles.AccentText.Render("Actions: [Enter] Inspect | [u] Up | [d] Down | [R] Restart | [s] Scale | [l] Logs")
-		body = m.tableView.RenderCompose(m.compose, m.selectedIdx)
-	case SectionSystem:
-		contextMenu = m.styles.AccentText.Render(
-			"Actions:\n" +
-				"  [c] Disk Cleanup 🟡 — Full configurable cleanup\n" +
-				"  [p] Prune Docker 🟢 — Unused containers, networks & images (keeps volumes)\n" +
-				"  [b] Clean Build Cache 🟢 — Build artifacts only (keeps source cache)\n" +
-				"  [B] Clean ALL Build Cache 🔴 — Removes all Buildx cache (sources may re-download)",
-		)
-		body = m.renderSystemSection()
-	}
+	body := m.workspaceBody()
 
 	style := m.styles.Workspace
 	if m.currentFocus == FocusWorkspace || m.currentFocus == FocusFilePaneLocal || m.currentFocus == FocusFilePaneContainer {
@@ -3547,18 +5139,94 @@ func (m *Model) renderWorkspace() string {
 	return style.Width(wsWidth + 2).Height(mainHeight - 2).Render(fullWorkspace)
 }
 
+// workspaceContentRows is the number of terminal rows the current section may
+// draw into, i.e. the workspace box minus its border and the context menu.
+func (m *Model) workspaceContentRows() int {
+	chrome := m.workspaceChromeRows
+	if chrome <= 0 {
+		chrome = 3
+	}
+	rows := m.computeLayout().MainHeight - 2 - chrome
+	if rows < 5 {
+		rows = 5
+	}
+	return rows
+}
+
+// workspaceContextMenu returns the action hints for the current section/tab.
+func (m *Model) workspaceContextMenu() string {
+	switch m.currentSection {
+	case SectionContainers:
+		return m.renderContainerContextMenu()
+	case SectionImages:
+		return m.styles.AccentText.Render(
+			"Actions: [i] Inspect | [D] Detail | [h] History | [l] Layers | [c] Containers | [u] Update | [t] Tag\n" +
+				"         [p] Pull | [P] Push | [S] Search | [s] Save | [d] Remove | [X] Dangling | [Z] Unused | [Enter] Run")
+	case SectionNetworks:
+		return m.styles.AccentText.Render("Actions: [c] Create | [d] Remove | [i] Inspect | [t] Connectivity Test")
+	case SectionVolumes:
+		return m.styles.AccentText.Render(
+			"Actions: [c] Create | [d] Remove | [i] Inspect | [o] Orphan Volumes | [b] Browse files\n" +
+				"         [B] Backup | [Z] Restore | [X] Export")
+	case SectionCompose:
+		return m.styles.AccentText.Render(
+			"Actions: [Enter] Inspect | [v] Services | [u] Up | [d] Down | [R] Restart | [s] Scale | [l] Logs\n" +
+				"         [w] Recreate | [p] Pull | [b] Build | [U] Update | [W] Watch")
+	case SectionSystem:
+		return m.systemContextMenu()
+	case SectionDiagnostics:
+		return m.styles.AccentText.Render("Actions: [up/down] Select | [Enter] Run | [r/g] Generate Report | [i] View Report")
+	case SectionEvents:
+		return m.styles.AccentText.Render("Actions: [space] Pause/Resume | [c] Clear | [f] Filter")
+	}
+	return ""
+}
+
+// workspaceBody renders the body of the current section.
+func (m *Model) workspaceBody() string {
+	switch m.currentSection {
+	case SectionContainers:
+		return m.renderContainersSection()
+	case SectionImages:
+		return m.tableView.RenderImages(m.images, m.selectedIdx)
+	case SectionNetworks:
+		return m.tableView.RenderNetworks(m.networks, m.selectedIdx)
+	case SectionVolumes:
+		return m.tableView.RenderVolumes(m.volumes, m.selectedIdx)
+	case SectionCompose:
+		return m.tableView.RenderCompose(m.compose, m.selectedIdx)
+	case SectionSystem:
+		return m.renderSystemSection()
+	case SectionDiagnostics:
+		return m.renderDiagnosticsSection()
+	case SectionEvents:
+		return m.renderEventsSection()
+	}
+	return ""
+}
+
 func (m *Model) renderContainerContextMenu() string {
 	switch m.currentTab {
 	case TabDetails:
-		return m.styles.AccentText.Render("Actions: [o] Select Container | [c] Run | [s] Start | [t] Stop | [R] Restart | [e] Shell | [l] Limits | [d] Remove | [i] Inspect")
+		return m.styles.AccentText.Render(
+			"Actions: [o] Select | [c] Run | [s] Start | [t] Stop | [R] Restart | [p] Pause | [u] Unpause | [e] Shell\n" +
+				"         [l] Limits/Policy | [m] Rename | [C] Commit | [y] Clone | [w] Recreate | [E] Export | [T] Connectivity | [d] Remove | [i] Inspect")
 	case TabLogs:
-		return m.styles.AccentText.Render("Actions: [o] Select Container | [f] Toggle Follow | [g] Goto Line | [/] Search | [n/N] Next/Prev | [d] Save Logs to File | [↑/↓] Scroll Logs")
+		return m.styles.AccentText.Render(
+			"Actions: [o] Select | [f] Follow | [g] Goto | [/] Search | [n/N] Next/Prev | [d] Save | [F] Filter\n" +
+				"         [p] Pause | [C] Clear | [J] JSON | [T] Timestamps | [D] Dim non-match | [A] All containers")
 	case TabTop:
 		return m.styles.AccentText.Render("Actions: [o] Select Container | [x] Kill Process | [↑/↓] Select Process")
 	case TabFiles:
-		return m.styles.AccentText.Render("Actions: [o] Select Container | [Tab] Switch Pane | [Enter] Open | [Space] Select | [c] Copy | [v] View | [e] Edit | [m] Move/Rename | [x] Delete")
+		return m.styles.AccentText.Render(
+			"Actions: [o] Select Container | [Tab] Switch Pane | [Enter] Open | [Space] Select | [c] Copy | [v] View | [e] Edit\n" +
+				"         [m] Move/Rename | [x] Delete | [D] Diff local ↔ container")
 	case TabEnv:
-		return m.styles.AccentText.Render("Actions: [o] Select Container | [e] Edit Variables | [s] Save to .env")
+		return m.styles.AccentText.Render("Actions: [o] Select Container | [e] Env Manager | [h] Show/hide secrets | [s] Export .env")
+	case TabDiagnostics:
+		return m.styles.AccentText.Render(
+			"Actions: [o] Select Container | [ctrl+r] Refresh | [↑/↓ PgUp/PgDn Home/End] Sockets | [/] Search\n" +
+				"         [n/N] Jump | [f] Filter (state:listen port:5432 addr:172.17) | [s] State | [esc] Clear")
 	default:
 		return ""
 	}
@@ -3569,7 +5237,7 @@ func (m *Model) renderContainersSection() string {
 	wsWidth := layout.WorkspaceWidth
 	mainHeight := layout.MainHeight
 
-	tabs := []ContainerTab{TabDetails, TabLogs, TabTop, TabFiles, TabEnv}
+	tabs := containerTabs()
 	var tabRenders []string
 
 	for _, t := range tabs {
@@ -3610,7 +5278,7 @@ func (m *Model) renderContainersSection() string {
 			} else if sel.State == "restarting" || sel.State == "paused" {
 				stateStyle = m.styles.StatusWarning
 			}
-			divider = m.styles.MutedText.Render(strings.Repeat("─", max(20, wsWidth-6)))
+			divider = m.blockDivider(wsWidth)
 
 			selectedBlock := []string{
 				m.styles.AccentText.Render(fmt.Sprintf("● SELECTED: %s (%s)", sel.Name, cid)),
@@ -3640,17 +5308,25 @@ func (m *Model) renderContainersSection() string {
 			sb.WriteString(divider)
 			sb.WriteString("\n")
 			sb.WriteString(strings.Join(statsBlock, "\n"))
+			sb.WriteString("\n")
+			sb.WriteString(divider)
+			sb.WriteString("\n")
+			sb.WriteString(m.renderContainerResourceHistory(wsWidth))
+			sb.WriteString("\n")
+			sb.WriteString(m.styles.MutedText.Render(
+				"Deep inspection (health, limits, security, mounts, sockets) lives on the [Diagnostics] tab — [alt+6]"))
 			statsContent = sb.String()
 		}
 		content = lipgloss.JoinVertical(lipgloss.Left, tableContent, "", divider, statsContent)
 
 	case TabLogs:
-		if len(m.logLines) > 0 {
+		if len(m.logLines) > 0 || m.logAllMode {
 			follow := m.styles.MutedText.Render("follow:off")
 			if m.logFollow {
 				follow = m.styles.StatusRunning.Render("follow:on")
 			}
-			status := fmt.Sprintf("%s | lines:%d", follow, len(m.logLines))
+			status := fmt.Sprintf("%s | lines:%d/%d | %.1f/s%s",
+				follow, len(m.logView), len(m.logLines), m.logFilter.RatePerSec, m.logFilterSummary())
 			if m.logGotoMode {
 				status = fmt.Sprintf("GOTO LINE: %s", m.logGotoInput)
 			} else if m.logSearchMode {
@@ -3711,17 +5387,51 @@ func (m *Model) renderContainersSection() string {
 		containerPane := contStyle.Width(paneWidth).Render(fmt.Sprintf("%s %s\n%s", m.styles.FieldKey.Render("Container Path:"), m.styles.FieldValue.Render(contPath), m.tableView.RenderFiles(m.containerFiles, m.selectedContIdx, m.containerSelection, innerWidth, maxLines)))
 		content = lipgloss.JoinHorizontal(lipgloss.Top, localPane, containerPane)
 
+	case TabDiagnostics:
+		sel := m.getSelectedContainer()
+		if sel == nil {
+			content = m.styles.MutedText.Render("Select a container to inspect it ([o] to choose one).")
+			break
+		}
+		diagBlock := m.renderContainerDiagnostics(sel.ID)
+		div := m.blockDivider(wsWidth)
+		// Budget: the workspace content area (already excluding the context
+		// menu) minus the tab bar with its bottom margin, the diagnostics block
+		// and the divider.
+		avail := m.workspaceContentRows() - 2 - lipgloss.Height(diagBlock) - 1
+		if avail < 6 {
+			avail = 6
+		}
+		panel := m.renderNetConnPanel(wsWidth, avail)
+		// Row bookkeeping for the mouse hit test: the tab bar and its margin,
+		// the diagnostics block, the divider and the panel's own header rows.
+		m.netConnDataTop = workspaceFirstRow + 2 + lipgloss.Height(diagBlock) + 1 + m.netConnPanelHeaderRows
+		content = lipgloss.JoinVertical(lipgloss.Left, diagBlock, div, panel)
+		// On a very short terminal the fixed diagnostics block alone can exceed
+		// the workspace: clip it rather than pushing the context menu off screen.
+		content = clipToRows(content, m.workspaceContentRows()-2,
+			m.styles.MutedText.Render("... window too short to show everything - enlarge it or use [alt+1] Details"))
+
 	case TabEnv:
 		if len(m.containers) > m.selectedIdx {
 			c := m.containers[m.selectedIdx]
 			content = fmt.Sprintf("%s %s\n\n", m.styles.FieldKey.Render("ENVIRONMENT VARIABLES FOR"), m.styles.FieldValue.Render(c.Name))
+			maskState := "secrets masked — [h] to reveal"
+			if m.envReveal {
+				maskState = "secrets revealed — [h] to mask"
+			}
+			content += m.styles.MutedText.Render(maskState) + "\n\n"
 			if len(c.Env) == 0 {
 				content += m.styles.MutedText.Render("No environment variables found.")
 			} else {
 				for _, envVar := range c.Env {
 					parts := strings.SplitN(envVar, "=", 2)
 					if len(parts) == 2 {
-						content += fmt.Sprintf("%s=%s\n", m.styles.FieldKey.Render(parts[0]), m.styles.FieldValue.Render(parts[1]))
+						// Secret-looking values are masked until the user reveals
+						// them (2.3).
+						content += fmt.Sprintf("%s=%s\n",
+							m.styles.FieldKey.Render(parts[0]),
+							m.styles.FieldValue.Render(RenderEnvValue(parts[0], parts[1], m.envReveal)))
 					} else {
 						content += fmt.Sprintf("%s\n", m.styles.CleanText.Render(envVar))
 					}
@@ -3735,7 +5445,41 @@ func (m *Model) renderContainersSection() string {
 	return lipgloss.JoinVertical(lipgloss.Left, tabBar, content)
 }
 
-func (m *Model) renderSystemSection() string {
+// clipToRows truncates a rendered block to at most rows terminal lines,
+// replacing the last visible line with note when anything was cut.
+func clipToRows(content string, rows int, note string) string {
+	if rows < 2 {
+		return content
+	}
+	lines := strings.Split(content, "\n")
+	if len(lines) <= rows {
+		return content
+	}
+	lines = append(lines[:rows-1], note)
+	return strings.Join(lines, "\n")
+}
+
+// appendRenderedLines appends rendered blocks to dst as individual terminal
+// lines. lipgloss styles can add rows (borders, margins), so anything that is
+// counted for scrolling or mouse hit-testing must be flattened first.
+func appendRenderedLines(dst []string, blocks ...string) []string {
+	for _, b := range blocks {
+		dst = append(dst, strings.Split(b, "\n")...)
+	}
+	return dst
+}
+
+// blockDivider renders the horizontal rule used to separate blocks inside a
+// workspace. Every section uses it so the panels line up visually.
+func (m *Model) blockDivider(width int) string {
+	return m.styles.MutedText.Render(strings.Repeat("─", max(20, width-6)))
+}
+
+// systemBodyLines builds the full System workspace content as individual
+// lines, plus the hub-index -> line-offset map used for scrolling and mouse
+// hit-testing. Nothing is dropped here: renderSystemSection decides which
+// slice of these lines is visible.
+func (m *Model) systemBodyLines(width int) ([]string, map[int]int) {
 	hostLoad := fmt.Sprintf(
 		"%s %s\n%s %s",
 		m.styles.FieldKey.Render("Host CPU Load:"), m.styles.FieldValue.Render(fmt.Sprintf("%.1f%%", m.systemStats.CPUUsagePct)),
@@ -3795,15 +5539,182 @@ func (m *Model) renderSystemSection() string {
 		fmt.Sprintf("%s %s", m.styles.FieldKey.Render("  Containers:"), m.styles.FieldValue.Render(fmt.Sprintf("%d MB", diskUsage.ContainersSize/(1024*1024)))),
 		fmt.Sprintf("%s %s", m.styles.FieldKey.Render("  Volumes:"), m.styles.FieldValue.Render(fmt.Sprintf("%d MB", diskUsage.VolumesSize/(1024*1024)))),
 		fmt.Sprintf("%s %s", m.styles.FieldKey.Render("Reclaimable Space:"), m.styles.FieldValue.Render(fmt.Sprintf("%d MB", diskUsage.ReclaimableSpace/(1024*1024)))),
+		"",
+		m.styles.TableHeader.Render("STORAGE ANALYZER (per-category)"),
+		fmt.Sprintf("%s %s", m.styles.FieldKey.Render("  Images:")+":", m.styles.FieldValue.Render(fmt.Sprintf("size %d MB | reclaimable %d MB", diskUsage.ImagesSize/(1024*1024), diskUsage.ImagesReclaimable/(1024*1024)))),
+		fmt.Sprintf("%s %s", m.styles.FieldKey.Render("  Containers:")+":", m.styles.FieldValue.Render(fmt.Sprintf("size %d MB | reclaimable %d MB", diskUsage.ContainersSize/(1024*1024), diskUsage.ContainersReclaimable/(1024*1024)))),
+		fmt.Sprintf("%s %s", m.styles.FieldKey.Render("  Volumes:")+":", m.styles.FieldValue.Render(fmt.Sprintf("size %d MB | reclaimable %d MB", diskUsage.VolumesSize/(1024*1024), diskUsage.VolumesReclaimable/(1024*1024)))),
+		fmt.Sprintf("%s %s", m.styles.FieldKey.Render("  Build Cache:")+":", m.styles.FieldValue.Render(fmt.Sprintf("size %d MB | reclaimable %d MB", diskUsage.BuildCacheSize/(1024*1024), diskUsage.BuildCacheReclaimable/(1024*1024)))),
+		"",
+		m.styles.TableHeader.Render("DAEMON INFO"),
+		fmt.Sprintf("%s %s", m.styles.FieldKey.Render("  Storage Driver:"), m.styles.FieldValue.Render(m.systemStats.StorageDriver)),
+		fmt.Sprintf("%s %s", m.styles.FieldKey.Render("  Docker Root:"), m.styles.FieldValue.Render(m.systemStats.DockerRootDir)),
+		fmt.Sprintf("%s %s", m.styles.FieldKey.Render("  Cgroup Version:"), m.styles.FieldValue.Render(m.systemStats.CgroupVersion)),
+		fmt.Sprintf("%s %s", m.styles.FieldKey.Render("  Architecture:"), m.styles.FieldValue.Render(m.systemStats.Architecture)),
 	}
 
-	return fmt.Sprintf(
-		"%s\n\n%s\n\n%s\n\n%s",
-		m.styles.TableHeader.Render("SYSTEM RESOURCE & DISK USAGE OVERVIEW"),
-		hostLoad,
-		containerLoad,
-		strings.Join(diskLines, "\n"),
+	if width <= 0 {
+		width = 80
+	}
+	div := m.blockDivider(width)
+
+	var lines []string
+	block := func(header string, body string) {
+		if header != "" {
+			lines = appendRenderedLines(lines, m.styles.TableHeader.Render(header))
+		}
+		lines = appendRenderedLines(lines, body, div, "")
+	}
+
+	block("HOST LOAD", hostLoad)
+	block("CONTAINER LOAD", containerLoad)
+	block("", m.renderResourceHistoryPanel(width)) // the panel renders its own header
+	block("DISK USAGE", strings.Join(diskLines, "\n")+"\n"+m.renderReclaimableBar(width))
+	block("", m.renderResourceAlerts())
+
+	hubLines, hubRows := m.actionsHubLines(width)
+	offset := len(lines)
+	lines = append(lines, hubLines...) // already flattened by actionsHubLines
+	rowOf := make(map[int]int, len(hubRows))
+	for idx, off := range hubRows {
+		rowOf[idx] = offset + off
+	}
+	return lines, rowOf
+}
+
+// workspaceFirstRow is the terminal row where workspace content starts (the
+// header occupies row 0 and the workspace border row 1).
+const workspaceFirstRow = 2
+
+// systemTitleHeight measures the sticky System title. The table-header style
+// draws a rule underneath, so it is taller than one line; measuring it keeps the
+// scroll budget and the click rows in step with the style.
+func (m *Model) systemTitleHeight() int {
+	return lipgloss.Height(m.styles.TableHeader.Render("SYSTEM"))
+}
+
+// systemFirstContentRow is the terminal row of the first scrollable System line.
+func (m *Model) systemFirstContentRow() int {
+	return workspaceFirstRow + m.systemTitleHeight()
+}
+
+// systemScrollRows is the number of System lines that fit on screen, i.e. the
+// workspace content height minus the sticky title, the blank separator and the
+// section's context menu.
+func (m *Model) systemScrollRows() int {
+	rows := m.workspaceContentRows() - m.systemTitleHeight()
+	if rows < 5 {
+		rows = 5
+	}
+	return rows
+}
+
+// clampSystemScroll keeps the offset inside the content.
+func (m *Model) clampSystemScroll() {
+	maxScroll := m.systemLineCount - m.systemVisibleRows
+	if maxScroll < 0 {
+		maxScroll = 0
+	}
+	if m.systemScroll > maxScroll {
+		m.systemScroll = maxScroll
+	}
+	if m.systemScroll < 0 {
+		m.systemScroll = 0
+	}
+}
+
+// scrollSystem moves the System workspace by delta lines (negative scrolls up).
+func (m *Model) scrollSystem(delta int) {
+	m.systemScroll += delta
+	m.systemVisibleRows = m.systemScrollRows()
+	m.clampSystemScroll()
+}
+
+// scrollSystemTo jumps to an absolute offset ("home"/"end").
+func (m *Model) scrollSystemTo(offset int) {
+	m.systemScroll = offset
+	m.systemVisibleRows = m.systemScrollRows()
+	m.clampSystemScroll()
+}
+
+// moveSystemHubSelection moves the Actions hub cursor and asks the next render
+// to scroll the selected row into view.
+func (m *Model) moveSystemHubSelection(delta int) {
+	if len(m.systemActions) == 0 {
+		return
+	}
+	m.selectedIdx += delta
+	if m.selectedIdx < 0 {
+		m.selectedIdx = 0
+	}
+	if m.selectedIdx > len(m.systemActions)-1 {
+		m.selectedIdx = len(m.systemActions) - 1
+	}
+	m.systemFollowHub = true
+}
+
+// systemContextMenu returns the System section hints. renderWorkspace shows it
+// and systemScrollRows measures it, so the scroll budget can never disagree
+// with what is actually drawn.
+func (m *Model) systemContextMenu() string {
+	return m.styles.AccentText.Render(
+		"Actions:\n" +
+			"  [j/k] select action   [Enter]/click launch   [up/down PgUp/PgDn Home/End] or wheel scroll\n" +
+			"  [c] Disk Cleanup (Moderate)        [p] Prune Docker (Safe) - keeps volumes\n" +
+			"  [b] Clean Build Cache (Safe)       [B] Clean ALL Build Cache (Aggressive)",
 	)
+}
+
+// renderSystemSection renders the visible slice of the System workspace and
+// records where each Actions-hub row landed so clicks can hit it.
+func (m *Model) renderSystemSection() string {
+	width := m.tableView.width
+	if width <= 0 {
+		width = 80
+	}
+
+	lines, hubRows := m.systemBodyLines(width)
+	m.systemLineCount = len(lines)
+	m.systemVisibleRows = m.systemScrollRows()
+
+	// Keep the highlighted hub entry on screen after a j/k move.
+	if m.systemFollowHub {
+		m.systemFollowHub = false
+		if off, ok := hubRows[m.selectedIdx]; ok {
+			if off < m.systemScroll {
+				m.systemScroll = off
+			}
+			if off >= m.systemScroll+m.systemVisibleRows {
+				m.systemScroll = off - m.systemVisibleRows + 1
+			}
+		}
+	}
+	m.clampSystemScroll()
+
+	start := m.systemScroll
+	end := start + m.systemVisibleRows
+	if end > len(lines) {
+		end = len(lines)
+	}
+	if start > end {
+		start = end
+	}
+
+	m.systemActionRows = make(map[int]int, len(hubRows))
+	for idx, off := range hubRows {
+		if off >= start && off < end {
+			m.systemActionRows[m.systemFirstContentRow()+(off-start)] = idx
+		}
+	}
+
+	title := fmt.Sprintf("SYSTEM RESOURCE & DISK USAGE OVERVIEW  (lines %d-%d of %d)", start+1, end, len(lines))
+	if end < len(lines) {
+		title += "  [more below]"
+	}
+	if start > 0 {
+		title += "  [more above]"
+	}
+	return m.styles.TableHeader.Render(title) + "\n" + strings.Join(lines[start:end], "\n")
 }
 
 func (m *Model) sortIndicator() string {
@@ -3843,6 +5754,36 @@ func (m *Model) renderFooter() string {
 		status = "Ready"
 	}
 
-	shortcuts := "[Tab] Focus | [1-6] Section | [Alt+1..5] Tabs | [q] Quit"
-	return m.styles.Footer.Width(m.termWidth - 2).Render(fmt.Sprintf("%s%s | Status: %s", shortcuts, m.sortIndicator(), status))
+	shortcuts := "[Tab] Focus | [1-8] Section | [Alt+1..6] Tabs | [q] Quit"
+	footer := m.styles.Footer.Width(m.termWidth - 2).Render(fmt.Sprintf("%s%s | Status: %s", shortcuts, m.sortIndicator(), status))
+	if banner := m.alertBanner(); banner != "" {
+		return banner + "\n" + footer
+	}
+	return footer
+}
+
+// buildEventsOptions converts the current event filter selections into a
+// docker events filter set.
+func (m *Model) buildEventsOptions() types.EventsOptions {
+	args := filters.NewArgs()
+	f := m.eventFilterOpts
+	if f.Container != "" {
+		args.Add("container", f.Container)
+	}
+	if f.Image != "" {
+		args.Add("image", f.Image)
+	}
+	if f.Network != "" {
+		args.Add("network", f.Network)
+	}
+	if f.Volume != "" {
+		args.Add("volume", f.Volume)
+	}
+	if f.Service != "" {
+		args.Add("service", f.Service)
+	}
+	if f.Type != "" {
+		args.Add("type", f.Type)
+	}
+	return types.EventsOptions{Filters: args}
 }

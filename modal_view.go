@@ -70,7 +70,7 @@ func (m *ModalView) textFormContent(title string, labels, values []string, input
 		if i < len(inputs) {
 			val = inputs[i].View()
 		}
-		
+
 		line := fmt.Sprintf("%s%-28s %s", mark, m.styles.FieldKey.Render(label), val)
 		if isFocused {
 			line = m.styles.TableRowSelected.Render(line)
@@ -190,21 +190,30 @@ func (m *ModalView) RenderCreateVolume(form CreateVolumeForm, inputs []textinput
 }
 
 func (m *ModalView) RenderLimits(form LimitsForm, inputs []textinput.Model, termWidth, termHeight int) string {
-	labels := []string{"CPU Limit (cores):", "Memory Limit:"}
-	values := []string{form.CPUInput, form.MemoryInput}
+	labels := []string{"CPU Limit (cores):", "Memory Limit:", "PIDs Limit:", "Restart Policy:"}
+	values := []string{form.CPUInput, form.MemoryInput, form.PIDsInput, form.RestartPolicy}
 	name := form.ContainerName
 	if len(name) > 24 {
 		name = name[:24] + "..."
 	}
 	hint := fmt.Sprintf("[ Tab ] Switch Field  |  [ Enter ] Apply  |  [ Esc ] Cancel   (Container: %s)", name)
-	return m.centerBox(m.textFormContent("Set Container Limits", labels, values, inputs, hint, termWidth), termWidth, termHeight)
+	note := m.styles.MutedText.Render("\nLeave Restart Policy empty to keep it; setting it restarts the container.")
+	return m.centerBox(m.textFormContent("Set Container Limits", labels, values, inputs, hint, termWidth)+note, termWidth, termHeight)
 }
 
 func (m *ModalView) RenderSaveLog(form SaveLogForm, inputs []textinput.Model, termWidth, termHeight int) string {
 	labels := []string{"Directory:*", "File Name:*"}
 	values := []string{form.Directory, form.FileName}
 	hint := "[ Tab ] Switch Field  |  [ Enter ] Save  |  [ Esc ] Cancel"
-	return m.centerBox(m.textFormContent("Save Container Logs", labels, values, inputs, hint, termWidth), termWidth, termHeight)
+	// One form, three destinations (logs / .env export / diagnostic report).
+	title := "Save Container Logs"
+	switch form.Kind {
+	case saveKindEnv:
+		title = "Export Environment (.env)"
+	case saveKindReport:
+		title = "Save Diagnostic Report"
+	}
+	return m.centerBox(m.textFormContent(title, labels, values, inputs, hint, termWidth), termWidth, termHeight)
 }
 
 func (m *ModalView) RenderPullImage(form PullImageForm, inputs []textinput.Model, termWidth, termHeight int) string {
@@ -266,7 +275,7 @@ func (m *ModalView) RenderEditEnv(form EditEnvForm, ta textarea.Model, termWidth
 	if ta.Value() == "" {
 		content = form.EnvContent
 	}
-		hint := "[ Enter ] Save  |  [ Ctrl+Enter ] New Line  |  [ Esc ] Cancel"
+	hint := "[ Enter ] Save  |  [ Ctrl+Enter ] New Line  |  [ Esc ] Cancel"
 	body := fmt.Sprintf("%s\n\n%s\n\n%s",
 		m.styles.TableHeader.Render("Edit Environment Variables"),
 		content,
@@ -385,4 +394,83 @@ func centerModal(content string, termWidth, termHeight int) string {
 		return content
 	}
 	return lipgloss.Place(termWidth, termHeight, lipgloss.Center, lipgloss.Center, content)
+}
+
+// RenderContexts lists the available Docker contexts and highlights the
+// selected one. Enter reconnects to the selected context.
+func (m *ModalView) RenderContexts(contexts []ContextInfo, sel int, termWidth, termHeight int) string {
+	var lines []string
+	if len(contexts) == 0 {
+		lines = append(lines, m.styles.FieldValue.Render("(no docker contexts found)"))
+	}
+	for i, c := range contexts {
+		mark := "  "
+		style := m.styles.TableRow
+		if i == sel {
+			mark = "> "
+			style = m.styles.TableRowSelected
+		}
+		cur := ""
+		if c.Current {
+			cur = "  (current)"
+		}
+		lines = append(lines, style.Render(fmt.Sprintf("%s%s  [%s]  %s%s", mark, c.Name, c.Type, c.Endpoint, cur)))
+	}
+	content := fmt.Sprintf("%s\n\n%s\n\n%s",
+		m.styles.TableHeader.Render("Docker Contexts"),
+		strings.Join(lines, "\n"),
+		m.renderKeyHints("[ ↑/↓ ] Navigate  |  [ Enter ] Switch context  |  [ r ] Refresh  |  [ Esc ] Close"),
+	)
+	return centerModal(m.modalBox(termWidth).Render(content), termWidth, termHeight)
+}
+
+// RenderCleanupPolicy lists the persisted cleanup policies with their enabled/
+// scheduled state and a live dry-run reclaim estimate, and offers run/schedule
+// actions. Nothing is deleted from this view without an explicit confirm.
+func (m *ModalView) RenderCleanupPolicy(policies []CleanupPolicy, sel int, du DiskUsageInfo, termWidth, termHeight int) string {
+	var lines []string
+	if len(policies) == 0 {
+		lines = append(lines, m.styles.FieldValue.Render("(no cleanup policies defined)"))
+	}
+	for i, p := range policies {
+		mark := "  "
+		style := m.styles.TableRow
+		if i == sel {
+			mark = "> "
+			style = m.styles.TableRowSelected
+		}
+		est := EstimateCleanupBytes(du, p)
+		flags := ""
+		if p.Enabled {
+			flags += " [enabled]"
+		}
+		if p.Scheduled {
+			flags += " [scheduled]"
+		}
+		lines = append(lines, style.Render(fmt.Sprintf("%s%s%s  ~%s reclaimable", mark, p.Name, flags, humanBytes(est))))
+	}
+	content := fmt.Sprintf("%s\n\n%s\n\n%s",
+		m.styles.TableHeader.Render("Cleanup Policies"),
+		strings.Join(lines, "\n"),
+		m.renderKeyHints("[ ↑/↓ ] Navigate  |  [ Space ] Enable/Disable  |  [ r ] Run now (dry-run + confirm)  |  [ s ] Toggle schedule  |  [ Esc ] Close"),
+	)
+	return centerModal(m.modalBox(termWidth).Render(content), termWidth, termHeight)
+}
+
+// RenderDockerfilePrompt asks for a Dockerfile path to analyze (3.2).
+func (m *ModalView) RenderDockerfilePrompt(path string, inputs []textinput.Model, termWidth, termHeight int) string {
+	labels := []string{"Dockerfile path:*"}
+	values := []string{path}
+	content := m.textFormContent("Dockerfile Analysis", labels, values, inputs,
+		"[ Tab / ↑↓ ] Move  |  [ Enter ] Analyze  |  [ Esc ] Cancel", termWidth, 0)
+	return centerModal(m.modalBox(termWidth).Render(content), termWidth, termHeight)
+}
+
+// RenderAlerts edits the resource-alert thresholds (3.4).
+func (m *ModalView) RenderAlerts(fields [4]string, inputs []textinput.Model, termWidth, termHeight int) string {
+	labels := []string{"Disk usage % (alert):", "Memory usage % (alert):", "Docker storage % (alert):", "Build cache limit (GB):"}
+	values := []string{fields[0], fields[1], fields[2], fields[3]}
+	content := m.textFormContent("Alert Thresholds", labels, values, inputs,
+		"[ Tab / ↑↓ ] Move  |  [ Enter ] Save  |  [ Esc ] Cancel", termWidth, 0)
+	return centerModal(m.modalBox(termWidth).Render(content), termWidth, termHeight)
 }
