@@ -97,15 +97,15 @@ func (t *TableView) RenderContainers(containers []domain.ContainerItem, selected
 
 		var row strings.Builder
 		row.Grow(t.width)
-		writePadded(&row, c.ID, 14)
+		padWrite(&row, c.ID, 14)
 		row.WriteByte(' ')
-		writePaddedTrunc(&row, c.Name, 18)
+		padWrite(&row, c.Name, 18)
 		row.WriteByte(' ')
-		writePaddedTrunc(&row, c.Image, 20)
+		padWrite(&row, c.Image, 20)
 		row.WriteByte(' ')
-		writePadded(&row, state, 12)
+		padWrite(&row, state, 12)
 		row.WriteByte(' ')
-		writePaddedTrunc(&row, c.Ports, 18)
+		padWrite(&row, c.Ports, 18)
 		row.WriteByte(' ')
 		row.WriteString(c.IPAddress)
 
@@ -121,24 +121,20 @@ func (t *TableView) RenderContainers(containers []domain.ContainerItem, selected
 	return b.String()
 }
 
-func writePadded(b *strings.Builder, s string, width int) {
-	runes := []rune(s)
-	if len(runes) >= width {
-		b.WriteString(string(runes[:width]))
-		return
-	}
-	b.WriteString(s)
-	b.WriteString(strings.Repeat(" ", width-len(runes)))
-}
-
-func writePaddedTrunc(b *strings.Builder, s string, width int) {
+// padWrite appends s truncated to width runes, or right-padded with spaces to
+// exactly width runes. One helper serves both fixed-width cells and
+// truncate-to-fit cells: at len==width both former variants wrote identical
+// output, so the boundary condition never mattered.
+func padWrite(b *strings.Builder, s string, width int) {
 	runes := []rune(s)
 	if len(runes) > width {
 		b.WriteString(string(runes[:width]))
 		return
 	}
 	b.WriteString(s)
-	b.WriteString(strings.Repeat(" ", width-len(runes)))
+	if n := width - len(runes); n > 0 {
+		b.WriteString(strings.Repeat(" ", n))
+	}
 }
 
 func (t *TableView) RenderImages(images []domain.ImageItem, selectedIdx int) string {
@@ -169,11 +165,11 @@ func (t *TableView) RenderImages(images []domain.ImageItem, selectedIdx int) str
 		img := images[i]
 		var row strings.Builder
 		row.Grow(t.width)
-		writePadded(&row, img.ID, 14)
+		padWrite(&row, img.ID, 14)
 		row.WriteByte(' ')
-		writePaddedTrunc(&row, img.Tag, 40)
+		padWrite(&row, img.Tag, 40)
 		row.WriteByte(' ')
-		writePadded(&row, img.Size, 15)
+		padWrite(&row, img.Size, 15)
 		row.WriteByte(' ')
 		row.WriteString(img.CreatedAt)
 
@@ -217,15 +213,15 @@ func (t *TableView) RenderNetworks(networks []domain.NetworkItem, selectedIdx in
 		n := networks[i]
 		var row strings.Builder
 		row.Grow(t.width)
-		writePadded(&row, n.ID, 14)
+		padWrite(&row, n.ID, 14)
 		row.WriteByte(' ')
-		writePaddedTrunc(&row, n.Name, 25)
+		padWrite(&row, n.Name, 25)
 		row.WriteByte(' ')
-		writePadded(&row, n.Driver, 12)
+		padWrite(&row, n.Driver, 12)
 		row.WriteByte(' ')
-		writePadded(&row, n.Scope, 10)
+		padWrite(&row, n.Scope, 10)
 		row.WriteByte(' ')
-		writePaddedTrunc(&row, n.Subnet, 18)
+		padWrite(&row, n.Subnet, 18)
 		row.WriteByte(' ')
 		row.WriteString(n.Gateway)
 
@@ -269,13 +265,13 @@ func (t *TableView) RenderVolumes(volumes []domain.VolumeItem, selectedIdx int) 
 		v := volumes[i]
 		var row strings.Builder
 		row.Grow(t.width)
-		writePaddedTrunc(&row, v.Name, 30)
+		padWrite(&row, v.Name, 30)
 		row.WriteByte(' ')
-		writePaddedTrunc(&row, v.Driver, 10)
+		padWrite(&row, v.Driver, 10)
 		row.WriteByte(' ')
-		writePadded(&row, formatVolumeSize(v.UsageBytes), 10)
+		padWrite(&row, formatVolumeSize(v.UsageBytes), 10)
 		row.WriteByte(' ')
-		writePaddedTrunc(&row, volumeUsedByLabel(v), 22)
+		padWrite(&row, volumeUsedByLabel(v), 22)
 		row.WriteByte(' ')
 		row.WriteString(truncateString(v.MountPoint, 36))
 
@@ -325,9 +321,9 @@ func (t *TableView) RenderCompose(stacks []domain.ComposeStackItem, selectedIdx 
 		countsStr := fmt.Sprintf("%d / %d", st.RunningCount, st.TotalContainers)
 		var row strings.Builder
 		row.Grow(t.width)
-		writePaddedTrunc(&row, st.Name, 25)
+		padWrite(&row, st.Name, 25)
 		row.WriteByte(' ')
-		writePadded(&row, countsStr, 18)
+		padWrite(&row, countsStr, 18)
 		row.WriteByte(' ')
 		row.WriteString(strings.Join(cNames, ", "))
 
@@ -377,13 +373,13 @@ func (t *TableView) RenderProcesses(procs []domain.ProcessItem, selectedIdx int)
 		}
 		var row strings.Builder
 		row.Grow(t.width)
-		writePadded(&row, p.PID, 10)
+		padWrite(&row, p.PID, 10)
 		row.WriteByte(' ')
-		writePaddedTrunc(&row, p.User, 12)
+		padWrite(&row, p.User, 12)
 		row.WriteByte(' ')
-		writePadded(&row, cpuDisplay, 10)
+		padWrite(&row, cpuDisplay, 10)
 		row.WriteByte(' ')
-		writePadded(&row, p.Mem, 10)
+		padWrite(&row, p.Mem, 10)
 		row.WriteByte(' ')
 		row.WriteString(p.Command)
 
@@ -437,11 +433,11 @@ func (t *TableView) RenderFiles(files []domain.FileItem, selectedIdx int, select
 	// Build header using strings.Builder to avoid fmt.Sprintf allocation
 	var headerBuilder strings.Builder
 	headerBuilder.Grow(paneWidth)
-	writePadded(&headerBuilder, "NAME", nameCol)
+	padWrite(&headerBuilder, "NAME", nameCol)
 	headerBuilder.WriteByte(' ')
-	writePadded(&headerBuilder, "SIZE", sizeCol)
+	padWrite(&headerBuilder, "SIZE", sizeCol)
 	headerBuilder.WriteByte(' ')
-	writePadded(&headerBuilder, "MODE", modeCol)
+	padWrite(&headerBuilder, "MODE", modeCol)
 	headerBuilder.WriteByte(' ')
 	headerBuilder.WriteString("MODIFIED")
 
@@ -481,11 +477,11 @@ func (t *TableView) RenderFiles(files []domain.FileItem, selectedIdx int, select
 		var rowBuilder strings.Builder
 		rowBuilder.Grow(paneWidth)
 		rowBuilder.WriteString(mark)
-		writePaddedTrunc(&rowBuilder, name, nameCol)
+		padWrite(&rowBuilder, name, nameCol)
 		rowBuilder.WriteByte(' ')
-		writePaddedTrunc(&rowBuilder, sizeStr, sizeCol)
+		padWrite(&rowBuilder, sizeStr, sizeCol)
 		rowBuilder.WriteByte(' ')
-		writePaddedTrunc(&rowBuilder, f.Mode, modeCol)
+		padWrite(&rowBuilder, f.Mode, modeCol)
 		rowBuilder.WriteByte(' ')
 		rowBuilder.WriteString(modStr)
 
