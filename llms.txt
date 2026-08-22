@@ -1,0 +1,296 @@
+# Dockerman
+
+> A terminal-based Docker management application (TUI) built with Bubble Tea.
+
+## Overview
+
+Dockerman is a terminal-based Docker management application (TUI) built with Bubble Tea. It provides a comprehensive interface for managing Docker containers, images, volumes, networks, and compose stacks from a single terminal interface with real-time resource monitoring.
+
+## Project Structure
+
+```
+dockerman/
+├── cmd/
+│   └── dockerman/
+│       └── main.go              # Application entry point
+├── internal/
+│   ├── docker/                  # Docker API client wrappers
+│   │   ├── service.go           # Main Docker service interface
+│   │   ├── client.go            # Docker client initialization
+│   │   ├── commands.go          # Command definitions
+│   │   ├── containers_ext.go    # Container operations
+│   │   ├── images_ext.go        # Image operations
+│   │   ├── volumes_ext.go       # Volume operations
+│   │   ├── networks_ext.go      # Network operations
+│   │   ├── compose_ext.go       # Compose operations
+│   │   ├── compose_analyzer.go  # Compose file analysis
+│   │   ├── diagnostics.go       # Diagnostics and cleanup
+│   │   ├── diff_ext.go          # File diff operations
+│   │   ├── dockerfile_analyzer.go
+│   │   ├── events.go            # Docker events streaming
+│   │   ├── external_cmds.go     # External command execution
+│   │   ├── images_ext.go        # Image operations
+│   │   ├── logs_ext.go          # Log streaming
+│   │   ├── networks_ext.go      # Network operations
+│   │   ├── resources.go         # Resource definitions
+│   │   ├── service.go           # Main Docker service
+│   │   └── volumes_ext.go       # Volume operations
+│   ├── domain/                  # Domain models and types
+│   │   ├── types.go             # Core domain types
+│   │   ├── alerts.go            # Alert definitions
+│   │   ├── cleanup_policy.go    # Cleanup policies
+│   │   ├── netconn.go           # Network connection types
+│   │   ├── resource_history.go  # Resource history and sparklines
+│   │   └── types.go             # Core domain types
+│   └── ui/                      # Terminal UI (Bubble Tea)
+│       ├── model.go             # Main model (single consolidated file)
+│       ├── model_state.go       # Embedded state structs
+│       ├── compose.go           # Compose section
+│       ├── images.go            # Images section
+│       ├── volumes.go           # Volumes section
+│       ├── compose.go           # Compose section
+│       ├── diagnostics_view.go  # Diagnostics rendering
+│       ├── images.go            # Images section
+│       ├── modal_view.go        # Modal rendering
+│       ├── modal_view_diff_env.go # Diff/Env modals
+│       ├── modal_view_ext.go    # Modal extensions
+│       ├── model_state.go       # Embedded state structs
+│       ├── table_view.go        # Table rendering
+│       ├── volumes.go           # Volumes section
+│       └── *_test.go            # Unit tests
+├── Dockerfile
+├── build.sh
+├── go.mod
+└── go.sum
+```
+
+## Key Concepts
+
+### Architecture
+
+- **MVU Pattern** (Model-View-Update) using Bubble Tea
+- **Embedded State** - Model embeds multiple state structs via Go embedding
+- **Embedded Functions** - Methods promoted from embedded structs
+- **Commands** - Async operations via `tea.Cmd`
+- **Messages** - Async responses via message types
+
+### Core Types
+
+- **Model** - Main application state (embeds all state structs)
+- **DockerService** - Docker API operations (interface for testing)
+- **Domain Types** - Pure data types in `internal/domain/`
+- **Commands/Messages** - Async operations via tea.Cmd/tea.Msg
+
+### State Management
+
+The model uses embedded structs for different concerns:
+
+```go
+type Model struct {
+    NavigationState   // Section, tab, focus
+    ContainerState    // Containers, selection, history
+    ImageState        // Images, search, detail
+    VolumeState       // Volumes, browse state
+    ComposeState      // Compose stacks, services
+    NetworkState      // Networks
+    SystemState       // System stats, resource history
+    ModalState        // Modal state, operation progress
+    LogState          // Log streaming state
+    // ... more
+}
+```
+
+## Key Features
+
+### Sections (1-8 / Alt+1..8)
+
+| Key | Section | Description |
+|-----|---------|-------------|
+| `1` | Containers | List, inspect, manage containers |
+| `2` | Images | List, pull, inspect, remove images |
+| `3` | Volumes | Browse, create, remove, backup volumes |
+| `4` | Networks | List, inspect, create, remove networks |
+| `5` | Compose | Manage Docker Compose stacks |
+| `6` | System | Host resources, Docker info, events |
+| `7` | Diagnostics | Disk usage, cleanup, connectivity tests |
+| `8` | Events | Real-time Docker event stream |
+
+### Container Management (Section 1)
+
+- **Tabs**: Details, Logs, Top, Env, Files, Diagnostics
+- **Actions**: Start, Stop, Restart, Pause, Remove, Shell, Logs, Inspect
+- **File Browser**: Browse container filesystem (read-only)
+- **Resource History**: Real-time CPU, Memory, Network sparklines
+- **Process List**: `docker top` equivalent with CPU/Memory
+
+### Image Management (Section 2)
+
+- **Tabs**: Details, History, Containers using image
+- **Actions**: Pull, Tag, Push, Save, Remove, Prune
+- **Image History**: Layer-by-layer with size and commands
+- **Containers Using**: Lists all containers using the image
+
+### Volume Management (Section 3)
+
+- **Tabs**: Details, Files
+- **Actions**: Create, Remove, Backup, Restore, Browse
+- **File Browser**: Read-only volume filesystem explorer
+- **Orphan Detection**: Identify unused volumes
+
+### Compose Management (Section 5)
+
+- **Tabs**: Details, Configuration, Logs, Services, Containers, Images, Volumes
+- **Stack Actions**: Up, Down, Restart, Pull, Build, Watch
+- **Service Management**: Scale, Logs, Restart individual services
+- **Configuration**: View parsed `docker-compose.yml`
+- **Resource Usage**: Aggregate + per-service CPU/Memory/Network
+
+### System & Diagnostics (Sections 6-7)
+
+- **System Overview**: Host CPU, Memory, Disk, Docker Engine info
+- **Resource Monitoring**: Real-time CPU, Memory, Network, Disk I/O
+- **Disk Usage**: Reclaimable space breakdown (images, containers, volumes, build cache)
+- **Cleanup Actions**: Prune system, images, volumes, networks, build cache
+- **Connectivity Tests**: DNS, registry, daemon connectivity checks
+- **Diagnostic Reports**: Generate and save system reports
+
+### Event Stream (Section 8)
+
+- Real-time Docker event stream with filtering
+- Filter by container, image, network, volume, type
+
+## Keyboard Shortcuts
+
+### Global
+
+| Key | Action |
+|-----|--------|
+| `Tab` | Toggle focus (Sidebar ↔ Workspace) |
+| `1-8` | Jump to section |
+| `Alt+1..8` | Jump to section (Alt+1 = Containers) |
+| `Alt+1..6` | Switch tabs within current section |
+| `Tab` | Switch tabs (in workspace) |
+| `↑/↓` | Navigate lists |
+| `Enter` | Select / Run action |
+| `q` / `Esc` | Quit / Close modal / Go back |
+| `?` | Context-sensitive help |
+
+### Container Tabs (Alt+1..6)
+
+| Key | Tab |
+|-----|-----|
+| `Alt+1` | Details |
+| `Alt+2` | Logs |
+| `Alt+3` | Top (processes) |
+| `Alt+4` | Env |
+| `Alt+5` | Files |
+| `Alt+6` | Diagnostics |
+
+### Common Actions
+
+| Key | Action |
+|-----|--------|
+| `Enter` | Run / Select / Inspect |
+| `i` | Inspect (modal) |
+| `l` | Logs |
+| `s` | Shell / Start |
+| `r` / `R` | Restart |
+| `p` / `P` | Pause / Unpause |
+| `d` / `d` | Remove / Stop |
+| `u` | Up (compose) |
+| `d` | Down (compose) |
+| `R` | Restart (compose) |
+| `l` | Logs (compose) |
+
+## Configuration
+
+Configuration is stored in `~/.config/dockerman/prefs.json`:
+
+```json
+{
+  "section": "Containers",
+  "containerTab": "Details",
+  "imageTab": "Details",
+  "volumeTab": "Details",
+  "composeTab": "Details",
+  "sortPrefs": {
+    "Containers": "Name",
+    "Images": "Repository",
+    "Volumes": "Name",
+    "Networks": "Name",
+    "Compose": "Name"
+  },
+  "containerLimits": {
+    "cpu": 0,
+    "memory": 0
+  },
+  "thresholds": {
+    "cpuPercent": 80,
+    "memoryPercent": 85,
+    "diskPercent": 90
+  }
+}
+```
+
+### Thresholds
+
+Configure alert thresholds in the Diagnostics section or via preferences:
+
+- `cpuPercent`: CPU usage alert threshold (default 80%)
+- `memoryPercent`: Memory usage alert threshold (default 85%)
+- `diskPercent`: Disk usage alert threshold (default 90%)
+
+## Installation
+
+### From Source
+
+```bash
+git clone https://github.com/nikolya/dockerman
+cd dockerman
+go build -o dockerman ./cmd/dockerman
+./dockerman
+```
+
+### Docker
+
+```bash
+docker run -it --rm \
+  -v /var/run/docker.sock:/var/run/docker.sock \
+  nikolya/dockerman:latest
+```
+
+## Prerequisites
+
+- Go 1.23+ (for building from source)
+- Docker daemon running and accessible via `/var/run/docker.sock`
+- Terminal with 256-color support (recommended)
+
+## Development
+
+### Building
+
+```bash
+go build -o dockerman ./cmd/dockerman
+```
+
+### Testing
+
+```bash
+# All tests
+go test -count=1 ./...
+
+# Specific packages
+go test -count=1 ./internal/ui/...
+go test -count=1 ./internal/docker/...
+go test -count=1 ./internal/domain/...
+
+# With coverage
+go test -cover ./...
+
+# Race detector
+go test -race ./...
+```
+
+## License
+
+MIT License - see LICENSE for details.

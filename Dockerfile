@@ -38,7 +38,7 @@ RUN touch test_results.log && \
         echo "Tests skipped" > test_results.log; \
     fi
 
-RUN CGO_ENABLED=0 GOOS=linux go build -buildvcs=false -ldflags="-s -w" -o "$APP_NAME" .
+RUN CGO_ENABLED=0 GOOS=linux go build -buildvcs=false -ldflags="-s -w" -o "$APP_NAME" "./cmd/$APP_NAME"
 
 FROM scratch AS exporter
 ARG APP_NAME

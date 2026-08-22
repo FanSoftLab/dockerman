@@ -1,0 +1,222 @@
+// styles.go
+package ui
+
+import "github.com/charmbracelet/lipgloss"
+
+const (
+	// Accent — the single accent color (soft violet). Reserved for focused/active
+	// chrome, the active tab, the primary CTA, and one key metric.
+	ColorActiveBorder = lipgloss.Color("#8B6DF0")
+	ColorAccent       = lipgloss.Color("#8B6DF0")
+	ColorDanger       = lipgloss.Color("#CC615E")
+
+	// Monochrome scale (grays) — canvas, text, hairline borders, subtle surfaces.
+	ColorText             = lipgloss.Color("#E7E9F2")
+	ColorMuted            = lipgloss.Color("#969CAE")
+	ColorFieldKey         = lipgloss.Color("#AEB4C7")
+	ColorFieldValue       = lipgloss.Color("#E7E9F2")
+	ColorBgDark           = lipgloss.Color("#0E0F14")
+	ColorBorder           = lipgloss.Color("#262A33")
+	ColorAccentSoft       = lipgloss.Color("#241F33")
+	ColorSelectedBg       = lipgloss.Color("#241F33")
+	ColorModalBg          = lipgloss.Color("#17181F")
+	ColorModalDangerBg    = lipgloss.Color("#241617")
+	ColorButtonBg         = lipgloss.Color("#1E1F27")
+	ColorButtonActiveBg   = lipgloss.Color("#8B6DF0")
+	ColorButtonText       = lipgloss.Color("#C9CEDC")
+	ColorButtonActiveText = lipgloss.Color("#0E0B14")
+
+	// Semantic status colors — restrained and desaturated (functional, not decorative).
+	ColorRunning = lipgloss.Color("#4FAE86")
+	ColorStopped = lipgloss.Color("#CC615E")
+	ColorWarning = lipgloss.Color("#D6A241")
+	ColorDir     = lipgloss.Color("#7E90B4")
+
+	// Log colors — default info/debug are muted gray, not color.
+	ColorLogTime  = lipgloss.Color("#6E7488")
+	ColorLogError = lipgloss.Color("#CC615E")
+	ColorLogWarn  = lipgloss.Color("#D6A241")
+	ColorLogInfo  = lipgloss.Color("#969CAE")
+	ColorLogDebug = lipgloss.Color("#6E7488")
+	ColorSearchBg = lipgloss.Color("#3A2F12")
+	ColorSearchFg = lipgloss.Color("#E6C982")
+	ColorCursorBg = lipgloss.Color("#22323F")
+	ColorCursorFg = lipgloss.Color("#A9D8E8")
+)
+
+type Styles struct {
+	Header           lipgloss.Style
+	Footer           lipgloss.Style
+	Progress         lipgloss.Style
+	Sidebar          lipgloss.Style
+	SidebarFocused   lipgloss.Style
+	SidebarActive    lipgloss.Style
+	SidebarItem      lipgloss.Style
+	Workspace        lipgloss.Style
+	WorkspaceFocused lipgloss.Style
+	TabBar           lipgloss.Style
+	TabActive        lipgloss.Style
+	TabInactive      lipgloss.Style
+	TableHeader      lipgloss.Style
+	TableRow         lipgloss.Style
+	TableRowSelected lipgloss.Style
+	ModalBox         lipgloss.Style
+	ModalDangerBox   lipgloss.Style
+	LogsBox          lipgloss.Style
+	StatusRunning    lipgloss.Style
+	StatusStopped    lipgloss.Style
+	StatusWarning    lipgloss.Style
+	MutedText        lipgloss.Style
+	AccentText       lipgloss.Style
+	ActivePane       lipgloss.Style
+	InactivePane     lipgloss.Style
+	CleanText        lipgloss.Style
+	FieldKey         lipgloss.Style
+	FieldValue       lipgloss.Style
+	Button           lipgloss.Style
+	ButtonActive     lipgloss.Style
+	KeyHint          lipgloss.Style
+	FileDir          lipgloss.Style
+	FileRegular      lipgloss.Style
+	LogTime          lipgloss.Style
+	LogError         lipgloss.Style
+	LogWarn          lipgloss.Style
+	LogInfo          lipgloss.Style
+	LogDebug         lipgloss.Style
+	LogGutter        lipgloss.Style
+	LogSearchHit     lipgloss.Style
+	LogCursor        lipgloss.Style
+}
+
+func DefaultStyles() Styles {
+	return Styles{
+		Header: lipgloss.NewStyle().
+			Foreground(ColorText).
+			Background(ColorBgDark).
+			Padding(0, 1),
+
+		Footer: lipgloss.NewStyle().
+			Foreground(ColorMuted).
+			Background(ColorBgDark).
+			Padding(0, 1),
+
+		Progress: lipgloss.NewStyle().
+			Foreground(ColorAccent),
+
+		Sidebar: lipgloss.NewStyle().
+			Border(lipgloss.NormalBorder()).
+			BorderForeground(ColorBorder).
+			Padding(0, 1),
+
+		SidebarFocused: lipgloss.NewStyle().
+			Border(lipgloss.NormalBorder()).
+			BorderForeground(ColorActiveBorder).
+			Padding(0, 1),
+
+		SidebarActive: lipgloss.NewStyle().
+			Foreground(ColorAccent).
+			Background(ColorAccentSoft),
+
+		SidebarItem: lipgloss.NewStyle().
+			Foreground(ColorText),
+
+		Workspace: lipgloss.NewStyle().
+			Border(lipgloss.NormalBorder()).
+			BorderForeground(ColorBorder).
+			Padding(0, 1),
+
+		WorkspaceFocused: lipgloss.NewStyle().
+			Border(lipgloss.NormalBorder()).
+			BorderForeground(ColorActiveBorder).
+			Padding(0, 1),
+
+		TabBar: lipgloss.NewStyle().
+			MarginBottom(1),
+
+		TabActive: lipgloss.NewStyle().
+			Foreground(ColorAccent).
+			Background(ColorAccentSoft).
+			Padding(0, 1),
+
+		TabInactive: lipgloss.NewStyle().
+			Foreground(ColorMuted).
+			Padding(0, 1),
+
+		TableHeader: lipgloss.NewStyle().
+			Foreground(ColorMuted).
+			Border(lipgloss.NormalBorder(), false, false, true, false).
+			BorderForeground(ColorBorder),
+
+		TableRow: lipgloss.NewStyle().
+			Foreground(ColorText),
+
+		TableRowSelected: lipgloss.NewStyle().
+			Foreground(ColorText).
+			Background(ColorSelectedBg),
+
+		ModalBox: lipgloss.NewStyle().
+			Border(lipgloss.NormalBorder()).
+			BorderForeground(ColorActiveBorder).
+			Background(ColorModalBg).
+			Padding(1, 2),
+
+		ModalDangerBox: lipgloss.NewStyle().
+			Border(lipgloss.NormalBorder()).
+			BorderForeground(ColorDanger).
+			Background(ColorModalDangerBg).
+			Padding(1, 2),
+
+		LogsBox: lipgloss.NewStyle().
+			Foreground(ColorText),
+
+		StatusRunning: lipgloss.NewStyle().Foreground(ColorRunning),
+		StatusStopped: lipgloss.NewStyle().Foreground(ColorStopped),
+		StatusWarning: lipgloss.NewStyle().Foreground(ColorWarning),
+		MutedText:     lipgloss.NewStyle().Foreground(ColorMuted),
+		AccentText:    lipgloss.NewStyle().Foreground(ColorAccent),
+		CleanText:     lipgloss.NewStyle().Foreground(ColorText),
+		FieldKey:      lipgloss.NewStyle().Foreground(ColorFieldKey),
+		FieldValue:    lipgloss.NewStyle().Foreground(ColorFieldValue),
+
+		Button: lipgloss.NewStyle().
+			Foreground(ColorButtonText).
+			Background(ColorButtonBg).
+			Padding(0, 1).
+			Border(lipgloss.NormalBorder()).
+			BorderForeground(ColorBorder),
+		ButtonActive: lipgloss.NewStyle().
+			Bold(true).
+			Foreground(ColorButtonActiveText).
+			Background(ColorButtonActiveBg).
+			Padding(0, 1).
+			Border(lipgloss.NormalBorder()).
+			BorderForeground(ColorButtonActiveBg),
+
+		KeyHint: lipgloss.NewStyle().
+			Foreground(ColorMuted),
+
+		FileDir: lipgloss.NewStyle().
+			Foreground(ColorDir),
+		FileRegular: lipgloss.NewStyle().
+			Foreground(ColorText),
+
+		LogTime:      lipgloss.NewStyle().Foreground(ColorLogTime),
+		LogError:     lipgloss.NewStyle().Foreground(ColorLogError),
+		LogWarn:      lipgloss.NewStyle().Foreground(ColorLogWarn),
+		LogInfo:      lipgloss.NewStyle().Foreground(ColorLogInfo),
+		LogDebug:     lipgloss.NewStyle().Foreground(ColorLogDebug),
+		LogGutter:    lipgloss.NewStyle().Foreground(ColorMuted).Width(6).Align(lipgloss.Right),
+		LogSearchHit: lipgloss.NewStyle().Foreground(ColorSearchFg).Background(ColorSearchBg),
+		LogCursor:    lipgloss.NewStyle().Foreground(ColorCursorFg).Background(ColorCursorBg),
+
+		ActivePane: lipgloss.NewStyle().
+			Border(lipgloss.NormalBorder()).
+			BorderForeground(ColorActiveBorder).
+			Padding(0, 1),
+
+		InactivePane: lipgloss.NewStyle().
+			Border(lipgloss.NormalBorder()).
+			BorderForeground(ColorBorder).
+			Padding(0, 1),
+	}
+}
