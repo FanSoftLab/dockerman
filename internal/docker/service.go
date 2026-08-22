@@ -137,7 +137,10 @@ type FileContentLoadedMsg struct {
 type InspectLoadedMsg struct {
 	Title   string
 	Content string
-	Err     error
+	// Kind routes payloads that belong in a workspace tab instead of the
+	// generic inspect modal ("compose-config", "compose-logs").
+	Kind string
+	Err  error
 }
 
 type ActionResultMsg struct {
@@ -1644,9 +1647,9 @@ func (d *DockerService) ComposeLogsCmd(project, configPath string) tea.Cmd {
 		defer cancel()
 		out, err := runCompose(ctx, project, configPath, "logs", "--tail=300")
 		if err != nil {
-			return InspectLoadedMsg{Title: "Compose Logs: " + project, Content: normalizeLogNewlines(string(out))}
+			return InspectLoadedMsg{Title: "Compose Logs: " + project, Content: normalizeLogNewlines(string(out)), Kind: "compose-logs"}
 		}
-		return InspectLoadedMsg{Title: "Compose Logs: " + project, Content: normalizeLogNewlines(string(out))}
+		return InspectLoadedMsg{Title: "Compose Logs: " + project, Content: normalizeLogNewlines(string(out)), Kind: "compose-logs"}
 	}
 }
 
@@ -1656,9 +1659,9 @@ func (d *DockerService) ComposeInspectCmd(project, configPath string) tea.Cmd {
 		defer cancel()
 		out, err := runCompose(ctx, project, configPath, "config")
 		if err != nil {
-			return InspectLoadedMsg{Title: "Compose Config: " + project, Content: string(out)}
+			return InspectLoadedMsg{Title: "Compose Config: " + project, Content: string(out), Kind: "compose-config"}
 		}
-		return InspectLoadedMsg{Title: "Compose Config: " + project, Content: string(out)}
+		return InspectLoadedMsg{Title: "Compose Config: " + project, Content: string(out), Kind: "compose-config"}
 	}
 }
 

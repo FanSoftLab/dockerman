@@ -36,7 +36,10 @@ type ImageLayersMsg struct {
 type ContainersUsingImageMsg struct {
 	ImageID string
 	Items   []domain.ContainerItem
-	Err     error
+	// Silent feeds the Images workspace Containers tab without opening the
+	// inspect modal.
+	Silent bool
+	Err    error
 }
 
 // ImageTagMsg is the result of tagging.
@@ -151,16 +154,16 @@ func (d *DockerService) ImageLayersCmd(imageID string) tea.Cmd {
 	}
 }
 
-func (d *DockerService) ContainersUsingImageCmd(imageID string) tea.Cmd {
+func (d *DockerService) ContainersUsingImageCmd(imageID string, silent bool) tea.Cmd {
 	return func() tea.Msg {
 		if err := d.ensureClient(); err != nil {
-			return ContainersUsingImageMsg{ImageID: imageID, Err: err}
+			return ContainersUsingImageMsg{ImageID: imageID, Silent: silent, Err: err}
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 		defer cancel()
 		containers, err := d.cli.ContainerList(ctx, container.ListOptions{All: true, Filters: filters.NewArgs(filters.Arg("ancestor", imageID))})
 		if err != nil {
-			return ContainersUsingImageMsg{ImageID: imageID, Err: err}
+			return ContainersUsingImageMsg{ImageID: imageID, Silent: silent, Err: err}
 		}
 		var items []domain.ContainerItem
 		for _, c := range containers {

@@ -398,6 +398,77 @@ func (m *Model) refreshSelectedContainerID() {
 	}
 }
 
+// syncSectionSelection records the identity of the selected non-container
+// entity so a background list refresh that re-sorts cannot silently move the
+// selection onto a different item (which made compose clicks land on the
+// wrong stack).
+func (m *Model) syncSectionSelection() {
+	switch m.currentSection {
+	case domain.SectionImages:
+		if m.selectedIdx >= 0 && m.selectedIdx < len(m.images) {
+			m.selectedImageID = m.images[m.selectedIdx].ID
+		}
+	case domain.SectionVolumes:
+		if m.selectedIdx >= 0 && m.selectedIdx < len(m.volumes) {
+			m.selectedVolumeName = m.volumes[m.selectedIdx].Name
+		}
+	case domain.SectionCompose:
+		if m.selectedIdx >= 0 && m.selectedIdx < len(m.compose) {
+			m.selectedComposeName = m.compose[m.selectedIdx].Name
+		}
+	}
+}
+
+// restoreSectionSelection re-derives selectedIdx from the recorded identity
+// after a list refresh rebuilds or re-sorts the items.
+func (m *Model) restoreSectionSelection() {
+	switch m.currentSection {
+	case domain.SectionImages:
+		if m.selectedImageID != "" {
+			for i, img := range m.images {
+				if img.ID == m.selectedImageID {
+					m.selectedIdx = i
+					return
+				}
+			}
+		}
+	case domain.SectionVolumes:
+		if m.selectedVolumeName != "" {
+			for i, v := range m.volumes {
+				if v.Name == m.selectedVolumeName {
+					m.selectedIdx = i
+					return
+				}
+			}
+		}
+	case domain.SectionCompose:
+		if m.selectedComposeName != "" {
+			for i, st := range m.compose {
+				if st.Name == m.selectedComposeName {
+					m.selectedIdx = i
+					return
+				}
+			}
+		}
+	}
+}
+
+// loadSectionEntityCmd reloads the selected entity's active-tab data for the
+// current section.
+func (m *Model) loadSectionEntityCmd() tea.Cmd {
+	switch m.currentSection {
+	case domain.SectionContainers:
+		return m.loadContainerTabContentCmd()
+	case domain.SectionImages:
+		return m.loadImageTabContentCmd()
+	case domain.SectionVolumes:
+		return m.loadVolumeTabContentCmd()
+	case domain.SectionCompose:
+		return m.loadComposeTabContentCmd()
+	}
+	return nil
+}
+
 func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	if m.dockerService == nil {
 		return m, nil
@@ -576,6 +647,8 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.images = msg.Images
 			m.applySort(domain.SectionImages)
 			m.clampSelection(len(m.images))
+			m.restoreSectionSelection()
+			cmds = append(cmds, m.loadSectionEntityCmd())
 			m.updateCounts()
 		}
 
@@ -596,6 +669,8 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.volumes = msg.Volumes
 			m.applySort(domain.SectionVolumes)
 			m.clampSelection(len(m.volumes))
+			m.restoreSectionSelection()
+			cmds = append(cmds, m.loadSectionEntityCmd())
 			m.updateCounts()
 			if m.activeModal == domain.ModalOrphanVolumes {
 				// Re-snapshot so the modal's indices stay aligned with the list
@@ -615,6 +690,8 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.compose = msg.Stacks
 			m.applySort(domain.SectionCompose)
 			m.clampSelection(len(m.compose))
+			m.restoreSectionSelection()
+			cmds = append(cmds, m.loadSectionEntityCmd())
 			m.updateCounts()
 		}
 
@@ -697,6 +774,11 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.allContainerRunning = msg.RunningCount
 		}
 
+	case docker.ContainersStatsLoadedMsg:
+		if msg.Err == nil {
+			m.composeContainerStats = msg.Stats
+		}
+
 	case docker.ContainerTopLoadedMsg:
 		if msg.Err == nil {
 			m.activeProcesses = msg.Processes
@@ -773,14 +855,23 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 
 	case docker.InspectLoadedMsg:
-		if msg.Err == nil {
+		if msg.Err != nil {
+			m.statusNotification = "Inspect failed: " + msg.Err.Error()
+			break
+		}
+		switch msg.Kind {
+		case "compose-config":
+			m.composeConfig = msg.Content
+			m.composeConfigLoaded = true
+		case "compose-logs":
+			m.composeLogs = msg.Content
+			m.composeLogsLoaded = true
+		default:
 			m.inspectTitle = msg.Title
 			m.inspectContent = msg.Content
 			m.inspectViewport.SetContent(msg.Content)
 			m.inspectViewport.GotoTop()
 			m.activeModal = domain.ModalInspect
-		} else {
-			m.statusNotification = "Inspect failed: " + msg.Err.Error()
 		}
 
 	case docker.DockerContextsMsg:
@@ -872,6 +963,10 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.imageHistoryCache = map[string][]domain.ImageHistoryEntry{}
 			}
 			m.imageHistoryCache[msg.ImageID] = msg.History
+			if msg.Silent {
+				m.imageHistory = msg.History
+				break
+			}
 			m.statusNotification = fmt.Sprintf("Loaded %d history rows", len(msg.History))
 			m.showInspectText("Image History: "+msg.ImageID, imageHistoryText(msg.History))
 		}
@@ -896,6 +991,10 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.containersUsingCache = map[string][]domain.ContainerItem{}
 			}
 			m.containersUsingCache[msg.ImageID] = msg.Items
+			m.imageContainers = msg.Items
+			if msg.Silent {
+				break
+			}
 			m.statusNotification = fmt.Sprintf("%d containers using image", len(msg.Items))
 			m.showInspectText("Containers using "+msg.ImageID, containersUsingText(msg.Items))
 		}
@@ -950,6 +1049,10 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.imageDetailCache = map[string]domain.ImageDetail{}
 			}
 			m.imageDetailCache[msg.Detail.ID] = msg.Detail
+			if msg.Silent {
+				m.imageDetail = msg.Detail
+				break
+			}
 			m.showInspectText("Image: "+orNone(msg.Detail.Tag), imageDetailText(msg.Detail))
 		}
 
@@ -1299,22 +1402,41 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				}
 			}
 
-		case "alt+1", "alt+2", "alt+3", "alt+4", "alt+5", "alt+6":
-			if m.currentSection == domain.SectionContainers {
-				strKey := msg.String()
-				tabs := domain.ContainerTabs()
-				if len(strKey) > 0 {
-					tabIdx := int(strKey[len(strKey)-1] - '1')
-					if tabIdx >= 0 && tabIdx < len(tabs) {
-						m.currentTab = tabs[tabIdx]
-						m.clearFileSelections()
-						if m.currentTab == domain.TabFiles {
-							m.currentFocus = domain.FocusFilePaneLocal
-						} else {
-							m.currentFocus = domain.FocusWorkspace
-						}
-						cmds = append(cmds, m.loadContainerTabContentCmd())
+		case "alt+1", "alt+2", "alt+3", "alt+4", "alt+5", "alt+6", "alt+7":
+			strKey := msg.String()
+			if len(strKey) == 0 {
+				break
+			}
+			tabIdx := int(strKey[len(strKey)-1] - '1')
+			if tabIdx < 0 {
+				break
+			}
+			switch m.currentSection {
+			case domain.SectionContainers:
+				if tabs := domain.ContainerTabs(); tabIdx < len(tabs) {
+					m.currentTab = tabs[tabIdx]
+					m.clearFileSelections()
+					if m.currentTab == domain.TabFiles {
+						m.currentFocus = domain.FocusFilePaneLocal
+					} else {
+						m.currentFocus = domain.FocusWorkspace
 					}
+					cmds = append(cmds, m.loadContainerTabContentCmd())
+				}
+			case domain.SectionImages:
+				if tabs := domain.ImageTabs(); tabIdx < len(tabs) {
+					m.imageTab = tabs[tabIdx]
+					cmds = append(cmds, m.loadImageTabContentCmd())
+				}
+			case domain.SectionVolumes:
+				if tabs := domain.VolumeTabs(); tabIdx < len(tabs) {
+					m.volumeTab = tabs[tabIdx]
+					cmds = append(cmds, m.loadVolumeTabContentCmd())
+				}
+			case domain.SectionCompose:
+				if tabs := domain.ComposeTabs(); tabIdx < len(tabs) {
+					m.composeTab = tabs[tabIdx]
+					cmds = append(cmds, m.loadComposeTabContentCmd())
 				}
 			}
 
@@ -1369,9 +1491,8 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				} else if m.selectedIdx > 0 {
 					m.selectedIdx--
 					m.refreshSelectedContainerID()
-					if m.currentSection == domain.SectionContainers {
-						cmds = append(cmds, m.loadContainerTabContentCmd())
-					}
+					m.syncSectionSelection()
+					cmds = append(cmds, m.loadSectionEntityCmd())
 				}
 			}
 
@@ -1417,9 +1538,8 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					if m.selectedIdx < maxLen-1 {
 						m.selectedIdx++
 						m.refreshSelectedContainerID()
-						if m.currentSection == domain.SectionContainers {
-							cmds = append(cmds, m.loadContainerTabContentCmd())
-						}
+						m.syncSectionSelection()
+						cmds = append(cmds, m.loadSectionEntityCmd())
 					}
 				}
 			}
@@ -2425,15 +2545,8 @@ func (m *Model) handleMouseMsg(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 	if m.currentSection == domain.SectionContainers {
 		// Container tabs sit on terminal row 2.
 		if y == 2 {
-			prev := m.currentTab
-			m.handleContainerTabClick(contentX)
-			if m.currentTab != prev {
-				m.refreshSelectedContainerID()
-				m.clearFileSelections()
-				if m.currentTab == domain.TabFiles {
-					m.currentFocus = domain.FocusFilePaneLocal
-				}
-				cmds = append(cmds, m.loadContainerTabContentCmd())
+			if cmd := m.sectionTabClick(contentX); cmd != nil {
+				cmds = append(cmds, cmd)
 			}
 			return m, tea.Batch(cmds...)
 		}
@@ -2499,6 +2612,17 @@ func (m *Model) handleMouseMsg(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 			m.currentFocus = domain.FocusWorkspace
 		}
 		return m, tea.Batch(cmds...)
+	}
+
+	// Tab bars of the other tabbed sections sit on terminal row 2 as well.
+	if y == 2 {
+		switch m.currentSection {
+		case domain.SectionImages, domain.SectionVolumes, domain.SectionCompose:
+			if cmd := m.sectionTabClick(contentX); cmd != nil {
+				cmds = append(cmds, cmd)
+			}
+			return m, tea.Batch(cmds...)
+		}
 	}
 
 	// System: the workspace is a scrolled block, so the last render recorded
@@ -2586,27 +2710,78 @@ func (m *Model) isDoubleClick(x, y int, pane domain.FocusArea) bool {
 	return false
 }
 
-// handleContainerTabClick selects the container tab whose rendered label
-// contains the workspace-content-relative x coordinate.
-func (m *Model) handleContainerTabClick(wx int) {
+// handleTabClick returns the tab whose rendered label contains the
+// workspace-content-relative x coordinate, walking tabs left to right with a
+// one-column gap to mirror the tab-bar renderer. Generic over the section tab
+// type; the caller supplies the label-width probe so hit-testing can never
+// drift from what is drawn.
+func handleTabClick[T comparable](wx int, tabs []T, active T, width func(T, bool) int) (T, bool) {
+	var zero T
 	if wx < 0 {
-		return
+		return zero, false
 	}
-	tabs := domain.ContainerTabs()
 	pos := 0
 	for _, t := range tabs {
-		var w int
-		if t == m.currentTab {
-			w = lipgloss.Width(m.styles.TabActive.Render(t.String()))
-		} else {
-			w = lipgloss.Width(m.styles.TabInactive.Render(t.String()))
-		}
+		w := width(t, t == active)
 		if wx >= pos && wx < pos+w {
-			m.currentTab = t
-			return
+			return t, true
 		}
 		pos += w + 1
 	}
+	return zero, false
+}
+
+// tabWidthFor measures a section tab label with the active/inactive styles.
+func (m *Model) tabWidthFor(label string, active bool) int {
+	if active {
+		return lipgloss.Width(m.styles.TabActive.Render(label))
+	}
+	return lipgloss.Width(m.styles.TabInactive.Render(label))
+}
+
+// sectionTabClick handles a row-2 click for the current tabbed section and
+// returns a reload command when the tab changed.
+func (m *Model) sectionTabClick(contentX int) tea.Cmd {
+	switch m.currentSection {
+	case domain.SectionContainers:
+		prev := m.currentTab
+		if t, ok := handleTabClick(contentX, domain.ContainerTabs(), prev,
+			func(t domain.ContainerTab, on bool) int { return m.tabWidthFor(t.String(), on) }); ok {
+			m.currentTab = t
+			if t != prev {
+				m.refreshSelectedContainerID()
+				m.clearFileSelections()
+				if t == domain.TabFiles {
+					m.currentFocus = domain.FocusFilePaneLocal
+				} else {
+					m.currentFocus = domain.FocusWorkspace
+				}
+				return m.loadContainerTabContentCmd()
+			}
+		}
+	case domain.SectionImages:
+		prev := m.imageTab
+		if t, ok := handleTabClick(contentX, domain.ImageTabs(), prev,
+			func(t domain.ImageTab, on bool) int { return m.tabWidthFor(t.String(), on) }); ok && t != prev {
+			m.imageTab = t
+			return m.loadImageTabContentCmd()
+		}
+	case domain.SectionVolumes:
+		prev := m.volumeTab
+		if t, ok := handleTabClick(contentX, domain.VolumeTabs(), prev,
+			func(t domain.VolumeTab, on bool) int { return m.tabWidthFor(t.String(), on) }); ok && t != prev {
+			m.volumeTab = t
+			return m.loadVolumeTabContentCmd()
+		}
+	case domain.SectionCompose:
+		prev := m.composeTab
+		if t, ok := handleTabClick(contentX, domain.ComposeTabs(), prev,
+			func(t domain.ComposeTab, on bool) int { return m.tabWidthFor(t.String(), on) }); ok && t != prev {
+			m.composeTab = t
+			return m.loadComposeTabContentCmd()
+		}
+	}
+	return nil
 }
 
 // handleModalMouse handles clicks inside an open modal. Confirm modals get
@@ -3863,6 +4038,18 @@ func (m *Model) executeCleanup() tea.Cmd {
 }
 
 func (m *Model) refreshCurrentSectionCmd() tea.Cmd {
+	// Entering a tabbed workspace always starts on its first tab so the view
+	// is predictable; compose payloads refetch on tab entry.
+	switch m.currentSection {
+	case domain.SectionImages:
+		m.imageTab = domain.ImageTabDetails
+	case domain.SectionVolumes:
+		m.volumeTab = domain.VolumeTabDetails
+	case domain.SectionCompose:
+		m.composeTab = domain.ComposeTabDetails
+		m.composeConfigLoaded = false
+		m.composeLogsLoaded = false
+	}
 	switch m.currentSection {
 	case domain.SectionContainers:
 		return m.dockerService.FetchContainersCmd()
@@ -4989,17 +5176,20 @@ func (m *Model) workspaceContextMenu() string {
 	case domain.SectionImages:
 		return m.styles.MutedText.Render(
 			"Actions: [i] Inspect | [D] Detail | [h] History | [l] Layers | [c] Containers | [u] Update | [t] Tag\n" +
-				"         [p] Pull | [P] Push | [S] Search | [s] Save | [d] Remove | [X] Dangling | [Z] Unused | [Enter] Run")
+				"         [p] Pull | [P] Push | [S] Search | [s] Save | [d] Remove | [X] Dangling | [Z] Unused | [Enter] Run\n" +
+				"         Tabs: [alt+1] Details  [alt+2] History  [alt+3] Containers")
 	case domain.SectionNetworks:
 		return m.styles.MutedText.Render("Actions: [c] Create | [d] Remove | [i] Inspect | [t] Connectivity Test")
 	case domain.SectionVolumes:
 		return m.styles.MutedText.Render(
 			"Actions: [c] Create | [d] Remove | [i] Inspect | [o] Orphan Volumes | [b] Browse files\n" +
-				"         [B] Backup | [Z] Restore | [X] Export")
+				"         [B] Backup | [Z] Restore | [X] Export\n" +
+				"         Tabs: [alt+1] Details  [alt+2] Files")
 	case domain.SectionCompose:
 		return m.styles.MutedText.Render(
 			"Actions: [Enter] Inspect | [v] Services | [u] Up | [d] Down | [R] Restart | [s] Scale | [l] Logs\n" +
-				"         [w] Recreate | [p] Pull | [b] Build | [U] Update | [W] Watch")
+				"         [w] Recreate | [p] Pull | [b] Build | [U] Update | [W] Watch\n" +
+				"         Tabs: [alt+1..7] Details Config Logs Services Containers Images Volumes")
 	case domain.SectionSystem:
 		return m.systemContextMenu()
 	case domain.SectionDiagnostics:
@@ -5016,13 +5206,13 @@ func (m *Model) workspaceBody() string {
 	case domain.SectionContainers:
 		return m.renderContainersSection()
 	case domain.SectionImages:
-		return m.tableView.RenderImages(m.images, m.selectedIdx)
+		return m.renderImagesSection()
 	case domain.SectionNetworks:
 		return m.tableView.RenderNetworks(m.networks, m.selectedIdx)
 	case domain.SectionVolumes:
-		return m.tableView.RenderVolumes(m.volumes, m.selectedIdx)
+		return m.renderVolumesSection()
 	case domain.SectionCompose:
-		return m.tableView.RenderCompose(m.compose, m.selectedIdx)
+		return m.renderComposeSection()
 	case domain.SectionSystem:
 		return m.renderSystemSection()
 	case domain.SectionDiagnostics:
@@ -6509,7 +6699,7 @@ func (m *Model) imageKeys(key string) (tea.Cmd, bool) {
 	case "l":
 		return m.dockerService.ImageLayersCmd(img.ID), true
 	case "c":
-		return m.dockerService.ContainersUsingImageCmd(img.ID), true
+		return m.dockerService.ContainersUsingImageCmd(img.ID, false), true
 	case "D":
 		return m.dockerService.ImageDetailCmd(img.ID, img.Tag, false), true
 	case "t":

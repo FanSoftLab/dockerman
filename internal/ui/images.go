@@ -135,7 +135,7 @@ func (m *Model) loadImageTabContentCmd() tea.Cmd {
 	case domain.ImageTabHistory:
 		return m.dockerService.ImageHistoryCmd(img.ID, true)
 	case domain.ImageTabContainers:
-		return m.dockerService.ContainersUsingImageCmd(img.ID)
+		return m.dockerService.ContainersUsingImageCmd(img.ID, true)
 	}
 	return nil
 }

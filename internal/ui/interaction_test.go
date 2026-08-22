@@ -291,7 +291,9 @@ func TestDiagnosticsTabClickAndRender(t *testing.T) {
 	for _, tb := range domain.ContainerTabs() {
 		w := lipglossWidth(m, tb)
 		if tb == domain.TabDiagnostics {
-			m.handleContainerTabClick(pos + 1)
+			if cmd := m.sectionTabClick(pos + 1); cmd != nil {
+				cmd()
+			}
 			break
 		}
 		pos += w + 1
