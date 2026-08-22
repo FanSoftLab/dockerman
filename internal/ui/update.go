@@ -504,114 +504,17 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.containerDetailID = msg.Detail.ID
 		}
 
-	case docker.ImageHistoryMsg:
-		if msg.Err != nil {
-			m.statusNotification = "History failed: " + msg.Err.Error()
-		} else {
-			if m.imageHistoryCache == nil {
-				m.imageHistoryCache = map[string][]domain.ImageHistoryEntry{}
-			}
-			m.imageHistoryCache[msg.ImageID] = msg.History
-			if msg.Silent {
-				m.imageHistory = msg.History
-				break
-			}
-			m.statusNotification = fmt.Sprintf("Loaded %d history rows", len(msg.History))
-			m.showInspectText("Image History: "+msg.ImageID, imageHistoryText(msg.History))
-		}
-
-	case docker.ImageLayersMsg:
-		if msg.Err != nil {
-			m.statusNotification = "Layers failed: " + msg.Err.Error()
-		} else {
-			if m.imageLayersCache == nil {
-				m.imageLayersCache = map[string][]domain.ImageLayer{}
-			}
-			m.imageLayersCache[msg.ImageID] = msg.Layers
-			m.statusNotification = fmt.Sprintf("Loaded %d layers", len(msg.Layers))
-			m.showInspectText("Image Layers: "+msg.ImageID, imageLayersText(msg.Layers))
-		}
-
-	case docker.ContainersUsingImageMsg:
-		if msg.Err != nil {
-			m.statusNotification = "Containers-using failed: " + msg.Err.Error()
-		} else {
-			if m.containersUsingCache == nil {
-				m.containersUsingCache = map[string][]domain.ContainerItem{}
-			}
-			m.containersUsingCache[msg.ImageID] = msg.Items
-			m.imageContainers = msg.Items
-			if msg.Silent {
-				break
-			}
-			m.statusNotification = fmt.Sprintf("%d containers using image", len(msg.Items))
-			m.showInspectText("Containers using "+msg.ImageID, containersUsingText(msg.Items))
-		}
-
-	case docker.ImageTagMsg:
-		if msg.Err != nil {
-			m.statusNotification = "Tag failed: " + msg.Err.Error()
-		} else {
-			m.statusNotification = "Image tagged"
-			cmds = append(cmds, m.dockerService.FetchImagesCmd())
-		}
-
-	case docker.ImagePushMsg:
-		if msg.Err != nil {
-			m.statusNotification = "Push failed: " + msg.Err.Error()
-		} else {
-			m.statusNotification = "Push complete"
-		}
-
-	case docker.ImageSearchMsg:
-		if msg.Err != nil {
-			m.statusNotification = "Search failed: " + msg.Err.Error()
-		} else {
-			m.statusNotification = fmt.Sprintf("Found %d results", len(msg.Results))
-			m.imageSearchResults = msg.Results
-			m.imageSearchSel = 0
-			// Keep the modal open so a result can be selected and pulled.
-			m.activeModal = domain.ModalImageSearch
-		}
-
-	case docker.ImageUpdateMsg:
-		if msg.Err != nil {
-			m.statusNotification = "Update failed: " + msg.Err.Error()
-		} else {
-			m.statusNotification = msg.Message
-			cmds = append(cmds, m.dockerService.FetchImagesCmd())
-		}
-
-	case docker.ImageRemoveMsg:
-		if msg.Err != nil {
-			m.statusNotification = "Image cleanup failed: " + msg.Err.Error()
-		} else {
-			m.statusNotification = msg.Message
-			cmds = append(cmds, m.dockerService.FetchImagesCmd())
-		}
-
-	case docker.ImageDetailMsg:
-		if msg.Err != nil {
-			m.statusNotification = "Image detail failed: " + msg.Err.Error()
-		} else {
-			if m.imageDetailCache == nil {
-				m.imageDetailCache = map[string]domain.ImageDetail{}
-			}
-			m.imageDetailCache[msg.Detail.ID] = msg.Detail
-			if msg.Silent {
-				m.imageDetail = msg.Detail
-				break
-			}
-			m.showInspectText("Image: "+orNone(msg.Detail.Tag), imageDetailText(msg.Detail))
-		}
-
-	case docker.ImageCompareMsg:
-		if msg.Err != nil {
-			m.statusNotification = "Compare failed: " + msg.Err.Error()
-		} else {
-			m.statusNotification = msg.Summary
-		}
-
+	case docker.ImageHistoryMsg,
+		docker.ImageLayersMsg,
+		docker.ContainersUsingImageMsg,
+		docker.ImageTagMsg,
+		docker.ImagePushMsg,
+		docker.ImageSearchMsg,
+		docker.ImageUpdateMsg,
+		docker.ImageRemoveMsg,
+		docker.ImageDetailMsg,
+		docker.ImageCompareMsg:
+		cmds = append(cmds, m.handleImageMessages(msg)...)
 	case docker.ConnectivityMsg:
 		if msg.Err != nil {
 			m.statusNotification = "Connectivity failed: " + msg.Err.Error()
