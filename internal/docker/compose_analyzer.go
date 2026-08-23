@@ -18,11 +18,11 @@ type ComposeWarning struct {
 
 // composeService is a best-effort projection of a compose service entry.
 type composeService struct {
-	Image     string        `yaml:"image"`
-	Build     interface{}   `yaml:"build"`
-	DependsOn interface{}   `yaml:"depends_on"`
-	Ports     []interface{} `yaml:"ports"`
-	Volumes   []interface{} `yaml:"volumes"`
+	Image     string `yaml:"image"`
+	Build     any    `yaml:"build"`
+	DependsOn any    `yaml:"depends_on"`
+	Ports     []any  `yaml:"ports"`
+	Volumes   []any  `yaml:"volumes"`
 }
 
 type composeDoc struct {
@@ -32,14 +32,14 @@ type composeDoc struct {
 
 // hostPortOf extracts the host-side port from a compose port mapping, which may
 // be a "HOST:CONTAINER" string or a mapping with a `published` key.
-func hostPortOf(raw interface{}) string {
+func hostPortOf(raw any) string {
 	switch v := raw.(type) {
 	case string:
 		if idx := strings.IndexByte(v, ':'); idx >= 0 {
 			return strings.TrimSpace(v[:idx])
 		}
 		return strings.TrimSpace(v)
-	case map[string]interface{}:
+	case map[string]any:
 		if p, ok := v["published"]; ok {
 			return fmt.Sprintf("%v", p)
 		}
@@ -50,14 +50,14 @@ func hostPortOf(raw interface{}) string {
 	return ""
 }
 
-func serviceNames(deps interface{}) []string {
+func serviceNames(deps any) []string {
 	var names []string
 	switch d := deps.(type) {
-	case []interface{}:
+	case []any:
 		for _, x := range d {
 			names = append(names, fmt.Sprintf("%v", x))
 		}
-	case map[string]interface{}:
+	case map[string]any:
 		for k := range d {
 			names = append(names, k)
 		}
@@ -136,7 +136,7 @@ func AnalyzeComposeFile(content string) []ComposeWarning {
 	}
 
 	// Detect top-level volumes declared but unused by any service.
-	var topVols map[string]interface{}
+	var topVols map[string]any
 	if m, err := decodeTopLevelVolumes(content); err == nil {
 		topVols = m
 	}
@@ -160,9 +160,9 @@ func AnalyzeComposeFile(content string) []ComposeWarning {
 
 // decodeTopLevelVolumes extracts the top-level `volumes:` mapping independently
 // so the per-service scan does not have to understand the whole schema.
-func decodeTopLevelVolumes(content string) (map[string]interface{}, error) {
+func decodeTopLevelVolumes(content string) (map[string]any, error) {
 	var top struct {
-		Volumes map[string]interface{} `yaml:"volumes"`
+		Volumes map[string]any `yaml:"volumes"`
 	}
 	if err := yaml.Unmarshal([]byte(content), &top); err != nil {
 		return nil, err

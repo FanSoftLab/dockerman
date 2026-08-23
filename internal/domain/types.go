@@ -408,19 +408,19 @@ type SidebarCounts struct {
 // SortState describes how a single list is sorted. Column is the zero-based
 // column index of the table and Asc selects ascending/descending order.
 type SortState struct {
-	Column int
-	Asc    bool
+	Column int  `json:"column"`
+	Asc    bool `json:"asc"`
 }
 
 // SortPrefs holds the per-section sort selection. It is persisted to
 // ~/.config/dockerman/prefs.json so column choices survive restarts.
 type SortPrefs struct {
-	Containers SortState
-	Images     SortState
-	Networks   SortState
-	Volumes    SortState
-	Compose    SortState
-	Processes  SortState
+	Containers SortState `json:"Containers"`
+	Images     SortState `json:"Images"`
+	Networks   SortState `json:"Networks"`
+	Volumes    SortState `json:"Volumes"`
+	Compose    SortState `json:"Compose"`
+	Processes  SortState `json:"Processes"`
 }
 
 // nameColumn returns the default column used for the "Name ASC" sort that the
@@ -642,13 +642,13 @@ const (
 // ThresholdsConfig holds the configurable thresholds used by the resource
 // alerts. Kept simple (hard-coded defaults) for Phase 1.
 type ThresholdsConfig struct {
-	DiskUsagePct     float64
-	MemUsagePct      float64
-	DockerStoragePct float64
-	BuildCacheBytes  int64
+	DiskUsagePct     float64 `json:"DiskUsagePct"`
+	MemUsagePct      float64 `json:"MemUsagePct"`
+	DockerStoragePct float64 `json:"DockerStoragePct"`
+	BuildCacheBytes  int64   `json:"BuildCacheBytes"`
 }
 
-// DefaultThresholds returns the Phase 1 alert thresholds.
+// DefaultThresholds returns the built-in alert thresholds.
 func DefaultThresholds() ThresholdsConfig {
 	return ThresholdsConfig{
 		DiskUsagePct:     AlertDiskUsagePct,

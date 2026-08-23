@@ -2,7 +2,7 @@
 ARG RUN_TESTS=false
 ARG APP_NAME=dockerman
 
-FROM golang:1.26-alpine AS builder
+FROM golang:1.26.7-alpine AS builder
 
 ARG RUN_TESTS
 ARG APP_NAME
