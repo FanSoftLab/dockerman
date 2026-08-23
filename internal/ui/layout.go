@@ -26,17 +26,19 @@ func (m *Model) computeLayout() Layout {
 		wsWidth = 20
 	}
 
-	// Measure the real footer instead of guessing its height. The alert
-	// banner wraps onto extra lines whenever several alerts or long messages
-	// exceed the terminal width, and the operation-progress state renders as
-	// a single line without a banner. A wrong guess makes header + content +
+	// Measure the real chrome heights instead of guessing them. Two inputs
+	// grow beyond their nominal single line: the header wraps when host/engine
+	// names are long, and the alert banner adds a line above the footer (and
+	// can wrap on narrow terminals). A wrong guess makes header + content +
 	// footer taller than the terminal; the terminal then scrolls every frame
 	// and ALL mouse hit-testing shifts by the overflow amount — clicks on
-	// list rows select the wrong item. renderFooter does not call
+	// list rows select the wrong item, most visibly whenever an alert banner
+	// squeezes the budget. Neither renderHeader nor renderFooter calls
 	// computeLayout, so this cannot recurse. It costs a few small string
 	// builds per frame, which is negligible for a TUI redraw.
+	headerHeight := lipgloss.Height(m.renderHeader())
 	footerHeight := lipgloss.Height(m.renderFooter())
-	mainHeight := m.termHeight - 1 - footerHeight // header occupies one row
+	mainHeight := m.termHeight - headerHeight - footerHeight // header + footer occupy the rest
 	if mainHeight < 5 {
 		mainHeight = 5
 	}

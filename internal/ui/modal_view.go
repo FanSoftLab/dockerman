@@ -478,29 +478,3 @@ func (m *ModalView) RenderAlerts(fields [4]string, inputs []textinput.Model, ter
 		"[ Tab / ↑↓ ] Move  |  [ Enter ] Save  |  [ Esc ] Cancel", termWidth, 0)
 	return centerModal(m.modalBox(termWidth).Render(content), termWidth, termHeight)
 }
-
-// RenderOperation renders a modal for long-running operations with scrollable output.
-// The vp viewport contains the operation output, title is the operation name.
-func (m *ModalView) RenderOperation(title string, vp viewport.Model, termWidth, termHeight int) string {
-	titleStyle := lipgloss.NewStyle().
-		Bold(true).
-		Foreground(lipgloss.Color("#FAFAFA")).
-		Background(lipgloss.Color("#7D56F4")).
-		Padding(0, 1)
-	header := titleStyle.Render(title)
-
-	vpStyle := lipgloss.NewStyle().
-		Border(lipgloss.RoundedBorder()).
-		BorderForeground(lipgloss.Color("#7D56F4")).
-		Padding(0, 1).
-		Width(termWidth - 4).
-		Height(termHeight - 6)
-
-	hintStyle := lipgloss.NewStyle().
-		Foreground(lipgloss.Color("#626262")).
-		Italic(true)
-	hint := hintStyle.Render("[ ↑/↓/PgUp/PgDn ] Scroll  |  [ q / Esc ] Close")
-
-	body := lipgloss.JoinVertical(lipgloss.Left, header, "", vpStyle.Render(vp.View()), "", hint)
-	return centerModal(m.modalBox(termWidth).Render(body), termWidth, termHeight)
-}

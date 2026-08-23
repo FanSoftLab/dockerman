@@ -496,7 +496,14 @@ func (d *DockerService) FetchContainerLogsCmd(id, name string, f domain.LogFilte
 		buf := new(bytes.Buffer)
 		_, _ = io.Copy(buf, reader)
 
-		rawLogs := sanitizeDockerLogs(buf.Bytes())
+		var rawLogs string
+		if d.containerIsTTY(ctx, id) {
+			// TTY containers stream raw bytes without the 8-byte multiplexing
+			// headers; frame-stripping them would swallow every line.
+			rawLogs = normalizeLogNewlines(buf.String())
+		} else {
+			rawLogs = sanitizeDockerLogs(buf.Bytes())
+		}
 
 		return ContainerLogsLoadedMsg{
 			ContainerID:   id,
@@ -504,6 +511,19 @@ func (d *DockerService) FetchContainerLogsCmd(id, name string, f domain.LogFilte
 			Logs:          rawLogs,
 		}
 	}
+}
+
+// containerIsTTY reports whether the container allocates a TTY. TTY containers
+// emit a raw byte stream with no 8-byte multiplexing headers, so the frame
+// demuxers must be bypassed — otherwise every line is silently swallowed and
+// the log view stays empty. On inspect failure the multiplexed layout is
+// assumed (the common non-TTY case).
+func (d *DockerService) containerIsTTY(ctx context.Context, id string) bool {
+	insp, err := d.cli.ContainerInspect(ctx, id)
+	if err != nil || insp.Config == nil {
+		return false
+	}
+	return insp.Config.Tty
 }
 
 // StreamContainerLogsCmd opens a follow-mode log stream for the container and
@@ -515,6 +535,8 @@ func (d *DockerService) StreamContainerLogsCmd(id, name string, stopCh <-chan st
 	return func() tea.Msg {
 		ctx, cancel := context.WithCancel(context.Background())
 		ch := make(chan LogChunkMsg, 16)
+
+		tty := d.containerIsTTY(ctx, id)
 
 		go func() {
 			defer close(ch)
@@ -540,9 +562,16 @@ func (d *DockerService) StreamContainerLogsCmd(id, name string, stopCh <-chan st
 
 				n, readErr := reader.Read(frame)
 				if n > 0 {
-					buf.Write(frame[:n])
-					if text := extractDockerFrames(&buf); text != "" {
-						ch <- LogChunkMsg{ContainerID: id, Gen: gen, Lines: splitLogLines(text)}
+					if tty {
+						// Raw TTY stream: no frame headers to strip.
+						if text := normalizeLogNewlines(string(frame[:n])); text != "" {
+							ch <- LogChunkMsg{ContainerID: id, Gen: gen, Lines: splitLogLines(text)}
+						}
+					} else {
+						buf.Write(frame[:n])
+						if text := extractDockerFrames(&buf); text != "" {
+							ch <- LogChunkMsg{ContainerID: id, Gen: gen, Lines: splitLogLines(text)}
+						}
 					}
 				}
 				if readErr != nil {

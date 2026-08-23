@@ -189,7 +189,6 @@ type ModalState struct {
 	eventsFilterForm     domain.EventsFilterForm
 	diffData             docker.FileDiffData
 	diffContent          string
-	opViewport           viewport.Model
 }
 
 // SystemState holds host/Docker aggregates, alerts, cleanup policies, system

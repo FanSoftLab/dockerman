@@ -53,10 +53,8 @@ func (m *Model) handleCoreMessages(msg tea.Msg) (stop bool, cmds []tea.Cmd) {
 			if m.opDone < m.opTotal {
 				if msg.Err != nil {
 					m.statusNotification = "Step failed: " + msg.Err.Error()
-					m.opViewport.SetContent(m.opViewport.View() + "\nError: " + msg.Err.Error())
 				} else {
 					m.statusNotification = msg.Message
-					m.opViewport.SetContent(m.opViewport.View() + "\n" + msg.Message)
 				}
 				return true, cmds
 			}
@@ -66,12 +64,6 @@ func (m *Model) handleCoreMessages(msg tea.Msg) (stop bool, cmds []tea.Cmd) {
 		m.opRunning = false
 		m.opTotal = 0
 		m.opDone = 0
-		// The operation modal is a progress bar, not a results screen: close
-		// it as soon as the operation finishes and let the status line carry
-		// the summary, so the user never gets "redirected" anywhere.
-		if m.activeModal == domain.ModalOperation {
-			m.activeModal = domain.ModalNone
-		}
 		if msg.Err != nil {
 			m.statusNotification = "Action failed: " + msg.Err.Error()
 		} else {

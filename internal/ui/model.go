@@ -144,7 +144,6 @@ func NewModel() *Model {
 			createNetForm: domain.CreateNetworkForm{Name: "my_network", Driver: "bridge"},
 			createVolForm: domain.CreateVolumeForm{Name: "my_volume", Driver: "local"},
 			opSpinner:     spinner.New(spinner.WithSpinner(spinner.Dot)),
-			opViewport:    viewport.New(80, 20),
 		},
 		SystemState: SystemState{
 			resourceHistory: domain.NewResourceRing(resourceHistoryCap),
@@ -365,18 +364,13 @@ func (m *Model) startOp(label string) tea.Cmd {
 	return m.opSpinner.Tick
 }
 
-// startOperation starts a long-running operation in a modal with scrollable output.
-// It sets up the modal, clears the viewport, and returns a batch command that
-// starts the operation and the spinner tick.
+// startOperation runs a long-running operation behind the inline progress
+// indicator only: no modal, no raw command output. The footer progress bar
+// (spinner or step bar) communicates that work is in flight, and the status
+// line carries the completion summary.
 func (m *Model) startOperation(label string, opCmd tea.Cmd) tea.Cmd {
-	m.opRunning = true
-	m.opLabel = label
-	m.opTotal = 1
-	m.opDone = 0
-	m.activeModal = domain.ModalOperation
-	m.opViewport = viewport.New(m.termWidth-4, m.termHeight-6)
-	m.opViewport.SetContent("Starting " + label + "...\n")
-	return tea.Batch(opCmd, m.opSpinner.Tick)
+	start := m.startOp(label)
+	return tea.Batch(opCmd, start)
 }
 
 func (m *Model) activeContainerID() string {
@@ -707,6 +701,18 @@ func (m *Model) handleMouseMsg(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 			case tea.MouseButtonWheelDown:
 				m.scrollNetConn(wheelStep)
 			}
+		case m.activeModal == domain.ModalNone && m.currentFocus != domain.FocusSidebar && m.sectionHasSelectableList():
+			// Plain list sections had no wheel handling at all: once a list
+			// began scrolling (long list, or an alert banner squeezing the
+			// workspace), rows below the fold were unreachable by mouse.
+			// The wheel now moves the selection exactly like the arrow keys,
+			// which also scrolls the visible window via the scroll offset.
+			switch msg.Button {
+			case tea.MouseButtonWheelUp:
+				cmds = append(cmds, m.wheelMoveSelection(-wheelStep)...)
+			case tea.MouseButtonWheelDown:
+				cmds = append(cmds, m.wheelMoveSelection(wheelStep)...)
+			}
 		}
 		return m, tea.Batch(cmds...)
 	}
@@ -865,22 +871,22 @@ func (m *Model) handleMouseMsg(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 	}
 
 	// Plain list sections: table header occupies rows 2-3, data rows from 4.
-	// For tabbed sections (Images/Volumes/Compose), tab bar is row 2, blank row 3,
-	// table header row 4, data rows from 5.
+	// For tabbed sections (Images/Volumes/Compose), the tab bar is row 2,
+	// blanks are rows 3-4, table header row 5, divider row 6, data from 7.
 	n := 0
 	dataTop := 4
 	switch m.currentSection {
 	case domain.SectionImages:
 		n = len(m.images)
-		dataTop = 5
+		dataTop = 7
 	case domain.SectionNetworks:
 		n = len(m.networks)
 	case domain.SectionVolumes:
 		n = len(m.volumes)
-		dataTop = 5
+		dataTop = 7
 	case domain.SectionCompose:
 		n = len(m.compose)
-		dataTop = 5
+		dataTop = 7
 	}
 	if idx := m.visibleListIndex(n, y, dataTop, m.selectedIdx); idx >= 0 {
 		m.currentFocus = domain.FocusWorkspace
@@ -907,6 +913,46 @@ func (m *Model) visibleListIndex(total, y, dataTop, selectedIdx int) int {
 		return -1
 	}
 	return idx
+}
+
+// sectionHasSelectableList reports whether the current section shows a plain
+// entity list whose selection can be moved (used by mouse-wheel scrolling).
+func (m *Model) sectionHasSelectableList() bool {
+	switch m.currentSection {
+	case domain.SectionImages, domain.SectionNetworks, domain.SectionVolumes, domain.SectionCompose:
+		return true
+	case domain.SectionContainers:
+		return m.currentTab == domain.TabDetails
+	default:
+		return false
+	}
+}
+
+// wheelMoveSelection moves the list selection by delta positions, mirroring
+// the arrow-key path (including selection sync and tab-content reload), and
+// returns any follow-up commands.
+func (m *Model) wheelMoveSelection(delta int) []tea.Cmd {
+	n := m.getCurrentSectionListLength()
+	if n <= 0 {
+		return nil
+	}
+	next := m.selectedIdx + delta
+	if next < 0 {
+		next = 0
+	}
+	if next >= n {
+		next = n - 1
+	}
+	if next == m.selectedIdx {
+		return nil
+	}
+	m.selectedIdx = next
+	m.refreshSelectedContainerID()
+	m.syncSectionSelection()
+	if cmd := m.loadSectionEntityCmd(); cmd != nil {
+		return []tea.Cmd{cmd}
+	}
+	return nil
 }
 
 // isDoubleClick detects a double-click within 300ms on the same pane and position.
@@ -2570,20 +2616,62 @@ func (m *Model) View() string {
 
 func (m *Model) renderHeader() string {
 	connStatus := m.styles.StatusRunning.Render("● Connected")
+	connPlain := "● Connected"
 	if !m.systemStats.Connected {
 		connStatus = m.styles.StatusStopped.Render("○ Disconnected")
+		connPlain = "○ Disconnected"
 	}
 
-	active := ""
+	const headLabel = "DOCKERMAN 1.0  |  Host: "
+	const midLabel = "  |  Engine: "
+	const tailLabel = "  |  "
+	const actPrefix = "  |  Active: "
+
+	host := m.systemStats.HostName
+	engine := m.systemStats.EngineVer
+	activeName := ""
 	if m.currentSection == domain.SectionContainers && len(m.containers) > 0 {
 		idx := m.containerIndexBySelection()
 		if idx >= 0 && idx < len(m.containers) {
-			active = m.styles.AccentText.Render("  |  Active: " + m.containers[idx].Name)
+			activeName = m.containers[idx].Name
 		}
 	}
 
-	title := m.styles.Header.Width(m.termWidth - 2).Render(fmt.Sprintf("DOCKERMAN 1.0  |  Host: %s  |  Engine: %s  |  %s%s",
-		m.systemStats.HostName, m.systemStats.EngineVer, connStatus, active))
+	// The title must stay on one line: a wrapped header grows the frame past
+	// the terminal height, the terminal scrolls every frame, and all mouse
+	// hit-testing (which uses absolute terminal rows) shifts by the overflow.
+	// Shrink the dynamic fields — the least important first — until it fits.
+	budget := m.termWidth - 2
+	if budget < 20 {
+		budget = 20
+	}
+	fits := func() int {
+		return lipgloss.Width(headLabel) + lipgloss.Width(host) + lipgloss.Width(midLabel) +
+			lipgloss.Width(engine) + lipgloss.Width(tailLabel) + lipgloss.Width(connPlain) +
+			lipgloss.Width(actPrefix) + lipgloss.Width(activeName)
+	}
+	for i := 0; i < 128 && fits() > budget; i++ {
+		wHost, wEng, wAct := lipgloss.Width(host), lipgloss.Width(engine), lipgloss.Width(activeName)
+		switch {
+		case wAct > 8:
+			activeName = truncateString(activeName, wAct-4)
+		case wAct > 0:
+			activeName = ""
+		case wHost > 8 && wHost >= wEng:
+			host = truncateString(host, wHost-4)
+		case wEng > 4:
+			engine = truncateString(engine, wEng-2)
+		default:
+			host = truncateString(host, 4)
+			if fits() > budget { // labels alone overflow a very narrow terminal
+				budget = fits()
+			}
+		}
+	}
+
+	title := m.styles.Header.Width(m.termWidth - 2).Render(fmt.Sprintf("%s%s%s%s%s%s%s",
+		headLabel, host, midLabel, engine, tailLabel, connStatus,
+		m.styles.AccentText.Render(actPrefix+activeName)))
 
 	return title
 }
@@ -3190,7 +3278,7 @@ func (m *Model) moveSystemHubSelection(delta int) {
 func (m *Model) systemContextMenu() string {
 	return m.styles.MutedText.Render(
 		"Actions:\n" +
-			"  [j/k] select action   [Enter]/click launch   [up/down PgUp/PgDn Home/End] or wheel scroll\n" +
+			"  [up/down or j/k] select action   [Enter]/click launch   [PgUp/PgDn Home/End] or wheel scroll\n" +
 			"  [c] Disk Cleanup (Moderate)        [p] Prune Docker (Safe) - keeps volumes\n" +
 			"  [b] Clean Build Cache (Safe)       [B] Clean ALL Build Cache (Aggressive)",
 	)

@@ -243,8 +243,6 @@ const (
 
 	ModalDockerfile
 	ModalAlerts
-	// Long-running operation modal with scrollable output
-	ModalOperation
 	ModalCleanupPolicy
 	ModalContexts
 )

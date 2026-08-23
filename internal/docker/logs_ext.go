@@ -208,7 +208,13 @@ func (d *DockerService) FetchAllContainersLogsCmd(f domain.LogFilterState) tea.C
 			buf := new(bytes.Buffer)
 			_, _ = io.Copy(buf, reader)
 			closeWithLog(reader)
-			for _, line := range splitLogLines(sanitizeDockerLogs(buf.Bytes())) {
+			// TTY containers emit raw bytes; frame-stripping them would drop
+			// every line from the aggregate view.
+			text := buf.String()
+			if !d.containerIsTTY(ctx, c.ID) {
+				text = sanitizeDockerLogs(buf.Bytes())
+			}
+			for _, line := range splitLogLines(normalizeLogNewlines(text)) {
 				all = append(all, "["+name+"] "+line)
 			}
 		}

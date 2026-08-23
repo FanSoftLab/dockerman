@@ -31,8 +31,6 @@ func (m *Model) renderActiveModal() string {
 		return m.modalView.RenderDockerfilePrompt(m.dockerfilePath, m.modalInputs, m.termWidth, m.termHeight)
 	case domain.ModalAlerts:
 		return m.modalView.RenderAlerts(m.alertFields, m.modalInputs, m.termWidth, m.termHeight)
-	case domain.ModalOperation:
-		return m.modalView.RenderOperation(m.opLabel, m.opViewport, m.termWidth, m.termHeight)
 	case domain.ModalScaleCompose:
 		return m.modalView.RenderScaleCompose(m.scaleComposeForm, m.modalInputs, m.termWidth, m.termHeight)
 	case domain.ModalEditFile:

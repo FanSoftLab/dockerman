@@ -185,7 +185,8 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		docker.AllContainerLogsMsg,
 		docker.LogStreamStartedMsg,
 		docker.LogChunkMsg,
-		docker.LogStreamEndedMsg:
+		docker.LogStreamEndedMsg,
+		logRenderTickMsg:
 		if stop, c := m.handleLogMessages(msg); stop {
 			return m, tea.Batch(append(cmds, c...)...)
 		} else if len(c) > 0 {
@@ -516,13 +517,9 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 		case "up", "k":
 			if m.currentSection == domain.SectionSystem && m.currentFocus != domain.FocusSidebar {
-				// The System workspace is taller than the screen: arrows scroll
-				// it, while j/k keep moving the Actions hub selection.
-				if msg.String() == "k" {
-					m.moveSystemHubSelection(-1)
-				} else {
-					m.scrollSystem(-1)
-				}
+				// Up/down and j/k both move the Actions hub selection; the
+				// page itself scrolls with PgUp/PgDn/Home/End or the wheel.
+				m.moveSystemHubSelection(-1)
 			} else if m.currentFocus == domain.FocusSidebar {
 				if m.currentSection > domain.SectionContainers {
 					m.currentSection--
@@ -566,11 +563,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 		case "down", "j":
 			if m.currentSection == domain.SectionSystem && m.currentFocus != domain.FocusSidebar {
-				if msg.String() == "j" {
-					m.moveSystemHubSelection(1)
-				} else {
-					m.scrollSystem(1)
-				}
+				m.moveSystemHubSelection(1)
 			} else if m.currentFocus == domain.FocusSidebar {
 				if m.currentSection < domain.SectionEvents {
 					m.currentSection++

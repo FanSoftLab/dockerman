@@ -121,20 +121,17 @@ func TestSystemArrowsScrollAndJKSelect(t *testing.T) {
 	m.renderSystemSection() // prime the line budget
 
 	m.Update(tea.KeyMsg{Type: tea.KeyDown})
-	if m.systemScroll == 0 {
-		t.Error("the down arrow must scroll the System workspace")
-	}
-	if m.selectedIdx != 0 {
-		t.Errorf("the down arrow must not move the hub selection, got %d", m.selectedIdx)
+	if m.selectedIdx != 1 {
+		t.Errorf("the down arrow must move the hub selection, got %d", m.selectedIdx)
 	}
 
 	before := m.systemScroll
 	m.Update(runeKey("j"))
-	if m.selectedIdx != 1 {
+	if m.selectedIdx != 2 {
 		t.Errorf("[j] must move the hub selection, got %d", m.selectedIdx)
 	}
 	m.Update(runeKey("k"))
-	if m.selectedIdx != 0 {
+	if m.selectedIdx != 1 {
 		t.Errorf("[k] must move the hub selection back, got %d", m.selectedIdx)
 	}
 	_ = before
@@ -681,8 +678,12 @@ func TestExistingMouseNavigationStillWorks(t *testing.T) {
 	m.tableView.SetDimensions(100, 30)
 	layout := m.computeLayout()
 
+	// The second image renders at a row derived from the real frame: the
+	// tabbed Images section starts its data rows at terminal row 7. Clicking
+	// the row that is actually drawn must land on index 1.
+	row := 7 + 1
 	m.handleMouseMsg(tea.MouseMsg{Button: tea.MouseButtonLeft, Action: tea.MouseActionPress,
-		X: layout.SidebarWidth + 4, Y: 6})
+		X: layout.SidebarWidth + 4, Y: row})
 	if m.selectedIdx != 1 {
 		t.Errorf("clicking the second image row => %d", m.selectedIdx)
 	}
