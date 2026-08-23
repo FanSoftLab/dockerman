@@ -173,6 +173,11 @@ func (d *DockerService) ensureClient() error {
 	return nil
 }
 
+// security: govulncheck reports GO-2026-4887 / GO-2026-4883 (Moby AuthZ
+// plugin bypass) against github.com/docker/docker with no fixed release
+// upstream. Both are daemon-side middleware flaws; dockerman is a pure API
+// client talking to the local unix socket without authz plugins, so those
+// paths never execute here. Re-evaluate if this binary embeds a daemon.
 func NewDockerService(newClient DockerClient) (*DockerService, error) {
 	if newClient == nil {
 		cli, err := client.NewClientWithOpts(client.FromEnv, client.WithAPIVersionNegotiation())
