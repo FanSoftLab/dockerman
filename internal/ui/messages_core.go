@@ -65,11 +65,15 @@ func (m *Model) handleCoreMessages(msg tea.Msg) (stop bool, cmds []tea.Cmd) {
 		m.opRunning = false
 		m.opTotal = 0
 		m.opDone = 0
+		// The operation modal is a progress bar, not a results screen: close
+		// it as soon as the operation finishes and let the status line carry
+		// the summary, so the user never gets "redirected" anywhere.
+		if m.activeModal == domain.ModalOperation {
+			m.activeModal = domain.ModalNone
+		}
 		if msg.Err != nil {
-			m.opViewport.SetContent(m.opViewport.View() + "\nError: " + msg.Err.Error())
 			m.statusNotification = "Action failed: " + msg.Err.Error()
 		} else {
-			m.opViewport.SetContent(m.opViewport.View() + "\n" + msg.Message + "\n\nDone!")
 			m.statusNotification = msg.Message
 			cmds = append(cmds, m.refreshCurrentSectionCmd())
 			// Also refresh system stats and disk usage after cleanup/prune operations
