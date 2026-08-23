@@ -1,5 +1,6 @@
 // netconn_view.go — the scrollable / filterable / searchable socket list shown
 // on the container Diagnostics tab.
+
 package ui
 
 import "dockerman/internal/domain"

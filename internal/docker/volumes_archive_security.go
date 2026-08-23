@@ -8,6 +8,7 @@
 // bound at /backup. Validating every header here, before extraction, closes
 // that vector: absolute paths, ".." components, and links resolving outside
 // the volume root are rejected with one actionable error.
+
 package docker
 
 import (

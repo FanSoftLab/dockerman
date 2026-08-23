@@ -6,6 +6,7 @@
 // directly and files can be viewed, edited, copied and downloaded, and helper
 // mode, where a transient `alpine` container mounts the volume read-only and
 // the contents are listed and read through it.
+
 package ui
 
 import "dockerman/internal/domain"

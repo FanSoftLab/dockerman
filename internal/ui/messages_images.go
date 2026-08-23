@@ -1,6 +1,7 @@
 // messages_images.go — handlers for every image-domain message, extracted
 // verbatim from Update's type switch. One group method keeps the per-case
 // bodies untouched while the dispatch stays thin.
+
 package ui
 
 import (

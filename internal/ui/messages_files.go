@@ -1,5 +1,6 @@
 // messages_files.go — handlers for the local/container file browsers and the
 // volume browse modal, moved verbatim from Update's type switch.
+
 package ui
 
 import (

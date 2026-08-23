@@ -1,4 +1,5 @@
 // rendering, dispatch and key-routing tests.
+
 package ui
 
 import "dockerman/internal/docker"

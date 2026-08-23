@@ -1,5 +1,6 @@
 // update.go — the Bubble Tea update loop: one place that turns every incoming
 // message (data loads, ticks, key presses) into model mutations and commands.
+
 package ui
 
 import (

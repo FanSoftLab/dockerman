@@ -1,4 +1,5 @@
 // styles.go
+
 package ui
 
 import "github.com/charmbracelet/lipgloss"

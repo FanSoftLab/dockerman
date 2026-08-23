@@ -1,5 +1,6 @@
 // messages_events.go — handlers for the live Docker-events stream messages,
 // moved verbatim from Update's type switch.
+
 package ui
 
 import (

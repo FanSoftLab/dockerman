@@ -1,5 +1,6 @@
 // modal_keys.go — keyboard handling while a modal is open: form fields,
 // text areas, and per-modal shortcut dispatch.
+
 package ui
 
 import (

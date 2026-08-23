@@ -1,6 +1,7 @@
 // types_v28_compat.go — package-local aliases bridging the flat api/types
 // names (pre-v26 docker client) to their post-refactor sub-package homes, so
 // the DockerClient interface and its mock keep one spelling per type.
+
 package docker
 
 import (

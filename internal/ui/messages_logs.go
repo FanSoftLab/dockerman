@@ -1,6 +1,7 @@
 // messages_logs.go — handlers for the container-log streaming messages,
 // moved verbatim from Update's type switch. Returns stop=true when the
 // original body exited Update early.
+
 package ui
 
 import (

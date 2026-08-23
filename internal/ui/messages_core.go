@@ -2,6 +2,7 @@
 // messages (stats, disk usage, list refreshes, inspect, contexts, action
 // results, connectivity, diagnostics, diff, env-file), moved verbatim from
 // Update's type switch.
+
 package ui
 
 import (

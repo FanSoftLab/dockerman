@@ -6,7 +6,7 @@ Thank you for your interest in contributing to Dockerman! This guide will help y
 
 ### Prerequisites
 
-- **Go 1.23+** - [Install Go](https://go.dev/doc/install)
+- **Go 1.26.7+** - [Install Go](https://go.dev/doc/install)
 - **Docker** - Running Docker daemon for integration tests
 - **Make** - For build automation
 
@@ -64,7 +64,18 @@ go vet ./...
 golangci-lint run
 ```
 
-### Running the Application
+##### Performance & Security Gates
+
+```bash
+# Frame benchmarks (BenchmarkView is the whole-frame metric); compare with benchstat
+go test -run '^$' -bench BenchmarkView -benchmem -count=6 ./internal/ui/ | tee /tmp/report-new.txt
+benchstat /tmp/report-old.txt /tmp/report-new.txt
+
+# Known-vulnerability scan (stdlib + modules), symbol-level reachability
+govulncheck ./...
+```
+
+# Running the Application
 
 ```bash
 # Build and run
@@ -77,61 +88,33 @@ go run ./cmd/dockerman
 
 ## Project Structure
 
+One file per concern; the name is the contract:
+
 ```
 dockerman/
-├── cmd/
-│   └── dockerman/
-│       └── main.go           # Application entry point
-├── internal/
-│   ├── docker/               # Docker API client wrappers
-│   │   ├── service.go        # Main Docker service
-│   │   ├── client.go         # Docker client initialization
-│   │   ├── commands.go       # Command definitions
-│   │   ├── containers_ext.go # Container operations
-│   │   ├── images_ext.go     # Image operations
-│   │   ├── volumes_ext.go    # Volume operations
-│   │   ├── networks_ext.go   # Network operations
-│   │   ├── compose_ext.go    # Compose operations
-│   │   ├── compose_analyzer.go
-│   │   ├── diagnostics.go
-│   │   ├── diff_ext.go
-│   │   ├── dockerfile_analyzer.go
-│   │   ├── events.go
-│   │   ├── external_cmds.go
-│   │   ├── images_ext.go
-│   │   ├── logs_ext.go
-│   │   ├── networks_ext.go
-│   │   ├── resources.go
-│   │   ├── service.go
-│   │   └── volumes_ext.go
-│   ├── domain/               # Domain models and types
-│   │   ├── types.go          # Core domain types
-│   │   ├── alerts.go         # Alert definitions
-│   │   ├── cleanup_policy.go
-│   │   ├── netconn.go
-│   │   ├── resource_history.go
-│   │   └── types_test.go
-│   └── ui/                   # Terminal UI (Bubble Tea)
-│       ├── model.go          # Main model (merged from phase1/wave2)
-│       ├── model_state.go    # Embedded state structs
-│       ├── compose.go        # Compose section
-│       ├── images.go         # Images section
-│       ├── volumes.go        # Volumes section
-│       ├── compose.go        # Compose section
-│       ├── diagnostics_view.go
-│       ├── images.go
-│       ├── modal_view.go     # Modal rendering
-│       ├── modal_view_diff_env.go
-│       ├── modal_view_ext.go
-│       ├── model_state.go    # Embedded state structs
-│       ├── table_view.go     # Table rendering
-│       ├── volumes.go
-│       └── ..._test.go       # Unit tests
-├── Dockerfile
-├── build.sh
-├── go.mod
-└── go.sum
+├── cmd/dockerman/            # entry point (tea.NewProgram, signal handling)
+└── internal/
+    ├── domain/               # pure stdlib-only types + pure functions (no cycles)
+    │   ├── types.go          # Section/Tab enums, item structs, wire-tagged prefs types
+    │   ├── resource_history.go  # O(1) ring buffer + windowed averages
+    │   ├── alerts.go cleanup_policy.go netconn.go
+    └── docker/               # Engine API + docker/compose CLI wrappers
+    │   ├── client.go         # DockerClient = 6 role interfaces (System/Container/Image/Network/Volume/Events)
+    │   ├── service.go        # DockerService: every UI action as an async tea.Cmd
+    │   ├── *_ext.go          # per-resource command groups
+    │   ├── volumes_archive_security.go  # tar-slip pre-flight for volume restore
+    │   └── types_v28_compat.go          # aliases bridging the docker v28 type reshuffle
+    └── ui/                   # Bubble Tea interface
+        ├── model.go          # Model struct + section renderers
+        ├── update.go         # the update loop (message switch)
+        ├── messages_*.go     # per-domain message handlers
+        ├── section_keys.go   # per-section key routing
+        ├── modal_keys.go modal_dispatch.go modal_view*.go
+        ├── images.go volumes.go compose.go   # tabbed workspaces
+        ├── table_view.go layout.go styles.go resource_format.go
+        └── model_state.go    # embedded state structs
 ```
+
 
 ## Running Tests
 
@@ -223,7 +206,6 @@ Follow conventional commits:
 feat: add resource history sparklines for containers
 fix: fix mouse selection in tabbed sections
 docs: update README with new keyboard shortcuts
-refactor: merge phase1/wave2 models into single model.go
 ```
 
 ## Architecture Overview

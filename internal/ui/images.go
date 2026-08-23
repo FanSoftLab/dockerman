@@ -1,5 +1,6 @@
 // images.go — the Images workspace: a tab bar (Details / History /
 // Containers) over the selected image, mirroring the Containers workspace.
+
 package ui
 
 import (

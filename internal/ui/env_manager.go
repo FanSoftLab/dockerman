@@ -2,6 +2,7 @@
 // Everything in this file is pure (parse/compare/format/mask) except the two
 // small file commands at the bottom, so the diff/missing/unused logic is unit
 // testable without a Docker daemon.
+
 package ui
 
 import "dockerman/internal/docker"

@@ -99,21 +99,21 @@ docker run -it --rm \
 
 ### Image Management (Section 2)
 
-- **Tabs**: Details, History, Containers using image
+- **Tabs** (`Alt+1..3`): Details, History, Containers using image
 - **Actions**: Pull, Tag, Push, Save, Remove, Prune
 - **Image History**: Layer-by-layer with size and commands
 - **Containers Using**: Lists all containers using the image
 
 ### Volume Management (Section 3)
 
-- **Tabs**: Details, Files
+- **Tabs** (`Alt+1..2`): Details, Files
 - **Actions**: Create, Remove, Backup, Restore, Browse
 - **File Browser**: Read-only volume filesystem explorer
 - **Orphan Detection**: Identify unused volumes
 
 ### Compose Management (Section 5)
 
-- **Tabs**: Details, Configuration, Logs, Services, Containers, Images, Volumes
+- **Tabs** (`Alt+1..7`): Details (aggregate + per-service CPU/MEM/NET), Configuration, Logs, Services, Containers, Images, Volumes
 - **Stack Actions**: Up, Down, Restart, Pull, Build, Watch
 - **Service Management**: Scale, Logs, Restart individual services
 - **Configuration**: View parsed `docker-compose.yml`
@@ -124,7 +124,7 @@ docker run -it --rm \
 - **System Overview**: Host CPU, Memory, Disk, Docker Engine info
 - **Resource Monitoring**: Real-time CPU, Memory, Network, Disk I/O
 - **Disk Usage**: Reclaimable space breakdown (images, containers, volumes, build cache)
-- **Cleanup Actions**: Prune system, images, volumes, networks, build cache
+- **Cleanup Actions**: Prune system, images, volumes, networks, build cache — long operations run behind a progress modal that closes itself on completion (summary lands in the status line)
 - **Connectivity Tests**: DNS, registry, daemon connectivity checks
 - **Diagnostic Reports**: Generate and save system reports
 
@@ -142,7 +142,7 @@ docker run -it --rm \
 | `Tab` | Toggle focus (Sidebar ↔ Workspace) |
 | `1-8` | Jump to section |
 | `Alt+1..8` | Jump to section (Alt+1 = Containers) |
-| `Alt+1..6` | Switch tabs within current section |
+| `Alt+1..7` | Switch tabs (Containers/Images/Volumes use 1–6; Compose has 7) |
 | `Tab` | Switch tabs (in workspace) |
 | `↑/↓` | Navigate lists |
 | `Enter` | Select / Run action |
@@ -178,33 +178,45 @@ docker run -it --rm \
 
 ## Configuration
 
-Configuration is stored in `~/.config/dockerman/prefs.json`:
+Configuration persists to `~/.config/dockerman/prefs.json`. The wire keys
+are pinned by struct tags and locked by a test (`TestPrefsWireKeysAreStable`),
+so upgrades cannot orphan an existing file:
 
 ```json
 {
-  "section": "Containers",
-  "containerTab": "Details",
-  "imageTab": "Details",
-  "volumeTab": "Details",
-  "composeTab": "Details",
-  "sortPrefs": {
-    "Containers": "Name",
-    "Images": "Repository",
-    "Volumes": "Name",
-    "Networks": "Name",
-    "Compose": "Name"
+  "sort": {
+    "Containers": { "Column": 1, "Asc": true },
+    "Images":     { "Column": 1, "Asc": true },
+    "Networks":   { "Column": 1, "Asc": true },
+    "Volumes":    { "Column": 1, "Asc": true },
+    "Compose":    { "Column": 1, "Asc": true },
+    "Processes":  { "Column": 1, "Asc": true }
   },
-  "containerLimits": {
-    "cpu": 0,
-    "memory": 0
-  },
+  "sectionName": "Containers",
   "thresholds": {
-    "cpuPercent": 80,
-    "memoryPercent": 85,
-    "diskPercent": 90
-  }
+    "DiskUsagePct": 80,
+    "MemUsagePct": 85,
+    "DockerStoragePct": 90,
+    "BuildCacheBytes": 2147483648
+  },
+  "cleanupPolicies": [
+    {
+      "id": "system-prune",
+      "name": "System prune (stopped containers, unused networks/images)",
+      "enabled": false,
+      "scopes": ["system"],
+      "imagesOlderThan": "168h",
+      "keepLastImages": 0,
+      "buildCacheMaxAge": "168h",
+      "scheduled": false
+    }
+  ]
 }
 ```
+
+The active tab per workspace (Details/Logs/…, image History, volume Files,
+compose Details…) is intentionally session state — only the last section is
+restored on startup.
 
 ### Thresholds
 
@@ -218,7 +230,8 @@ Configure alert thresholds in the Diagnostics section or via preferences:
 
 - **Click** on sidebar items to navigate sections
 - **Click** on tab bar to switch tabs
-- **Click** on list items to select
+- **Click** on the tab bar (row under the header) to switch tabs in any tabbed section
+- **Click** on list items to select — selection follows the entity across background re-sorts, so a refresh can never land you on a different item
 - **Mouse wheel** to scroll logs, inspect views, diff views
 - **Double-click** directories in file browsers to navigate
 

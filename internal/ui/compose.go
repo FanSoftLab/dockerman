@@ -1,6 +1,7 @@
 // compose.go — the Compose workspace: a tab bar (Details / Configuration /
 // Logs / Services / Containers / Images / Volumes) over the selected stack,
 // mirroring the Containers workspace.
+
 package ui
 
 import (

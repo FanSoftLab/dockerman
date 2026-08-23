@@ -1,6 +1,7 @@
 // section_keys.go — key routing for every workspace section. Each handler
 // translates a shortcut into model mutations plus at most one command; Update
 // calls them through handleSectionKeys so per-section behaviour has one home.
+
 package ui
 
 import (

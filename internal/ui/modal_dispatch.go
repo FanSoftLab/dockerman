@@ -1,4 +1,5 @@
 // modal_dispatch.go — full-screen rendering for every open modal type.
+
 package ui
 
 import (

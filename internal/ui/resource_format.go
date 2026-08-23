@@ -1,5 +1,6 @@
 // resource_format.go — formatting helpers for the host/container
 // resource-history panels: sparkline sizing, ASCII bars and window averages.
+
 package ui
 
 import (

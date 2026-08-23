@@ -1,4 +1,5 @@
 // volumes.go — the Volumes workspace: tabs for Details and Files browser.
+
 package ui
 
 import (

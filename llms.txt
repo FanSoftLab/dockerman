@@ -10,59 +10,26 @@ Dockerman is a terminal-based Docker management application (TUI) built with Bub
 
 ```
 dockerman/
-├── cmd/
-│   └── dockerman/
-│       └── main.go              # Application entry point
-├── internal/
-│   ├── docker/                  # Docker API client wrappers
-│   │   ├── service.go           # Main Docker service interface
-│   │   ├── client.go            # Docker client initialization
-│   │   ├── commands.go          # Command definitions
-│   │   ├── containers_ext.go    # Container operations
-│   │   ├── images_ext.go        # Image operations
-│   │   ├── volumes_ext.go       # Volume operations
-│   │   ├── networks_ext.go      # Network operations
-│   │   ├── compose_ext.go       # Compose operations
-│   │   ├── compose_analyzer.go  # Compose file analysis
-│   │   ├── diagnostics.go       # Diagnostics and cleanup
-│   │   ├── diff_ext.go          # File diff operations
-│   │   ├── dockerfile_analyzer.go
-│   │   ├── events.go            # Docker events streaming
-│   │   ├── external_cmds.go     # External command execution
-│   │   ├── images_ext.go        # Image operations
-│   │   ├── logs_ext.go          # Log streaming
-│   │   ├── networks_ext.go      # Network operations
-│   │   ├── resources.go         # Resource definitions
-│   │   ├── service.go           # Main Docker service
-│   │   └── volumes_ext.go       # Volume operations
-│   ├── domain/                  # Domain models and types
-│   │   ├── types.go             # Core domain types
-│   │   ├── alerts.go            # Alert definitions
-│   │   ├── cleanup_policy.go    # Cleanup policies
-│   │   ├── netconn.go           # Network connection types
-│   │   ├── resource_history.go  # Resource history and sparklines
-│   │   └── types.go             # Core domain types
-│   └── ui/                      # Terminal UI (Bubble Tea)
-│       ├── model.go             # Main model (single consolidated file)
-│       ├── model_state.go       # Embedded state structs
-│       ├── compose.go           # Compose section
-│       ├── images.go            # Images section
-│       ├── volumes.go           # Volumes section
-│       ├── compose.go           # Compose section
-│       ├── diagnostics_view.go  # Diagnostics rendering
-│       ├── images.go            # Images section
-│       ├── modal_view.go        # Modal rendering
-│       ├── modal_view_diff_env.go # Diff/Env modals
-│       ├── modal_view_ext.go    # Modal extensions
-│       ├── model_state.go       # Embedded state structs
-│       ├── table_view.go        # Table rendering
-│       ├── volumes.go           # Volumes section
-│       └── *_test.go            # Unit tests
-├── Dockerfile
-├── build.sh
-├── go.mod
-└── go.sum
+├── cmd/dockerman/main.go        # entry point
+└── internal/
+    ├── domain/                  # pure types: enums, items, ring buffer, alerts, policies
+    │   ├── types.go resource_history.go alerts.go cleanup_policy.go netconn.go
+    │   └── doc.go               # package documentation
+    ├── docker/                  # Engine API + compose CLI wrappers
+    │   ├── client.go            # DockerClient = System|Container|Image|Network|Volume|Events role interfaces
+    │   ├── service.go           # DockerService: UI actions as async tea.Cmd factories
+    │   ├── *_ext.go             # per-resource command groups
+    │   ├── volumes_archive_security.go   # tar-slip pre-flight for restore
+    │   └── types_v28_compat.go  # docker client v28 type aliases + stats wire structs
+    └── ui/                      # Bubble Tea terminal interface
+        ├── model.go model_state.go      # Model + embedded state structs
+        ├── update.go                    # message loop
+        ├── messages_{images,logs,containers,files,events,volumes,core}.go
+        ├── section_keys.go modal_keys.go modal_dispatch.go modal_view*.go
+        ├── images.go volumes.go compose.go  # tabbed workspaces
+        └── table_view.go layout.go styles.go resource_format.go
 ```
+
 
 ## Key Concepts
 

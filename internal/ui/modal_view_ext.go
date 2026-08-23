@@ -1,4 +1,5 @@
 // modal_view_ext.go — renderers for the Phase 1 modals.
+
 package ui
 
 import "dockerman/internal/domain"

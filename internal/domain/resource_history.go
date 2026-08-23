@@ -1,5 +1,6 @@
 // resource_history.go — bounded in-memory resource history plus
 // the aggregation helpers used by the sparkline dashboards.
+
 package domain
 
 import (

@@ -1,5 +1,6 @@
 // messages_containers.go — handlers for container-domain messages, moved
 // verbatim from Update's scattered cases into one group handler.
+
 package ui
 
 import (

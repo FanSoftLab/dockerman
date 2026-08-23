@@ -5,6 +5,7 @@
 // dumped raw. The kernel writes those tables as little-endian hex words, which
 // is unreadable in a UI: this file turns each row into a dotted-decimal
 // address, a named TCP state and (where known) a service name.
+
 package domain
 
 import (
