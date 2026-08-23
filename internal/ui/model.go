@@ -74,6 +74,15 @@ type Model struct {
 	PrefsState
 
 	err error
+
+	// footerCache memoizes the rendered footer. computeLayout runs on every
+	// sizing decision (sidebar, workspace, sections — 10 call sites) and each
+	// call used to re-render the full-width footer; profiling showed those
+	// ANSI width scans dominate a frame. Keyed by every input renderFooter
+	// reads so equality guarantees an identical string.
+	footerCache  string
+	footerCacheK footerCacheKey
+	alertsGen    int
 }
 
 func NewModel() *Model {
@@ -3235,28 +3244,64 @@ func (m *Model) sortIndicator() string {
 	return fmt.Sprintf(" | Sort: %s %s", colName, dir)
 }
 
+// footerCacheKey captures every input renderFooter depends on.
+type footerCacheKey struct {
+	status, opLabel string
+	// spinnerView is populated only while an operation animates; building it
+	// costs one tiny styled render, so it is skipped on idle frames.
+	spinnerView string
+	opRunning   bool
+	opTotal     int
+	opDone      int
+	width       int
+	// alertsGen bumps whenever activeAlerts is recomputed, so the cached
+	// footer never outlives an alert state change.
+	alertsGen int
+}
+
 func (m *Model) renderFooter() string {
+	key := footerCacheKey{
+		status:    m.statusNotification,
+		opRunning: m.opRunning,
+		opLabel:   m.opLabel,
+		opTotal:   m.opTotal,
+		opDone:    m.opDone,
+		width:     m.termWidth,
+	}
+	key.alertsGen = m.alertsGen
 	if m.opRunning {
+		key.spinnerView = m.opSpinner.View()
+	}
+	if key == m.footerCacheK && m.footerCache != "" {
+		return m.footerCache
+	}
+	out := m.buildFooter(key)
+	m.footerCacheK, m.footerCache = key, out
+	return out
+}
+
+func (m *Model) buildFooter(key footerCacheKey) string {
+	if key.opRunning {
 		var indicator string
-		if m.opTotal > 1 {
+		if key.opTotal > 1 {
 			indicator = m.renderStepBar()
 		} else {
-			indicator = m.opSpinner.View()
+			indicator = key.spinnerView
 		}
-		line := fmt.Sprintf("%s %s", indicator, m.opLabel)
-		if m.opTotal > 1 {
-			line += fmt.Sprintf(" (step %d/%d)", m.opDone+1, m.opTotal)
+		line := fmt.Sprintf("%s %s", indicator, key.opLabel)
+		if key.opTotal > 1 {
+			line += fmt.Sprintf(" (step %d/%d)", key.opDone+1, key.opTotal)
 		}
-		return m.styles.Footer.Width(m.termWidth - 2).Render(line)
+		return m.styles.Footer.Width(key.width - 2).Render(line)
 	}
 
-	status := m.statusNotification
+	status := key.status
 	if status == "" {
 		status = "Ready"
 	}
 
 	shortcuts := "[Tab] Focus | [1-8] domain.Section | [Alt+1..6] Tabs | [q] Quit"
-	footer := m.styles.Footer.Width(m.termWidth - 2).Render(fmt.Sprintf("%s%s | Status: %s", shortcuts, m.sortIndicator(), status))
+	footer := m.styles.Footer.Width(key.width - 2).Render(fmt.Sprintf("%s%s | Status: %s", shortcuts, m.sortIndicator(), status))
 	if banner := m.alertBanner(); banner != "" {
 		return banner + "\n" + footer
 	}

@@ -1,10 +1,11 @@
 package ui
 
-import "dockerman/internal/domain"
-
 import (
 	"fmt"
 	"testing"
+	"time"
+
+	"dockerman/internal/domain"
 )
 
 var benchContainers = func() []domain.ContainerItem {
@@ -68,4 +69,34 @@ func BenchmarkTruncateString(b *testing.B) {
 			_ = truncateString(long, 20)
 		}
 	})
+}
+
+// BenchmarkView measures a full-frame render on the Containers workspace:
+// table + details + resource history + footer carrying an alert banner. This
+// is the per-message hot path of the whole UI.
+func BenchmarkView(b *testing.B) {
+	m := newTestModel()
+	m.currentSection = domain.SectionContainers
+	m.currentTab = domain.TabDetails
+	m.containers = benchContainers
+	m.selectedIdx = 10
+	for i := range 60 {
+		m.containerHistory.Add(domain.ResourceSample{
+			Time: time.Unix(int64(1700000000+i*3), 0),
+			CPU:  float64(i%40) + 5,
+			Mem:  float64(20 + i%30),
+		})
+	}
+	m.activeStats = domain.ContainerRealtimeStats{
+		CPUPercent: 12.5, MemoryUsage: 256 << 20, MemoryLimit: 1024 << 20,
+		NetworkRx: 1 << 20, NetworkTx: 512 << 10,
+	}
+	m.statusNotification = "Ready"
+	m.activeAlerts = []domain.ResourceAlert{{
+		Label: "Disk", Message: "usage 91%", Level: domain.AlertWarn,
+	}}
+	b.ReportAllocs()
+	for b.Loop() {
+		_ = m.View()
+	}
 }

@@ -89,6 +89,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if time.Since(m.lastAlertEval) >= 10*time.Second {
 			m.lastAlertEval = time.Now()
 			m.activeAlerts = m.evaluateAlerts()
+			m.alertsGen++
 		}
 
 		cmds = append(cmds, m.tickEvery())
