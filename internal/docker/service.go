@@ -1034,7 +1034,9 @@ func (d *DockerService) SaveFileContentCmd(path, content string, isContainer boo
 		if !isContainer {
 			// Expand tilde (~) in path for local files
 			path = normalizeUserPath(path)
-			err := os.WriteFile(path, []byte(content), 0644)
+			// security: 0600 — saved files are frequently .env exports or
+			// other secret-bearing content; world-readable would leak them.
+			err := os.WriteFile(path, []byte(content), 0o600)
 			if err != nil {
 				return ActionResultMsg{Err: err}
 			}
@@ -1573,7 +1575,8 @@ func (d *DockerService) SaveContainerLogsToFileCmd(id, targetPath string) tea.Cm
 			return ActionResultMsg{Err: err}
 		}
 
-		file, err := os.Create(targetPath)
+		// security: 0600 — container logs can embed secrets printed by apps.
+		file, err := os.OpenFile(targetPath, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o600)
 		if err != nil {
 			return ActionResultMsg{Err: err}
 		}

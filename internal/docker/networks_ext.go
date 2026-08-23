@@ -196,7 +196,31 @@ func (d *DockerService) connectivityTargets(ctx context.Context, net types.Netwo
 // tcpProbeScript builds a portable TCP reachability one-liner. bash's /dev/tcp
 // is the roadmap's primary mechanism, but busybox `sh` lacks it, so nc and
 // wget are tried as well. Exit status 0 means "reachable".
+// validProbeHost restricts interpolated probe targets to IP/hostname
+// characters. Today callers pass Docker-inspected IPs or constants, but the
+// value reaches a shell inside a container — keep this guard so a future
+// caller can never turn it into command injection.
+// security: sh -c interpolation is safe here because validProbeHost() allows
+// only [A-Za-z0-9._:-] and rejects shell metacharacters.
+func validProbeHost(host string) bool {
+	if host == "" || len(host) > 253 {
+		return false
+	}
+	for _, r := range host {
+		switch {
+		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9':
+		case r == '.' || r == '_' || r == '-' || r == ':':
+		default:
+			return false
+		}
+	}
+	return true
+}
+
 func TcpProbeScript(ip string, port int) string {
+	if !validProbeHost(ip) {
+		return "false # invalid probe target"
+	}
 	return fmt.Sprintf(
 		"if command -v nc >/dev/null 2>&1; then nc -z -w 3 %[1]s %[2]d; "+
 			"elif command -v bash >/dev/null 2>&1; then bash -c 'exec 3<>/dev/tcp/%[1]s/%[2]d' 2>/dev/null; "+
@@ -207,6 +231,9 @@ func TcpProbeScript(ip string, port int) string {
 // pingProbeScript checks L3 reachability, falling back to a TCP probe when the
 // image has no ping (or lacks NET_RAW).
 func pingProbeScript(ip string) string {
+	if !validProbeHost(ip) {
+		return "false # invalid probe target"
+	}
 	return fmt.Sprintf("if command -v ping >/dev/null 2>&1; then ping -c 1 -W 3 %[1]s >/dev/null 2>&1; else %[2]s; fi",
 		ip, TcpProbeScript(ip, 53))
 }

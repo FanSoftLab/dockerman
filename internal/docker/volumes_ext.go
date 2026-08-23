@@ -547,6 +547,12 @@ func (d *DockerService) VolumeRestoreCmd(volumeName, hostSrc string) tea.Cmd {
 		}
 		hostDir := filepath.Dir(hostSrc)
 		base := filepath.Base(hostSrc)
+		// security: extraction runs inside an ephemeral container, so ".."
+		// components cannot reach the host; a crafted archive could still use
+		// symlinks to write into the /backup mount (host dir). Accepted here:
+		// the operator supplies their own archive and already holds
+		// docker-group privileges. Revisit if restore ever consumes
+		// third-party archives.
 		out, err := volumeTarHelper(ctx, volumeName, hostDir,
 			fmt.Sprintf("rm -rf /data/* /data/.[!.]* 2>/dev/null; tar xzf /backup/%s -C /data", ShellQuote(base)))
 		if err != nil {

@@ -160,7 +160,9 @@ func (d *DockerService) ContainerExportCmd(id, path string) tea.Cmd {
 			wd, _ := os.Getwd()
 			path = filepath.Join(wd, path)
 		}
-		f, err := os.Create(path)
+		// security: 0600 — a container filesystem snapshot may contain
+		// credentials from the image or runtime environment.
+		f, err := os.OpenFile(path, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o600)
 		if err != nil {
 			return ContainerActionMsg{Action: "export", Err: err}
 		}
