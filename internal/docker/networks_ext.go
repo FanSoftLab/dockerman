@@ -6,13 +6,13 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"github.com/docker/docker/api/types/network"
 	"os/exec"
 	"sort"
 	"strings"
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
-	"github.com/docker/docker/api/types"
 )
 
 // ConnectivityMsg carries the results of a network connectivity probe.
@@ -46,7 +46,7 @@ func (d *DockerService) NetworkConnectivityCmd(networkName, srcContainer string)
 		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 		defer cancel()
 
-		net, err := d.cli.NetworkInspect(ctx, networkName, types.NetworkInspectOptions{})
+		net, err := d.cli.NetworkInspect(ctx, networkName, NetworkInspectOptions{})
 		if err != nil {
 			return ConnectivityMsg{Network: networkName, Err: fmt.Errorf("failed to inspect network %s: %w", networkName, err)}
 		}
@@ -144,7 +144,7 @@ func (d *DockerService) NetworkConnectivityCmd(networkName, srcContainer string)
 
 // connectivityTargets resolves every container attached to the network to a
 // name, IP and the set of ports worth probing.
-func (d *DockerService) connectivityTargets(ctx context.Context, net types.NetworkResource, networkName string) []connTarget {
+func (d *DockerService) connectivityTargets(ctx context.Context, net network.Inspect, networkName string) []connTarget {
 	var targets []connTarget
 	for id := range net.Containers {
 		c, cerr := d.cli.ContainerInspect(ctx, id)

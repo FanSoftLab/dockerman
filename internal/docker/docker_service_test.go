@@ -4,10 +4,11 @@ import "dockerman/internal/domain"
 
 import (
 	"context"
+	"github.com/docker/docker/api/types"
+	"github.com/docker/docker/client"
 	"io"
 	"testing"
 
-	"github.com/docker/docker/api/types"
 	"github.com/docker/docker/api/types/container"
 	"github.com/docker/docker/api/types/events"
 	"github.com/docker/docker/api/types/filters"
@@ -30,19 +31,19 @@ func (m *MockDockerClient) Info(ctx context.Context) (system.Info, error) {
 	return args.Get(0).(system.Info), args.Error(1)
 }
 
-func (m *MockDockerClient) ContainerList(ctx context.Context, options container.ListOptions) ([]types.Container, error) {
+func (m *MockDockerClient) ContainerList(ctx context.Context, options container.ListOptions) ([]container.Summary, error) {
 	args := m.Called(ctx, options)
-	return args.Get(0).([]types.Container), args.Error(1)
+	return args.Get(0).([]container.Summary), args.Error(1)
 }
 
-func (m *MockDockerClient) ImageList(ctx context.Context, options types.ImageListOptions) ([]image.Summary, error) {
+func (m *MockDockerClient) ImageList(ctx context.Context, options ImageListOptions) ([]image.Summary, error) {
 	args := m.Called(ctx, options)
 	return args.Get(0).([]image.Summary), args.Error(1)
 }
 
-func (m *MockDockerClient) NetworkList(ctx context.Context, options types.NetworkListOptions) ([]types.NetworkResource, error) {
+func (m *MockDockerClient) NetworkList(ctx context.Context, options NetworkListOptions) ([]network.Summary, error) {
 	args := m.Called(ctx, options)
-	return args.Get(0).([]types.NetworkResource), args.Error(1)
+	return args.Get(0).([]network.Summary), args.Error(1)
 }
 
 func (m *MockDockerClient) VolumeList(ctx context.Context, options volume.ListOptions) (volume.ListResponse, error) {
@@ -55,9 +56,9 @@ func (m *MockDockerClient) ContainerLogs(ctx context.Context, containerID string
 	return args.Get(0).(io.ReadCloser), args.Error(1)
 }
 
-func (m *MockDockerClient) ContainerStatsOneShot(ctx context.Context, containerID string) (types.ContainerStats, error) {
+func (m *MockDockerClient) ContainerStatsOneShot(ctx context.Context, containerID string) (container.StatsResponseReader, error) {
 	args := m.Called(ctx, containerID)
-	return args.Get(0).(types.ContainerStats), args.Error(1)
+	return args.Get(0).(container.StatsResponseReader), args.Error(1)
 }
 
 func (m *MockDockerClient) ContainerTop(ctx context.Context, containerID string, args []string) (container.ContainerTopOKBody, error) {
@@ -65,17 +66,17 @@ func (m *MockDockerClient) ContainerTop(ctx context.Context, containerID string,
 	return ma.Get(0).(container.ContainerTopOKBody), ma.Error(1)
 }
 
-func (m *MockDockerClient) ContainerExecCreate(ctx context.Context, containerID string, config types.ExecConfig) (types.IDResponse, error) {
+func (m *MockDockerClient) ContainerExecCreate(ctx context.Context, containerID string, config ExecConfig) (types.IDResponse, error) {
 	args := m.Called(ctx, containerID, config)
 	return args.Get(0).(types.IDResponse), args.Error(1)
 }
 
-func (m *MockDockerClient) ContainerExecStart(ctx context.Context, execID string, check types.ExecStartCheck) error {
+func (m *MockDockerClient) ContainerExecStart(ctx context.Context, execID string, check ExecStartCheck) error {
 	args := m.Called(ctx, execID, check)
 	return args.Error(1)
 }
 
-func (m *MockDockerClient) ContainerExecAttach(ctx context.Context, execID string, config types.ExecStartCheck) (types.HijackedResponse, error) {
+func (m *MockDockerClient) ContainerExecAttach(ctx context.Context, execID string, config ExecStartCheck) (types.HijackedResponse, error) {
 	args := m.Called(ctx, execID, config)
 	return args.Get(0).(types.HijackedResponse), args.Error(1)
 }
@@ -90,7 +91,7 @@ func (m *MockDockerClient) ContainerRemove(ctx context.Context, containerID stri
 	return args.Error(1)
 }
 
-func (m *MockDockerClient) ImageRemove(ctx context.Context, imageID string, options types.ImageRemoveOptions) ([]image.DeleteResponse, error) {
+func (m *MockDockerClient) ImageRemove(ctx context.Context, imageID string, options ImageRemoveOptions) ([]image.DeleteResponse, error) {
 	args := m.Called(ctx, imageID, options)
 	return args.Get(0).([]image.DeleteResponse), args.Error(1)
 }
@@ -100,27 +101,27 @@ func (m *MockDockerClient) VolumeRemove(ctx context.Context, volumeID string, fo
 	return args.Error(1)
 }
 
-func (m *MockDockerClient) ContainersPrune(ctx context.Context, pruneFilters filters.Args) (types.ContainersPruneReport, error) {
+func (m *MockDockerClient) ContainersPrune(ctx context.Context, pruneFilters filters.Args) (ContainersPruneReport, error) {
 	args := m.Called(ctx, pruneFilters)
-	return args.Get(0).(types.ContainersPruneReport), args.Error(1)
+	return args.Get(0).(ContainersPruneReport), args.Error(1)
 }
 
-func (m *MockDockerClient) NetworksPrune(ctx context.Context, pruneFilters filters.Args) (types.NetworksPruneReport, error) {
+func (m *MockDockerClient) NetworksPrune(ctx context.Context, pruneFilters filters.Args) (NetworksPruneReport, error) {
 	args := m.Called(ctx, pruneFilters)
-	return args.Get(0).(types.NetworksPruneReport), args.Error(1)
+	return args.Get(0).(NetworksPruneReport), args.Error(1)
 }
 
-func (m *MockDockerClient) VolumesPrune(ctx context.Context, pruneFilters filters.Args) (types.VolumesPruneReport, error) {
+func (m *MockDockerClient) VolumesPrune(ctx context.Context, pruneFilters filters.Args) (VolumesPruneReport, error) {
 	args := m.Called(ctx, pruneFilters)
-	return args.Get(0).(types.VolumesPruneReport), args.Error(1)
+	return args.Get(0).(VolumesPruneReport), args.Error(1)
 }
 
-func (m *MockDockerClient) ImagesPrune(ctx context.Context, pruneFilters filters.Args) (types.ImagesPruneReport, error) {
+func (m *MockDockerClient) ImagesPrune(ctx context.Context, pruneFilters filters.Args) (ImagesPruneReport, error) {
 	args := m.Called(ctx, pruneFilters)
-	return args.Get(0).(types.ImagesPruneReport), args.Error(1)
+	return args.Get(0).(ImagesPruneReport), args.Error(1)
 }
 
-func (m *MockDockerClient) ImagePull(ctx context.Context, imageID string, options types.ImagePullOptions) (io.ReadCloser, error) {
+func (m *MockDockerClient) ImagePull(ctx context.Context, imageID string, options ImagePullOptions) (io.ReadCloser, error) {
 	args := m.Called(ctx, imageID, options)
 	return args.Get(0).(io.ReadCloser), args.Error(1)
 }
@@ -145,9 +146,9 @@ func (m *MockDockerClient) ContainerRestart(ctx context.Context, containerID str
 	return args.Error(1)
 }
 
-func (m *MockDockerClient) NetworkCreate(ctx context.Context, name string, options types.NetworkCreate) (types.NetworkCreateResponse, error) {
+func (m *MockDockerClient) NetworkCreate(ctx context.Context, name string, options NetworkCreate) (NetworkCreateResponse, error) {
 	args := m.Called(ctx, name, options)
-	return args.Get(0).(types.NetworkCreateResponse), args.Error(1)
+	return args.Get(0).(NetworkCreateResponse), args.Error(1)
 }
 
 func (m *MockDockerClient) VolumeCreate(ctx context.Context, options volume.CreateOptions) (volume.Volume, error) {
@@ -155,12 +156,12 @@ func (m *MockDockerClient) VolumeCreate(ctx context.Context, options volume.Crea
 	return args.Get(0).(volume.Volume), args.Error(1)
 }
 
-func (m *MockDockerClient) CopyFromContainer(ctx context.Context, containerID, srcPath string) (io.ReadCloser, types.ContainerPathStat, error) {
+func (m *MockDockerClient) CopyFromContainer(ctx context.Context, containerID, srcPath string) (io.ReadCloser, ContainerPathStat, error) {
 	args := m.Called(ctx, containerID, srcPath)
-	return args.Get(0).(io.ReadCloser), args.Get(1).(types.ContainerPathStat), args.Error(2)
+	return args.Get(0).(io.ReadCloser), args.Get(1).(ContainerPathStat), args.Error(2)
 }
 
-func (m *MockDockerClient) CopyToContainer(ctx context.Context, containerID, path string, content io.Reader, options types.CopyToContainerOptions) error {
+func (m *MockDockerClient) CopyToContainer(ctx context.Context, containerID, path string, content io.Reader, options CopyToContainerOptions) error {
 	args := m.Called(ctx, containerID, path, content, options)
 	return args.Error(1)
 }
@@ -175,9 +176,9 @@ func (m *MockDockerClient) ImageInspectWithRaw(ctx context.Context, imageID stri
 	return args.Get(0).(types.ImageInspect), args.Get(1).([]byte), args.Error(2)
 }
 
-func (m *MockDockerClient) NetworkInspect(ctx context.Context, networkID string, options types.NetworkInspectOptions) (types.NetworkResource, error) {
+func (m *MockDockerClient) NetworkInspect(ctx context.Context, networkID string, options NetworkInspectOptions) (network.Inspect, error) {
 	args := m.Called(ctx, networkID, options)
-	return args.Get(0).(types.NetworkResource), args.Error(1)
+	return args.Get(0).(network.Inspect), args.Error(1)
 }
 
 func (m *MockDockerClient) VolumeInspect(ctx context.Context, volumeID string) (volume.Volume, error) {
@@ -202,7 +203,7 @@ func (m *MockDockerClient) ContainerExport(ctx context.Context, containerID stri
 	return nil, nil
 }
 
-func (m *MockDockerClient) ImageHistory(ctx context.Context, imageID string) ([]image.HistoryResponseItem, error) {
+func (m *MockDockerClient) ImageHistory(ctx context.Context, imageID string, ops ...client.ImageHistoryOption) ([]image.HistoryResponseItem, error) {
 	return nil, nil
 }
 
@@ -210,11 +211,11 @@ func (m *MockDockerClient) ImageTag(ctx context.Context, source, target string) 
 	return nil
 }
 
-func (m *MockDockerClient) ImageSearch(ctx context.Context, term string, options types.ImageSearchOptions) ([]registry.SearchResult, error) {
+func (m *MockDockerClient) ImageSearch(ctx context.Context, term string, options ImageSearchOptions) ([]registry.SearchResult, error) {
 	return nil, nil
 }
 
-func (m *MockDockerClient) Events(ctx context.Context, options types.EventsOptions) (<-chan events.Message, <-chan error) {
+func (m *MockDockerClient) Events(ctx context.Context, options EventsOptions) (<-chan events.Message, <-chan error) {
 	return make(chan events.Message), make(chan error, 1)
 }
 

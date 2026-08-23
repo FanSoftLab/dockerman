@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/docker/docker/api/types"
 	"io"
 	"os"
 	"os/exec"
@@ -22,7 +23,6 @@ import (
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
-	"github.com/docker/docker/api/types"
 	"github.com/docker/docker/api/types/container"
 	"github.com/docker/docker/api/types/filters"
 	"github.com/docker/docker/api/types/network"
@@ -280,7 +280,7 @@ func readProcMemInfo() (totalKB, availKB uint64, err error) {
 	return totalKB, availKB, nil
 }
 
-func countComposeStacks(containers []types.Container) int {
+func countComposeStacks(containers []container.Summary) int {
 	projects := make(map[string]bool)
 	for _, c := range containers {
 		if p, ok := c.Labels["com.docker.compose.project"]; ok && p != "" {
@@ -359,7 +359,7 @@ func (d *DockerService) FetchImagesCmd() tea.Cmd {
 		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 		defer cancel()
 
-		imagesList, err := d.cli.ImageList(ctx, types.ImageListOptions{All: true})
+		imagesList, err := d.cli.ImageList(ctx, ImageListOptions{All: true})
 		if err != nil {
 			return ImagesLoadedMsg{Err: fmt.Errorf("failed to list images: %w. Is Docker daemon running and accessible?", err)}
 		}
@@ -396,7 +396,7 @@ func (d *DockerService) FetchNetworksCmd() tea.Cmd {
 		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 		defer cancel()
 
-		nets, err := d.cli.NetworkList(ctx, types.NetworkListOptions{})
+		nets, err := d.cli.NetworkList(ctx, NetworkListOptions{})
 		if err != nil {
 			return NetworksLoadedMsg{Err: fmt.Errorf("failed to list networks: %w. Is Docker daemon running and accessible?", err)}
 		}
@@ -659,7 +659,7 @@ func (d *DockerService) FetchContainerStatsCmd(id string) tea.Cmd {
 		}
 		defer closeWithLog(stats.Body)
 
-		var v types.StatsJSON
+		var v StatsJSON
 		if err := json.NewDecoder(stats.Body).Decode(&v); err != nil {
 			return ContainerStatsLoadedMsg{ContainerID: id, Err: err}
 		}
@@ -717,7 +717,7 @@ func (d *DockerService) FetchAllContainerStatsCmd() tea.Cmd {
 			}
 			defer closeWithLog(stats.Body)
 
-			var v types.StatsJSON
+			var v StatsJSON
 			if err := json.NewDecoder(stats.Body).Decode(&v); err != nil {
 				continue
 			}
@@ -855,7 +855,7 @@ func (d *DockerService) listContainerDir(ctx context.Context, id, path string) (
 	// The path is passed as a single argument after `--` so it can never be
 	// split into multiple arguments or injected into the command (no /bin/sh
 	// is involved).
-	execConfig := types.ExecConfig{
+	execConfig := ExecConfig{
 		User:         "0",
 		Cmd:          []string{"ls", "-lap", "--", path},
 		AttachStdout: true,
@@ -866,7 +866,7 @@ func (d *DockerService) listContainerDir(ctx context.Context, id, path string) (
 		return nil, err
 	}
 
-	resp, err := d.cli.ContainerExecAttach(ctx, execID.ID, types.ExecStartCheck{})
+	resp, err := d.cli.ContainerExecAttach(ctx, execID.ID, ExecStartCheck{})
 	if err != nil {
 		return nil, err
 	}
@@ -1063,7 +1063,7 @@ func (d *DockerService) SaveFileContentCmd(path, content string, isContainer boo
 		_ = tw.Close()
 
 		destDir := filepath.Dir(path)
-		err := d.cli.CopyToContainer(ctx, containerID, destDir, &buf, types.CopyToContainerOptions{})
+		err := d.cli.CopyToContainer(ctx, containerID, destDir, &buf, CopyToContainerOptions{})
 		if err != nil {
 			return ActionResultMsg{Err: err}
 		}
@@ -1131,7 +1131,7 @@ func (d *DockerService) UploadToContainerCmd(containerID, localPath, targetDir s
 			}
 		}()
 
-		err = d.cli.CopyToContainer(ctx, containerID, targetDir, pr, types.CopyToContainerOptions{})
+		err = d.cli.CopyToContainer(ctx, containerID, targetDir, pr, CopyToContainerOptions{})
 		if err != nil {
 			return ActionResultMsg{Err: err}
 		}
@@ -1220,7 +1220,7 @@ func (d *DockerService) DeleteContainerPathCmd(containerID, path string) tea.Cmd
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 
-		execConfig := types.ExecConfig{
+		execConfig := ExecConfig{
 			Cmd: []string{"rm", "-rf", path},
 		}
 
@@ -1229,7 +1229,7 @@ func (d *DockerService) DeleteContainerPathCmd(containerID, path string) tea.Cmd
 			return ActionResultMsg{Err: err}
 		}
 
-		err = d.cli.ContainerExecStart(ctx, execID.ID, types.ExecStartCheck{})
+		err = d.cli.ContainerExecStart(ctx, execID.ID, ExecStartCheck{})
 		if err != nil {
 			return ActionResultMsg{Err: err}
 		}
@@ -1247,7 +1247,7 @@ func (d *DockerService) RenameContainerPathCmd(containerID, oldPath, newName str
 		defer cancel()
 
 		newPath := filepath.Join(filepath.Dir(oldPath), newName)
-		execConfig := types.ExecConfig{
+		execConfig := ExecConfig{
 			Cmd: []string{"mv", "--", oldPath, newPath},
 		}
 
@@ -1256,7 +1256,7 @@ func (d *DockerService) RenameContainerPathCmd(containerID, oldPath, newName str
 			return ActionResultMsg{Err: err}
 		}
 
-		err = d.cli.ContainerExecStart(ctx, execID.ID, types.ExecStartCheck{})
+		err = d.cli.ContainerExecStart(ctx, execID.ID, ExecStartCheck{})
 		if err != nil {
 			return ActionResultMsg{Err: err}
 		}
@@ -1270,7 +1270,7 @@ func (d *DockerService) KillContainerProcessCmd(containerID, pid string) tea.Cmd
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 
-		execConfig := types.ExecConfig{
+		execConfig := ExecConfig{
 			Cmd: []string{"kill", "-9", pid},
 		}
 
@@ -1279,7 +1279,7 @@ func (d *DockerService) KillContainerProcessCmd(containerID, pid string) tea.Cmd
 			return ActionResultMsg{Err: err}
 		}
 
-		_ = d.cli.ContainerExecStart(ctx, execID.ID, types.ExecStartCheck{})
+		_ = d.cli.ContainerExecStart(ctx, execID.ID, ExecStartCheck{})
 		return ActionResultMsg{Message: "Sent SIGKILL to PID " + pid}
 	}
 }
@@ -1345,7 +1345,7 @@ func (d *DockerService) RemoveImageCmd(id string) tea.Cmd {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
 
-		_, err := d.cli.ImageRemove(ctx, id, types.ImageRemoveOptions{Force: true})
+		_, err := d.cli.ImageRemove(ctx, id, ImageRemoveOptions{Force: true})
 		if err != nil {
 			return ActionResultMsg{Err: err}
 		}
@@ -1429,7 +1429,7 @@ func (d *DockerService) CreateNetworkCmd(form domain.CreateNetworkForm) tea.Cmd 
 			}
 		}
 
-		resp, err := d.cli.NetworkCreate(ctx, form.Name, types.NetworkCreate{
+		resp, err := d.cli.NetworkCreate(ctx, form.Name, NetworkCreate{
 			Driver: form.Driver,
 			IPAM:   ipam,
 		})
@@ -1523,7 +1523,7 @@ func (d *DockerService) PullImageCmd(form domain.PullImageForm) tea.Cmd {
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 		defer cancel()
 
-		reader, err := d.cli.ImagePull(ctx, form.ImageName, types.ImagePullOptions{})
+		reader, err := d.cli.ImagePull(ctx, form.ImageName, ImagePullOptions{})
 		if err != nil {
 			return ActionResultMsg{Err: err}
 		}
@@ -1875,7 +1875,7 @@ func (d *DockerService) InspectObjectCmd(title, objType, id string) tea.Cmd {
 		case "image":
 			raw, _, err = d.cli.ImageInspectWithRaw(ctx, id)
 		case "network":
-			raw, err = d.cli.NetworkInspect(ctx, id, types.NetworkInspectOptions{})
+			raw, err = d.cli.NetworkInspect(ctx, id, NetworkInspectOptions{})
 		case "volume":
 			raw, err = d.cli.VolumeInspect(ctx, id)
 		}
@@ -1937,7 +1937,7 @@ func (d *DockerService) FetchContainersStatsCmd(ids []string) tea.Cmd {
 			}
 			defer closeWithLog(stats.Body)
 
-			var v types.StatsJSON
+			var v StatsJSON
 			if err := json.NewDecoder(stats.Body).Decode(&v); err != nil {
 				continue
 			}

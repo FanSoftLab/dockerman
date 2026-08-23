@@ -5,13 +5,13 @@ import "dockerman/internal/domain"
 import (
 	"context"
 	"fmt"
+	"github.com/docker/docker/api/types"
 	"os/exec"
 	"strconv"
 	"strings"
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
-	"github.com/docker/docker/api/types"
 	"github.com/docker/docker/api/types/container"
 	"github.com/docker/docker/api/types/volume"
 )
@@ -256,9 +256,9 @@ func (d *DockerService) GenerateDiagnosticReportCmd(recentEvents []domain.Docker
 				running++
 			}
 		}
-		images, _ := d.cli.ImageList(ctx, types.ImageListOptions{All: true})
+		images, _ := d.cli.ImageList(ctx, ImageListOptions{All: true})
 		report.Counts.Images = len(images)
-		nets, _ := d.cli.NetworkList(ctx, types.NetworkListOptions{})
+		nets, _ := d.cli.NetworkList(ctx, NetworkListOptions{})
 		report.Counts.Networks = len(nets)
 
 		var volItems []domain.VolumeItem

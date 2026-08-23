@@ -12,7 +12,6 @@ import (
 	"time"
 
 	"github.com/charmbracelet/bubbletea"
-	"github.com/docker/docker/api/types"
 	"github.com/docker/docker/api/types/container"
 	"github.com/docker/docker/api/types/filters"
 )
@@ -216,7 +215,7 @@ func (d *DockerService) ImageSearchCmd(term string) tea.Cmd {
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
 
-		found, err := d.cli.ImageSearch(ctx, term, types.ImageSearchOptions{Limit: 25})
+		found, err := d.cli.ImageSearch(ctx, term, ImageSearchOptions{Limit: 25})
 		if err != nil {
 			// Some daemons reject anonymous search; the CLI handles the registry
 			// handshake (and any stored credentials) itself.
@@ -290,7 +289,7 @@ func (d *DockerService) ImageUpdateCmd(imageID string) tea.Cmd {
 		if repo == "" {
 			return ImageUpdateMsg{Err: fmt.Errorf("cannot determine repository for image %s (untagged)", imageID)}
 		}
-		reader, err := d.cli.ImagePull(ctx, repo, types.ImagePullOptions{})
+		reader, err := d.cli.ImagePull(ctx, repo, ImagePullOptions{})
 		if err != nil {
 			return ImageUpdateMsg{Err: err}
 		}

@@ -22,7 +22,6 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 
-	"github.com/docker/docker/api/types"
 	"github.com/docker/docker/api/types/filters"
 )
 
@@ -3266,7 +3265,7 @@ func (m *Model) renderFooter() string {
 
 // buildEventsOptions converts the current event filter selections into a
 // docker events filter set.
-func (m *Model) buildEventsOptions() types.EventsOptions {
+func (m *Model) buildEventsOptions() docker.EventsOptions {
 	args := filters.NewArgs()
 	f := m.eventFilterOpts
 	if f.Container != "" {
@@ -3287,7 +3286,7 @@ func (m *Model) buildEventsOptions() types.EventsOptions {
 	if f.Type != "" {
 		args.Add("type", f.Type)
 	}
-	return types.EventsOptions{Filters: args}
+	return docker.EventsOptions{Filters: args}
 }
 
 func (m *Model) stopEventStream() {

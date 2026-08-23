@@ -7,7 +7,6 @@ import (
 	"time"
 
 	"github.com/charmbracelet/bubbletea"
-	"github.com/docker/docker/api/types"
 )
 
 // EventsStreamStartedMsg is emitted when the event stream opens; it hands the
@@ -33,7 +32,7 @@ type EventsStreamChunkMsg struct {
 // channel, mirroring the log-streaming lifecycle (context-cancellable via
 // stopCh, deduplicated so no goroutine leaks). Filters is an optional
 // filters.Args built from the events filter modal.
-func (d *DockerService) StreamEventsCmd(stopCh <-chan struct{}, gen int, f types.EventsOptions) tea.Cmd {
+func (d *DockerService) StreamEventsCmd(stopCh <-chan struct{}, gen int, f EventsOptions) tea.Cmd {
 	return func() tea.Msg {
 		if err := d.ensureClient(); err != nil {
 			return EventsStreamChunkMsg{Gen: gen, Err: err}

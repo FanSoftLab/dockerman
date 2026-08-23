@@ -5,6 +5,7 @@ import "dockerman/internal/domain"
 import (
 	"context"
 	"fmt"
+	"github.com/docker/docker/api/types"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -13,7 +14,6 @@ import (
 	"time"
 
 	"github.com/charmbracelet/bubbletea"
-	"github.com/docker/docker/api/types"
 	"gopkg.in/yaml.v3"
 )
 

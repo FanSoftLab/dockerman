@@ -14,7 +14,6 @@ import (
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
-	"github.com/docker/docker/api/types"
 	"github.com/docker/go-units"
 )
 
@@ -45,7 +44,7 @@ func sanitizeDockerLogs(data []byte) string {
 
 var logTimeRe = regexp.MustCompile(`^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d+Z?)\s*(.*)$`)
 
-func calculateCPUPercentUnix(v *types.StatsJSON) float64 {
+func calculateCPUPercentUnix(v *StatsJSON) float64 {
 	var (
 		cpuPercent  = 0.0
 		cpuDelta    = float64(v.CPUStats.CPUUsage.TotalUsage) - float64(v.PreCPUStats.CPUUsage.TotalUsage)
@@ -66,7 +65,7 @@ func calculateCPUPercentUnix(v *types.StatsJSON) float64 {
 	return cpuPercent
 }
 
-func calculateBlockIO(v *types.StatsJSON) (read, write uint64) {
+func calculateBlockIO(v *StatsJSON) (read, write uint64) {
 	for _, entry := range v.BlkioStats.IoServiceBytesRecursive {
 		switch entry.Op {
 		case "Read":

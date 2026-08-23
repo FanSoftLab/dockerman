@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/docker/docker/api/types/container"
 	"io"
 	"os"
 	"os/exec"
@@ -17,7 +18,6 @@ import (
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
-	"github.com/docker/docker/api/types"
 	"github.com/docker/docker/api/types/volume"
 )
 
@@ -46,7 +46,7 @@ type VolumeExportMsg struct {
 // orphan. Sizes come from a host `du -sb` on the mountpoint, measured
 // concurrently with a short per-volume timeout so a slow/denied path cannot
 // stall the list.
-func BuildVolumeItems(vols []*volume.Volume, containers []types.Container) []domain.VolumeItem {
+func BuildVolumeItems(vols []*volume.Volume, containers []container.Summary) []domain.VolumeItem {
 	usedBy := map[string][]string{}
 	lastUsed := map[string]time.Time{}
 	for _, c := range containers {

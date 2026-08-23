@@ -8,7 +8,6 @@ import (
 	"time"
 
 	"github.com/charmbracelet/bubbletea"
-	"github.com/docker/docker/api/types"
 	"github.com/docker/docker/api/types/container"
 	"github.com/docker/docker/api/types/filters"
 	"github.com/docker/docker/api/types/volume"
@@ -21,7 +20,7 @@ func (d *DockerService) UpdateAllImagesCmd() tea.Cmd {
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 		defer cancel()
-		images, err := d.cli.ImageList(ctx, types.ImageListOptions{All: true})
+		images, err := d.cli.ImageList(ctx, ImageListOptions{All: true})
 		if err != nil {
 			return ActionResultMsg{Err: err}
 		}
@@ -151,7 +150,7 @@ func (d *DockerService) PruneOrphanVolumesCmd() tea.Cmd {
 
 // pullImageRef pulls a single image reference, discarding the stream.
 func pullImageRef(ctx context.Context, d *DockerService, ref string) error {
-	rc, err := d.cli.ImagePull(ctx, ref, types.ImagePullOptions{})
+	rc, err := d.cli.ImagePull(ctx, ref, ImagePullOptions{})
 	if err != nil {
 		return err
 	}
