@@ -10,6 +10,9 @@ import (
 	"time"
 )
 
+// AppVersion is the user-facing application version shown in the UI header.
+const AppVersion = "1.2"
+
 type Section int
 
 const (

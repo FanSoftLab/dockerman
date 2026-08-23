@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/lipgloss"
 
 	"dockerman/internal/docker"
 	"dockerman/internal/domain"
@@ -152,5 +153,42 @@ func TestSystemUpDownSelectsAction(t *testing.T) {
 	m.Update(tea.KeyMsg{Type: tea.KeyPgDown})
 	if m.systemScroll == beforeScroll {
 		t.Error("PgDn must still scroll the System page")
+	}
+}
+
+// TestFooterCollapsesMultiLineStatus verifies the cleanup-output regression:
+// an action result whose message embeds raw multi-line CLI output (the
+// build-cache table with a Total line) must render as a single footer line,
+// never as extra styled rows below the frame.
+func TestFooterCollapsesMultiLineStatus(t *testing.T) {
+	m := NewModel()
+	m.termWidth, m.termHeight = 120, 40
+	// Events has no sort state, so the footer prefix (and thus the status
+	// truncation point) is deterministic regardless of restored prefs.
+	m.currentSection = domain.SectionEvents
+
+	pruneOutput := "ID\tRECLAIMABLE\tSIZE\tLAST ACCESSED\np7yfp76*\ttrue\t1.135MB\t2 minutes ago\nTotal:\t1.074GB"
+	msg := docker.ActionResultMsg{Message: "Buildx source cache pruned (git, local context preserved; exec.cachemount kept)\n" + pruneOutput}
+	if stop, _ := m.handleCoreMessages(msg); stop {
+		t.Fatal("ActionResultMsg must not short-circuit")
+	}
+
+	footer := m.renderFooter()
+	if strings.Contains(footer, "\n") && !strings.Contains(footer, "ALERT:") {
+		t.Errorf("footer must stay one line without a banner, got %d lines", strings.Count(footer, "\n")+1)
+	}
+	if lipgloss.Height(footer) != 1 {
+		t.Errorf("footer height = %d, want 1", lipgloss.Height(footer))
+	}
+	if !strings.Contains(footer, "pruned") || strings.Contains(footer, "RECLAIMABLE") {
+		t.Errorf("footer must carry the summary and drop the raw table, got: %q", footer)
+	}
+}
+
+// singleLineStatus unit coverage.
+func TestSingleLineStatusNormalizes(t *testing.T) {
+	got := singleLineStatus("a\tb\nc\r\nd   e")
+	if got != "a b c d e" {
+		t.Errorf("singleLineStatus = %q", got)
 	}
 }

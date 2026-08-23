@@ -12,7 +12,7 @@ A terminal-based Docker management application (TUI) built with Bubble Tea. Mana
 
 ```
 ┌─────────────────────────────────────────────────────────────────────────────┐
-│ DOCKERMAN 1.0  |  Host: my-host  |  Engine: 25.0.6  |  ● Connected          │
+│ DOCKERMAN 1.2  |  Host: my-host  |  Engine: 25.0.6  |  ● Connected          │
 ├──────────────────┬──────────────────────────────────────────────────────────┤
 │ > [1]            ││  Details  Logs  Top  Env  Files  Diagnostics            │
 │ Containers (3)   ││  ████████░░░░░░░░░░░░░░░░░░░░ 45.2%  avg: 23.1%          │

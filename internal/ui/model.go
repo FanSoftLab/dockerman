@@ -2622,7 +2622,7 @@ func (m *Model) renderHeader() string {
 		connPlain = "○ Disconnected"
 	}
 
-	const headLabel = "DOCKERMAN 1.0  |  Host: "
+	const headLabel = "DOCKERMAN " + domain.AppVersion + "  |  Host: "
 	const midLabel = "  |  Engine: "
 	const tailLabel = "  |  "
 	const actPrefix = "  |  Active: "
@@ -3389,6 +3389,19 @@ func (m *Model) renderFooter() string {
 	return out
 }
 
+// singleLineStatus collapses a status message onto one line: newlines,
+// carriage returns and tabs become spaces and runs of blanks are squeezed.
+func singleLineStatus(s string) string {
+	s = strings.ReplaceAll(s, "\r\n", " ")
+	s = strings.ReplaceAll(s, "\n", " ")
+	s = strings.ReplaceAll(s, "\r", " ")
+	s = strings.ReplaceAll(s, "\t", " ")
+	if strings.Contains(s, "  ") {
+		s = strings.Join(strings.Fields(s), " ")
+	}
+	return strings.TrimSpace(s)
+}
+
 func (m *Model) buildFooter(key footerCacheKey) string {
 	if key.opRunning {
 		var indicator string
@@ -3408,8 +3421,20 @@ func (m *Model) buildFooter(key footerCacheKey) string {
 	if status == "" {
 		status = "Ready"
 	}
-
 	shortcuts := "[Tab] Focus | [1-8] domain.Section | [Alt+1..6] Tabs | [q] Quit"
+	// A multi-line or tabbed status (e.g. raw CLI output embedded in an action
+	// message) would render as extra footer lines in the footer style and
+	// break the frame geometry — collapse it to one line sized to the real
+	// footer width so the wrap can never produce a second row. The Footer
+	// style carries horizontal padding that counts toward its Width, so the
+	// text budget is width minus the outer box (2) and the padding (2).
+	prefix := fmt.Sprintf("%s%s | Status: ", shortcuts, m.sortIndicator())
+	budget := key.width - 4 - lipgloss.Width(prefix)
+	if budget < 20 {
+		budget = 20
+	}
+	status = truncateString(singleLineStatus(status), budget)
+
 	footer := m.styles.Footer.Width(key.width - 2).Render(fmt.Sprintf("%s%s | Status: %s", shortcuts, m.sortIndicator(), status))
 	if banner := m.alertBanner(); banner != "" {
 		return banner + "\n" + footer

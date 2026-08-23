@@ -1865,7 +1865,9 @@ func (d *DockerService) PruneBuildxSourceCacheCmd() tea.Cmd {
 		if err != nil {
 			return ActionResultMsg{Err: fmt.Errorf("buildx prune source cache: %w\nOutput: %s", err, string(output))}
 		}
-		return ActionResultMsg{Message: "Buildx source cache pruned (git, local context preserved; exec.cachemount kept)\n" + string(output)}
+		// The raw CLI output (a build-cache table with a Total line) must not
+		// reach the status line: it is multi-line and would inflate the footer.
+		return ActionResultMsg{Message: "Buildx source cache pruned (git, local context preserved; exec.cachemount kept)"}
 	}
 }
 
@@ -1885,7 +1887,7 @@ func (d *DockerService) PruneBuildxAllCmd() tea.Cmd {
 		if err != nil {
 			return ActionResultMsg{Err: fmt.Errorf("buildx prune all: %w\nOutput: %s", err, string(output))}
 		}
-		return ActionResultMsg{Message: "Buildx cache fully pruned (all cache types removed)\n" + string(output)}
+		return ActionResultMsg{Message: "Buildx cache fully pruned (all cache types removed)"}
 	}
 }
 
