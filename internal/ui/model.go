@@ -2643,7 +2643,11 @@ func (m *Model) renderWorkspace() string {
 	}
 
 	fullWorkspace := lipgloss.JoinVertical(lipgloss.Left, body, "", contextMenu)
-	return style.Width(wsWidth + 2).Height(mainHeight - 2).Render(fullWorkspace)
+	// MaxHeight is what keeps the frame exactly terminal-height: Height only
+	// pads, it never truncates, so a tall section (Diagnostics hub, long
+	// netconn list) used to grow the box past the screen, the terminal
+	// scrolled every frame, and mouse hit-testing shifted with it.
+	return style.Width(wsWidth + 2).Height(mainHeight - 2).MaxHeight(mainHeight - 2).Render(fullWorkspace)
 }
 
 // workspaceContentRows is the number of terminal rows the current section may
