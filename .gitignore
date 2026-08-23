@@ -18,3 +18,5 @@ nbproject
 test_results.log
 
 dockerman
+ui.test
+*.test
