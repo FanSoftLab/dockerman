@@ -88,6 +88,18 @@ type Model struct {
 func NewModel() *Model {
 	styles := DefaultStyles()
 	ds, err := docker.DefaultDockerService()
+	if err != nil {
+		// No daemon reachable at startup: build the model anyway with err set
+		// so Init() is a no-op and Update()'s nil-service guard keeps every
+		// keypress safe, instead of nil-dereferencing on the first command.
+		m := &Model{
+			styles:    styles,
+			tableView: NewTableView(styles),
+			modalView: NewModalView(styles),
+			err:       err,
+		}
+		return m
+	}
 
 	logsVp := viewport.New(80, 20)
 	inspectVp := viewport.New(80, 20)

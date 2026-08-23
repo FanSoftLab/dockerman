@@ -56,20 +56,21 @@ func (r *ResourceRing) Add(s ResourceSample) {
 	}
 }
 
-// Samples returns the buffered samples, oldest first.
+// Samples returns the buffered samples, oldest first. The slice is a copy:
+// it is rendered on every frame and must not alias the ring's internal
+// storage, or a caller mutation would corrupt future samples.
 func (r *ResourceRing) Samples() []ResourceSample {
 	if r.count == 0 {
 		return nil
 	}
-	if r.count < r.cap {
-		// Buffer not full, samples are in order
-		return r.samples[:r.count]
+	out := make([]ResourceSample, r.count)
+	if r.head+r.count <= len(r.samples) {
+		copy(out, r.samples[r.head:r.head+r.count])
+	} else {
+		n := copy(out, r.samples[r.head:])
+		copy(out[n:], r.samples[:r.count-n])
 	}
-	// Buffer full, reconstruct from head
-	result := make([]ResourceSample, r.count)
-	copy(result, r.samples[r.head:])
-	copy(result[r.cap-r.head:], r.samples[:r.head])
-	return result
+	return out
 }
 
 // Len returns the number of buffered samples.

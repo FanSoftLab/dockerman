@@ -1940,10 +1940,12 @@ func (d *DockerService) FetchContainersStatsCmd(ids []string) tea.Cmd {
 			if err != nil {
 				continue
 			}
-			defer closeWithLog(stats.Body)
-
 			var v StatsJSON
-			if err := json.NewDecoder(stats.Body).Decode(&v); err != nil {
+			decodeErr := json.NewDecoder(stats.Body).Decode(&v)
+			// Explicit close: a defer here sits inside the loop body and
+			// piles up one deferred close per container until the cmd returns.
+			closeErr := stats.Body.Close()
+			if decodeErr != nil || closeErr != nil {
 				continue
 			}
 
