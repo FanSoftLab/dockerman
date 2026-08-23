@@ -20,6 +20,15 @@ import (
 
 func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	if m.dockerService == nil {
+		// Degraded (no daemon at startup): every docker-backed command is
+		// unreachable, but the user must still be able to quit — swallowing
+		// KeyMsg here would freeze the app with no way out.
+		if k, ok := msg.(tea.KeyMsg); ok {
+			switch k.String() {
+			case "q", "ctrl+c", "esc":
+				return m, tea.Quit
+			}
+		}
 		return m, nil
 	}
 
