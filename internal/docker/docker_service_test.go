@@ -352,3 +352,15 @@ lrwxrwxrwx    1 root root    7 Jan  1 12:00 link -> subdir
 		t.Fatal("expected symlink 'link' (target stripped) to be parsed")
 	}
 }
+
+// Grouped compile-time checks mirror client.go so the mock is proven against
+// every role interface, not just the composite.
+var (
+	_ DockerClient    = (*MockDockerClient)(nil)
+	_ SystemClient    = (*MockDockerClient)(nil)
+	_ ContainerClient = (*MockDockerClient)(nil)
+	_ ImageClient     = (*MockDockerClient)(nil)
+	_ NetworkClient   = (*MockDockerClient)(nil)
+	_ VolumeClient    = (*MockDockerClient)(nil)
+	_ EventsClient    = (*MockDockerClient)(nil)
+)
