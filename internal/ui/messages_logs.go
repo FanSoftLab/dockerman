@@ -5,9 +5,14 @@ package ui
 
 import (
 	tea "github.com/charmbracelet/bubbletea"
+	"time"
 
 	"dockerman/internal/docker"
 )
+
+// logRenderTickMsg fires once after the initial log burst settles so the
+// buffer can be painted in a single invisible step instead of chunk-by-chunk.
+type logRenderTickMsg struct{ gen int }
 
 // handleLogMessages applies a log-stream message and returns any follow-up
 // commands plus whether the original case returned early.
@@ -38,6 +43,8 @@ func (m *Model) handleLogMessages(msg tea.Msg) (stop bool, cmds []tea.Cmd) {
 		m.logGen = msg.Gen
 		m.logLines = nil
 		m.activeLogs = ""
+		m.logInitialLoad = true
+		m.logRenderScheduled = false
 		m.setLogsContent()
 		cmds = append(cmds, listenLogStream(msg.Ch))
 
@@ -59,23 +66,59 @@ func (m *Model) handleLogMessages(msg tea.Msg) (stop bool, cmds []tea.Cmd) {
 			cmds = append(cmds, listenLogStream(m.logStreamCh))
 			return true, cmds
 		}
+		if m.logInitialLoad {
+			// Initial burst: accumulate silently and paint ONCE after a short
+			// quiet period, so the first load never visibly scrolls. Only a
+			// live tail (chunks arriving after the debounce) sticks to the
+			// bottom in plain sight.
+			if !m.logRenderScheduled {
+				m.logRenderScheduled = true
+				gen := m.logGen
+				cmds = append(cmds, tea.Tick(250*time.Millisecond,
+					func(time.Time) tea.Msg { return logRenderTickMsg{gen: gen} }))
+			}
+			cmds = append(cmds, listenLogStream(m.logStreamCh))
+			return true, cmds
+		}
 		m.refreshLogView()
 		if m.logSearchQuery != "" {
 			m.recomputeLogSearch()
 		}
-		// During initial load, don't auto-scroll to avoid flickering.
-		// After first chunk, enable follow if it was set.
-		wasInitialLoad := m.logInitialLoad
-		m.logInitialLoad = false
 		m.setLogsContent()
-		if wasInitialLoad && m.logFollow {
+		if m.logFollow {
 			m.logsViewport.GotoBottom()
 		}
 		cmds = append(cmds, listenLogStream(m.logStreamCh))
 
+	case logRenderTickMsg:
+		if msg.gen == m.logGen && m.logInitialLoad {
+			m.logRenderScheduled = false
+			m.logInitialLoad = false
+			m.refreshLogView()
+			if m.logSearchQuery != "" {
+				m.recomputeLogSearch()
+			}
+			m.setLogsContent()
+			if m.logFollow {
+				m.logsViewport.GotoBottom()
+			}
+		}
+
 	case docker.LogStreamEndedMsg:
 		if msg.Gen == m.logGen {
 			m.logStreamCh = nil
+			if m.logInitialLoad {
+				m.logRenderScheduled = false
+				m.logInitialLoad = false
+				m.refreshLogView()
+				if m.logSearchQuery != "" {
+					m.recomputeLogSearch()
+				}
+				m.setLogsContent()
+				if m.logFollow {
+					m.logsViewport.GotoBottom()
+				}
+			}
 		}
 
 	}

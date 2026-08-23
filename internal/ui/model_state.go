@@ -114,6 +114,7 @@ type LogState struct {
 	logLines           []string
 	logFollow          bool
 	logInitialLoad     bool
+	logRenderScheduled bool
 	logStreamCh        <-chan docker.LogChunkMsg
 	logStreamContainer string
 	logGen             int
