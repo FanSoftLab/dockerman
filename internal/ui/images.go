@@ -32,19 +32,20 @@ func (m *Model) renderImagesSection() string {
 	}
 	tabBar := m.styles.TabBar.Width(wsWidth).Render(strings.Join(tabRenders, " "))
 
-	table := m.tableView.RenderImages(m.images, m.selectedIdx)
-
+	// Details keeps the entity list above the details block; the other tabs
+	// are full workspaces that replace the list entirely.
 	var content string
 	switch m.imageTab {
 	case domain.ImageTabDetails:
-		content = m.renderImageDetails(wsWidth)
+		table := m.tableView.RenderImages(m.images, m.selectedIdx)
+		content = lipgloss.JoinVertical(lipgloss.Left, table, "", m.renderImageDetails(wsWidth))
 	case domain.ImageTabHistory:
 		content = m.renderImageHistory(wsWidth)
 	case domain.ImageTabContainers:
 		content = m.renderImageContainers(wsWidth)
 	}
 
-	return lipgloss.JoinVertical(lipgloss.Left, tabBar, "", table, "", content)
+	return lipgloss.JoinVertical(lipgloss.Left, tabBar, "", content)
 }
 
 func (m *Model) renderImageDetails(wsWidth int) string {
@@ -81,6 +82,22 @@ func (m *Model) renderImageDetails(wsWidth int) string {
 	return b.String()
 }
 
+// historyCommand extracts a human-readable command from a Docker history
+// "created by" entry. Raw entries look like `/bin/sh -c apt-get install …` or
+// `#(nop) COPY file:… in /usr/local/bin/`; the shell wrapper and the build
+// step marker are noise for a human reader.
+func historyCommand(createdBy string) string {
+	s := strings.TrimSpace(createdBy)
+	if idx := strings.Index(s, "/bin/sh -c"); idx >= 0 {
+		s = s[idx+len("/bin/sh -c"):]
+	}
+	s = strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(s), "#(nop)"))
+	if s == "" {
+		s = strings.TrimSpace(createdBy)
+	}
+	return s
+}
+
 func (m *Model) renderImageHistory(wsWidth int) string {
 	if len(m.images) == 0 || m.selectedIdx >= len(m.images) {
 		return m.styles.MutedText.Render("Select an image to view its history.")
@@ -89,15 +106,21 @@ func (m *Model) renderImageHistory(wsWidth int) string {
 		return m.styles.MutedText.Render("Loading image history…")
 	}
 
+	const numW, sizeW, dateW = 6, 11, 12
+	cmdW := wsWidth - numW - sizeW - dateW - 6 // separators + padding
+	if cmdW < 20 {
+		cmdW = 20
+	}
+
 	rows := make([]string, 0, len(m.imageHistory)+1)
 	rows = append(rows, m.styles.TableHeader.Render(
-		padLine(fmt.Sprintf("%-14s %-12s %-12s %s", "CREATED BY", "SIZE", "CREATED", "COMMENT"), wsWidth)))
+		padLine(fmt.Sprintf("%-*s %-*s %-*s %s", numW, "#", sizeW, "SIZE", dateW, "CREATED", "COMMAND"), wsWidth)))
 	for i, h := range m.imageHistory {
-		line := fmt.Sprintf("%-14s %-12s %-12s %s",
-			truncateString(truncateString(h.CreatedBy, 200), 60),
-			h.SizeStr,
-			truncateString(h.Created, 10),
-			truncateString(h.Comment, 30),
+		line := fmt.Sprintf("%-*d %-*s %-*s %s",
+			numW, len(m.imageHistory)-i,
+			sizeW, h.SizeStr,
+			dateW, truncateString(h.Created, 10),
+			truncateString(historyCommand(h.CreatedBy), cmdW),
 		)
 		if i == m.selectedIdx {
 			rows = append(rows, m.styles.TableRowSelected.Render(padLine(truncateString(line, wsWidth), wsWidth)))
@@ -188,19 +211,6 @@ func imageLayersText(layers []domain.ImageLayer) string {
 		if l.CreatedBy != "" {
 			fmt.Fprintf(&b, "     %s\n", strings.TrimSpace(l.CreatedBy))
 		}
-	}
-	return b.String()
-}
-
-func containersUsingText(items []domain.ContainerItem) string {
-	if len(items) == 0 {
-		return "No containers are using this image."
-	}
-	var b strings.Builder
-	fmt.Fprintf(&b, "%d container(s) using this image\n\n", len(items))
-	fmt.Fprintf(&b, "%-14s %-28s %-12s %s\n", "ID", "NAME", "STATE", "STATUS")
-	for _, c := range items {
-		fmt.Fprintf(&b, "%-14s %-28s %-12s %s\n", c.ID, c.Name, c.State, c.Status)
 	}
 	return b.String()
 }

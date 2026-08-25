@@ -536,10 +536,11 @@ func TestResourceHistoryRendering(t *testing.T) {
 		}
 	}
 
-	// The System section embeds the panel.
-	m.currentSection = domain.SectionSystem
-	if got := m.renderSystemSection(); !strings.Contains(got, "RESOURCE HISTORY") {
-		t.Error("the System dashboard must include the resource-history panel")
+	// The panel now lives on the Diagnostics History tab.
+	m.currentSection = domain.SectionDiagnostics
+	m.diagnosticTab = domain.DiagTabHistory
+	if got := m.renderDiagnosticsSection(); !strings.Contains(got, "RESOURCE HISTORY") {
+		t.Error("the Diagnostics history tab must include the resource-history panel")
 	}
 	// Narrow terminals must not panic.
 	_ = m.renderContainerResourceHistory(20)

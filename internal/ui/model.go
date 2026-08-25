@@ -157,10 +157,6 @@ func NewModel() *Model {
 	// Docker resource list, so its entries are built once at startup.
 	m.diagnosticActions = m.diagnosticActionsList()
 
-	// The System section also surfaces an intent-based actions hub so the
-	// same cleanup/runtime operations are reachable from the control surface.
-	m.systemActions = systemActionHub()
-
 	m.loadPrefs()
 	if m.thresholds == (domain.ThresholdsConfig{}) {
 		m.thresholds = domain.DefaultThresholds()
@@ -673,6 +669,51 @@ func (m *Model) syncInputsToForm() {
 	}
 }
 
+// switchSection changes the active section and runs the shared bookkeeping
+// every entry point (number keys, sidebar arrows, sidebar clicks) needs:
+// reset the selection, start tabbed workspaces on their first tab and tear
+// down the per-section streams. The caller sets focus and issues
+// refreshCurrentSectionCmd itself.
+func (m *Model) switchSection(sec domain.Section) {
+	m.currentSection = sec
+	m.selectedIdx = 0
+	m.systemScroll = 0
+	m.clearFileSelections()
+	// Entering a tabbed workspace always starts on its first tab so the view
+	// is predictable; compose payloads refetch on tab entry. This must happen
+	// ONLY on section entry — periodic refreshes must keep the active tab.
+	m.imageTab = domain.ImageTabDetails
+	m.volumeTab = domain.VolumeTabDetails
+	m.composeTab = domain.ComposeTabDetails
+	m.composeConfigLoaded = false
+	m.composeLogsLoaded = false
+	if m.currentSection != domain.SectionContainers {
+		m.stopLogStream()
+	} else {
+		m.syncContainerSelection()
+	}
+	if m.currentSection != domain.SectionEvents {
+		m.stopEventStream()
+	}
+}
+
+// sectionInNavOrder returns the section `delta` positions away from the
+// current one in the sidebar's display order (SectionNavOrder), or the
+// current section when it would move past either end.
+func (m *Model) sectionInNavOrder(delta int) domain.Section {
+	nav := domain.SectionNavOrder()
+	for i, e := range nav {
+		if e.Sec == m.currentSection {
+			j := i + delta
+			if j >= 0 && j < len(nav) {
+				return nav[j].Sec
+			}
+			return m.currentSection
+		}
+	}
+	return m.currentSection
+}
+
 func (m *Model) handleMouseMsg(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 	var cmds []tea.Cmd
 
@@ -713,6 +754,14 @@ func (m *Model) handleMouseMsg(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 			case tea.MouseButtonWheelDown:
 				cmds = append(cmds, m.wheelMoveSelection(wheelStep)...)
 			}
+		case m.volumeFilesActive():
+			// The Files tab scrolls its own listing with the wheel.
+			switch msg.Button {
+			case tea.MouseButtonWheelUp:
+				cmds = append(cmds, m.handleVolumeFilesKeys("up"))
+			case tea.MouseButtonWheelDown:
+				cmds = append(cmds, m.handleVolumeFilesKeys("down"))
+			}
 		}
 		return m, tea.Batch(cmds...)
 	}
@@ -733,22 +782,10 @@ func (m *Model) handleMouseMsg(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 	// content spans columns [0, SidebarWidth-2).
 	if x < layout.SidebarWidth-2 {
 		secIdx := (y - 2) / 2
-		if secIdx >= 0 && secIdx <= int(domain.SectionEvents) {
-			m.currentSection = domain.Section(secIdx)
+		nav := domain.SectionNavOrder()
+		if secIdx >= 0 && secIdx < len(nav) {
 			m.currentFocus = domain.FocusSidebar
-			m.selectedIdx = 0
-			m.systemScroll = 0
-			m.clearFileSelections()
-			// Mirror the keyboard section switch: leaving Containers/Events
-			// tears down the streams those sections own.
-			if m.currentSection != domain.SectionContainers {
-				m.stopLogStream()
-			} else {
-				m.syncContainerSelection()
-			}
-			if m.currentSection != domain.SectionEvents {
-				m.stopEventStream()
-			}
+			m.switchSection(nav[secIdx].Sec)
 			cmds = append(cmds, m.refreshCurrentSectionCmd())
 		}
 		return m, tea.Batch(cmds...)
@@ -837,7 +874,7 @@ func (m *Model) handleMouseMsg(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 	// Tab bars of the other tabbed sections sit on terminal row 2 as well.
 	if y == 2 {
 		switch m.currentSection {
-		case domain.SectionImages, domain.SectionVolumes, domain.SectionCompose:
+		case domain.SectionImages, domain.SectionVolumes, domain.SectionCompose, domain.SectionDiagnostics:
 			if cmd := m.sectionTabClick(contentX); cmd != nil {
 				cmds = append(cmds, cmd)
 			}
@@ -845,16 +882,10 @@ func (m *Model) handleMouseMsg(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 		}
 	}
 
-	// System: the workspace is a scrolled block, so the last render recorded
-	// which terminal row each Actions-hub entry landed on.
+	// System is a scrolled overview without clickable rows; a click only
+	// focuses the workspace.
 	if m.currentSection == domain.SectionSystem {
 		m.currentFocus = domain.FocusWorkspace
-		if idx, ok := m.systemActionRows[y]; ok {
-			m.selectedIdx = idx
-			if cmd := m.launchSystemAction(idx); cmd != nil {
-				cmds = append(cmds, cmd)
-			}
-		}
 		return m, tea.Batch(cmds...)
 	}
 
@@ -877,13 +908,18 @@ func (m *Model) handleMouseMsg(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 	dataTop := 4
 	switch m.currentSection {
 	case domain.SectionImages:
-		n = len(m.images)
-		dataTop = 7
+		// The entity list is only rendered on the Details tab.
+		if m.imageTab == domain.ImageTabDetails {
+			n = len(m.images)
+			dataTop = 7
+		}
 	case domain.SectionNetworks:
 		n = len(m.networks)
 	case domain.SectionVolumes:
-		n = len(m.volumes)
-		dataTop = 7
+		if m.volumeTab == domain.VolumeTabDetails {
+			n = len(m.volumes)
+			dataTop = 7
+		}
 	case domain.SectionCompose:
 		n = len(m.compose)
 		dataTop = 7
@@ -919,7 +955,13 @@ func (m *Model) visibleListIndex(total, y, dataTop, selectedIdx int) int {
 // entity list whose selection can be moved (used by mouse-wheel scrolling).
 func (m *Model) sectionHasSelectableList() bool {
 	switch m.currentSection {
-	case domain.SectionImages, domain.SectionNetworks, domain.SectionVolumes, domain.SectionCompose:
+	case domain.SectionImages:
+		return m.imageTab == domain.ImageTabDetails
+	case domain.SectionNetworks:
+		return true
+	case domain.SectionVolumes:
+		return m.volumeTab == domain.VolumeTabDetails
+	case domain.SectionCompose:
 		return true
 	case domain.SectionContainers:
 		return m.currentTab == domain.TabDetails
@@ -1032,6 +1074,12 @@ func (m *Model) sectionTabClick(contentX int) tea.Cmd {
 			func(t domain.VolumeTab, on bool) int { return m.tabWidthFor(t.String(), on) }); ok && t != prev {
 			m.volumeTab = t
 			return m.loadVolumeTabContentCmd()
+		}
+	case domain.SectionDiagnostics:
+		prev := m.diagnosticTab
+		if t, ok := handleTabClick(contentX, domain.DiagnosticTabs(), prev,
+			func(t domain.DiagnosticTab, on bool) int { return m.tabWidthFor(t.String(), on) }); ok && t != prev {
+			m.diagnosticTab = t
 		}
 	case domain.SectionCompose:
 		prev := m.composeTab
@@ -1675,18 +1723,6 @@ func (m *Model) executeCleanup() tea.Cmd {
 }
 
 func (m *Model) refreshCurrentSectionCmd() tea.Cmd {
-	// Entering a tabbed workspace always starts on its first tab so the view
-	// is predictable; compose payloads refetch on tab entry.
-	switch m.currentSection {
-	case domain.SectionImages:
-		m.imageTab = domain.ImageTabDetails
-	case domain.SectionVolumes:
-		m.volumeTab = domain.VolumeTabDetails
-	case domain.SectionCompose:
-		m.composeTab = domain.ComposeTabDetails
-		m.composeConfigLoaded = false
-		m.composeLogsLoaded = false
-	}
 	switch m.currentSection {
 	case domain.SectionContainers:
 		return m.dockerService.FetchContainersCmd()
@@ -2286,8 +2322,6 @@ func (m *Model) getCurrentSectionListLength() int {
 		return len(m.volumes)
 	case domain.SectionCompose:
 		return len(m.compose)
-	case domain.SectionSystem:
-		return len(m.systemActions)
 	case domain.SectionDiagnostics:
 		return len(m.diagnosticActions)
 	case domain.SectionEvents:
@@ -2776,15 +2810,20 @@ func (m *Model) workspaceContextMenu() string {
 		return m.renderContainerContextMenu()
 	case domain.SectionImages:
 		return m.styles.MutedText.Render(
-			"Actions: [i] Inspect | [D] Detail | [h] History | [l] Layers | [c] Containers | [u] Update | [t] Tag\n" +
-				"         [p] Pull | [P] Push | [S] Search | [s] Save | [d] Remove | [X] Dangling | [Z] Unused | [Enter] Run\n" +
-				"         Tabs: [alt+1] Details  [alt+2] History  [alt+3] Containers")
+			"Actions: [i] Inspect | [l] Layers | [u] Update | [t] Tag | [p] Pull | [P] Push | [S] Search\n" +
+				"         [s] Save | [d] Remove | [X] Dangling | [Z] Unused | [Enter] Run\n" +
+				"         Tabs: [D]/[alt+1] Details   [h]/[alt+2] History   [c]/[alt+3] Containers")
 	case domain.SectionNetworks:
 		return m.styles.MutedText.Render("Actions: [c] Create | [d] Remove | [i] Inspect | [t] Connectivity Test")
 	case domain.SectionVolumes:
+		if m.volumeTab == domain.VolumeTabFiles {
+			return m.styles.MutedText.Render(
+				"Files: [up/down PgUp/PgDn Home/End] navigate | [Enter/right] open dir or view file | [backspace/left] up\n" +
+					"       [v] View | [e] Edit | [c] Copy out | [d] Download | [ctrl+r] Refresh | [alt+1] back to Details")
+		}
 		return m.styles.MutedText.Render(
-			"Actions: [c] Create | [d] Remove | [i] Inspect | [o] Orphan Volumes | [b] Browse files\n" +
-				"         [B] Backup | [Z] Restore | [X] Export\n" +
+			"Actions: [c] Create | [d] Remove | [i] Inspect | [o] Orphan Volumes\n" +
+				"         [B] Backup | [Z] Restore | [X] Export | [b] Browse files\n" +
 				"         Tabs: [alt+1] Details  [alt+2] Files")
 	case domain.SectionCompose:
 		return m.styles.MutedText.Render(
@@ -2794,7 +2833,8 @@ func (m *Model) workspaceContextMenu() string {
 	case domain.SectionSystem:
 		return m.systemContextMenu()
 	case domain.SectionDiagnostics:
-		return m.styles.MutedText.Render("Actions: [up/down] Select | [Enter] Run | [r/g] Generate Report | [i] View Report")
+		return m.styles.MutedText.Render("Tabs: [alt+1] Alerts  [alt+2] History  [alt+3] Storage analyzer  [alt+4] Actions hub\n" +
+			"Actions: [up/down] Select | [Enter] Run | [r/g] Generate Report | [i] View Report")
 	case domain.SectionEvents:
 		return m.styles.MutedText.Render("Actions: [space] Pause/Resume | [c] Clear | [f] Filter")
 	}
@@ -3098,7 +3138,7 @@ func (m *Model) blockDivider(width int) string {
 // lines, plus the hub-index -> line-offset map used for scrolling and mouse
 // hit-testing. Nothing is dropped here: renderSystemSection decides which
 // slice of these lines is visible.
-func (m *Model) systemBodyLines(width int) ([]string, map[int]int) {
+func (m *Model) systemBodyLines(width int) []string {
 	hostLoad := fmt.Sprintf(
 		"%s %s\n%s %s",
 		m.styles.FieldKey.Render("Host CPU Load:"), m.styles.FieldValue.Render(fmt.Sprintf("%.1f%%", m.systemStats.CPUUsagePct)),
@@ -3153,18 +3193,10 @@ func (m *Model) systemBodyLines(width int) ([]string, map[int]int) {
 		fmt.Sprintf("%s %s", m.styles.FieldKey.Render("Host Disk Free:"), m.styles.FieldValue.Render(fmt.Sprintf("%.2f GB", hostFreeGB))),
 		"",
 		fmt.Sprintf("%s %s", m.styles.FieldKey.Render("Docker Total Usage:"), m.styles.FieldValue.Render(fmt.Sprintf("%d MB (%.2f GB, %.1f%% of host)", dockerTotalMB, dockerTotalGB, dockerPctOfHost))),
-		fmt.Sprintf("%s %s", m.styles.FieldKey.Render("  Layers:"), m.styles.FieldValue.Render(fmt.Sprintf("%d MB", diskUsage.LayersSize/(1024*1024)))),
-		fmt.Sprintf("%s %s", m.styles.FieldKey.Render("  Images:"), m.styles.FieldValue.Render(fmt.Sprintf("%d MB", diskUsage.ImagesSize/(1024*1024)))),
-		fmt.Sprintf("%s %s", m.styles.FieldKey.Render("  Containers:"), m.styles.FieldValue.Render(fmt.Sprintf("%d MB", diskUsage.ContainersSize/(1024*1024)))),
-		fmt.Sprintf("%s %s", m.styles.FieldKey.Render("  Volumes:"), m.styles.FieldValue.Render(fmt.Sprintf("%d MB", diskUsage.VolumesSize/(1024*1024)))),
 		fmt.Sprintf("%s %s", m.styles.FieldKey.Render("Reclaimable Space:"), m.styles.FieldValue.Render(fmt.Sprintf("%d MB", diskUsage.ReclaimableSpace/(1024*1024)))),
-		"",
-		m.styles.TableHeader.Render("STORAGE ANALYZER (per-category)"),
-		fmt.Sprintf("%s %s", m.styles.FieldKey.Render("  Images:")+":", m.styles.FieldValue.Render(fmt.Sprintf("size %d MB | reclaimable %d MB", diskUsage.ImagesSize/(1024*1024), diskUsage.ImagesReclaimable/(1024*1024)))),
-		fmt.Sprintf("%s %s", m.styles.FieldKey.Render("  Containers:")+":", m.styles.FieldValue.Render(fmt.Sprintf("size %d MB | reclaimable %d MB", diskUsage.ContainersSize/(1024*1024), diskUsage.ContainersReclaimable/(1024*1024)))),
-		fmt.Sprintf("%s %s", m.styles.FieldKey.Render("  Volumes:")+":", m.styles.FieldValue.Render(fmt.Sprintf("size %d MB | reclaimable %d MB", diskUsage.VolumesSize/(1024*1024), diskUsage.VolumesReclaimable/(1024*1024)))),
-		fmt.Sprintf("%s %s", m.styles.FieldKey.Render("  Build Cache:")+":", m.styles.FieldValue.Render(fmt.Sprintf("size %d MB | reclaimable %d MB", diskUsage.BuildCacheSize/(1024*1024), diskUsage.BuildCacheReclaimable/(1024*1024)))),
-		"",
+	}
+
+	daemonLines := []string{
 		m.styles.TableHeader.Render("DAEMON INFO"),
 		fmt.Sprintf("%s %s", m.styles.FieldKey.Render("  Storage Driver:"), m.styles.FieldValue.Render(m.systemStats.StorageDriver)),
 		fmt.Sprintf("%s %s", m.styles.FieldKey.Render("  Docker Root:"), m.styles.FieldValue.Render(m.systemStats.DockerRootDir)),
@@ -3185,20 +3217,17 @@ func (m *Model) systemBodyLines(width int) ([]string, map[int]int) {
 		lines = appendRenderedLines(lines, body, div, "")
 	}
 
+	// The System section is the host overview: current load, disk usage and
+	// daemon info. The analysis surfaces (alerts, resource history, storage
+	// analyzer, actions hub) live in the Diagnostics workspace tabs.
 	block("HOST LOAD", hostLoad)
 	block("CONTAINER LOAD", containerLoad)
-	block("", m.renderResourceHistoryPanel(width)) // the panel renders its own header
-	block("DISK USAGE", strings.Join(diskLines, "\n")+"\n"+m.renderReclaimableBar(width))
-	block("", m.renderResourceAlerts())
-
-	hubLines, hubRows := m.actionsHubLines(width)
-	offset := len(lines)
-	lines = append(lines, hubLines...) // already flattened by actionsHubLines
-	rowOf := make(map[int]int, len(hubRows))
-	for idx, off := range hubRows {
-		rowOf[idx] = offset + off
-	}
-	return lines, rowOf
+	// Reading order for the host overview: load, disk usage, daemon info.
+	// The reclaimable-space bar lives on the Diagnostics Storage analyzer tab,
+	// so it is not drawn twice.
+	block("DISK USAGE", strings.Join(diskLines, "\n"))
+	block("", strings.Join(daemonLines, "\n"))
+	return lines
 }
 
 // workspaceFirstRow is the terminal row where workspace content starts (the
@@ -3256,58 +3285,27 @@ func (m *Model) scrollSystemTo(offset int) {
 	m.clampSystemScroll()
 }
 
-// moveSystemHubSelection moves the Actions hub cursor and asks the next render
-// to scroll the selected row into view.
-func (m *Model) moveSystemHubSelection(delta int) {
-	if len(m.systemActions) == 0 {
-		return
-	}
-	m.selectedIdx += delta
-	if m.selectedIdx < 0 {
-		m.selectedIdx = 0
-	}
-	if m.selectedIdx > len(m.systemActions)-1 {
-		m.selectedIdx = len(m.systemActions) - 1
-	}
-	m.systemFollowHub = true
-}
-
 // systemContextMenu returns the System section hints. renderWorkspace shows it
 // and systemScrollRows measures it, so the scroll budget can never disagree
 // with what is actually drawn.
 func (m *Model) systemContextMenu() string {
 	return m.styles.MutedText.Render(
 		"Actions:\n" +
-			"  [up/down or j/k] select action   [Enter]/click launch   [PgUp/PgDn Home/End] or wheel scroll\n" +
-			"  [c] Disk Cleanup (Moderate)        [p] Prune Docker (Safe) - keeps volumes\n" +
-			"  [b] Clean Build Cache (Safe)       [B] Clean ALL Build Cache (Aggressive)",
+			"  [c] Disk Cleanup   [p] Prune Docker   [b]/[B] Clean build cache\n" +
+			"  Alerts, history, storage analyzer and the actions hub live in Diagnostics [8]",
 	)
 }
 
-// renderSystemSection renders the visible slice of the System workspace and
-// records where each Actions-hub row landed so clicks can hit it.
+// renderSystemSection renders the visible slice of the System workspace.
 func (m *Model) renderSystemSection() string {
 	width := m.tableView.width
 	if width <= 0 {
 		width = 80
 	}
 
-	lines, hubRows := m.systemBodyLines(width)
+	lines := m.systemBodyLines(width)
 	m.systemLineCount = len(lines)
 	m.systemVisibleRows = m.systemScrollRows()
-
-	// Keep the highlighted hub entry on screen after a j/k move.
-	if m.systemFollowHub {
-		m.systemFollowHub = false
-		if off, ok := hubRows[m.selectedIdx]; ok {
-			if off < m.systemScroll {
-				m.systemScroll = off
-			}
-			if off >= m.systemScroll+m.systemVisibleRows {
-				m.systemScroll = off - m.systemVisibleRows + 1
-			}
-		}
-	}
 	m.clampSystemScroll()
 
 	start := m.systemScroll
@@ -3319,14 +3317,7 @@ func (m *Model) renderSystemSection() string {
 		start = end
 	}
 
-	m.systemActionRows = make(map[int]int, len(hubRows))
-	for idx, off := range hubRows {
-		if off >= start && off < end {
-			m.systemActionRows[m.systemFirstContentRow()+(off-start)] = idx
-		}
-	}
-
-	title := fmt.Sprintf("SYSTEM RESOURCE & DISK USAGE OVERVIEW  (lines %d-%d of %d)", start+1, end, len(lines))
+	title := fmt.Sprintf("SYSTEM HOST OVERVIEW  (lines %d-%d of %d)", start+1, end, len(lines))
 	if end < len(lines) {
 		title += "  [more below]"
 	}
@@ -4130,19 +4121,6 @@ func (m *Model) openOrphanVolumesModal() {
 	if len(m.orphanVolumes) == 0 {
 		m.statusNotification = "No orphan volumes — every volume is mounted by a container"
 	}
-}
-
-func (m *Model) openVolumeBrowse(name string) tea.Cmd {
-	m.volumeBrowseName = name
-	m.volumeBrowseSub = ""
-	m.volumeBrowseMount = ""
-	m.volumeBrowsePath = name + ":/"
-	m.volumeBrowseFiles = nil
-	m.volumeBrowseNote = "Reading volume contents…"
-	m.volumeBrowseHelper = false
-	m.volumeBrowseSel = 0
-	m.activeModal = domain.ModalVolumeBrowse
-	return m.dockerService.VolumeBrowseCmd(name, "")
 }
 
 func (m *Model) primaryNetworkFor(c *domain.ContainerItem) string {

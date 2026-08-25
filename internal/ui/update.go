@@ -226,6 +226,19 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, tea.Batch(cmds...)
 		}
 
+		// The Volumes Files tab owns the keyboard for file navigation:
+		// moving the cursor is local, only descending hits the daemon.
+		if m.volumeFilesActive() && m.currentFocus != domain.FocusSidebar {
+			switch msg.String() {
+			case "up", "k", "down", "j", "pgup", "pgdown", "home", "end",
+				"enter", "backspace", "left", "right", "v", "e", "c", "d", "ctrl+r":
+				if cmd := m.handleVolumeFilesKeys(msg.String()); cmd != nil {
+					cmds = append(cmds, cmd)
+				}
+				return m, tea.Batch(cmds...)
+			}
+		}
+
 		if m.currentSection == domain.SectionContainers && m.currentTab == domain.TabLogs && m.currentFocus == domain.FocusWorkspace {
 			// Goto-line prompt takes over the keyboard entirely.
 			if m.logGotoMode {
@@ -451,22 +464,10 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		case "1", "2", "3", "4", "5", "6", "7", "8":
 			if len(msg.Runes) > 0 {
 				idx := int(msg.Runes[0] - '1')
-				if idx >= 0 && idx <= 7 {
-					m.currentSection = domain.Section(idx)
-					m.selectedIdx = 0
-					m.systemScroll = 0
+				nav := domain.SectionNavOrder()
+				if idx >= 0 && idx < len(nav) {
+					m.switchSection(nav[idx].Sec)
 					m.currentFocus = domain.FocusWorkspace
-					m.clearFileSelections()
-					if m.currentSection != domain.SectionContainers {
-						m.stopLogStream()
-					} else {
-						m.syncContainerSelection()
-					}
-					if m.currentSection != domain.SectionEvents {
-						// Mirror the log-stream lifecycle: leaving the section
-						// cancels the listener so no goroutine is left behind.
-						m.stopEventStream()
-					}
 					cmds = append(cmds, m.refreshCurrentSectionCmd())
 				}
 			}
@@ -507,6 +508,10 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					m.composeTab = tabs[tabIdx]
 					cmds = append(cmds, m.loadComposeTabContentCmd())
 				}
+			case domain.SectionDiagnostics:
+				if tabs := domain.DiagnosticTabs(); tabIdx < len(tabs) {
+					m.diagnosticTab = tabs[tabIdx]
+				}
 			}
 
 		case "o":
@@ -517,16 +522,12 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 		case "up", "k":
 			if m.currentSection == domain.SectionSystem && m.currentFocus != domain.FocusSidebar {
-				// Up/down and j/k both move the Actions hub selection; the
-				// page itself scrolls with PgUp/PgDn/Home/End or the wheel.
-				m.moveSystemHubSelection(-1)
+				// The System workspace is taller than the screen: arrows and
+				// j/k both scroll it (the Actions hub lives in Diagnostics).
+				m.scrollSystem(-1)
 			} else if m.currentFocus == domain.FocusSidebar {
-				if m.currentSection > domain.SectionContainers {
-					m.currentSection--
-					m.selectedIdx = 0
-					if m.currentSection != domain.SectionEvents {
-						m.stopEventStream()
-					}
+				if prev := m.sectionInNavOrder(-1); prev != m.currentSection {
+					m.switchSection(prev)
 					cmds = append(cmds, m.refreshCurrentSectionCmd())
 				}
 			} else if m.currentSection == domain.SectionContainers && m.currentTab == domain.TabFiles {
@@ -563,14 +564,10 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 		case "down", "j":
 			if m.currentSection == domain.SectionSystem && m.currentFocus != domain.FocusSidebar {
-				m.moveSystemHubSelection(1)
+				m.scrollSystem(1)
 			} else if m.currentFocus == domain.FocusSidebar {
-				if m.currentSection < domain.SectionEvents {
-					m.currentSection++
-					m.selectedIdx = 0
-					if m.currentSection != domain.SectionEvents {
-						m.stopEventStream()
-					}
+				if next := m.sectionInNavOrder(1); next != m.currentSection {
+					m.switchSection(next)
 					cmds = append(cmds, m.refreshCurrentSectionCmd())
 				}
 			} else if m.currentSection == domain.SectionContainers && m.currentTab == domain.TabFiles {
@@ -714,12 +711,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 
 		case "enter":
-			if m.currentSection == domain.SectionSystem && len(m.systemActions) > m.selectedIdx {
-				cmd := m.launchSystemAction(m.selectedIdx)
-				if cmd != nil {
-					cmds = append(cmds, cmd)
-				}
-			} else if m.currentSection == domain.SectionContainers && m.currentTab == domain.TabFiles {
+			if m.currentSection == domain.SectionContainers && m.currentTab == domain.TabFiles {
 				if m.currentFocus == domain.FocusFilePaneLocal && len(m.localFiles) > m.selectedLocalIdx {
 					f := m.localFiles[m.selectedLocalIdx]
 					if f.IsDir {

@@ -65,9 +65,9 @@ func SectionNavOrder() []struct {
 		{SectionVolumes, "Volumes"},
 		{SectionNetworks, "Networks"},
 		{SectionCompose, "Compose"},
+		{SectionEvents, "Events"},
 		{SectionSystem, "System"},
 		{SectionDiagnostics, "Diagnostics"},
-		{SectionEvents, "Events"},
 	}
 }
 
@@ -166,6 +166,36 @@ func (t VolumeTab) String() string {
 
 func VolumeTabs() []VolumeTab {
 	return []VolumeTab{VolumeTabDetails, VolumeTabFiles}
+}
+
+// DiagnosticTab enumerates the tabs of the Diagnostics workspace: the four
+// analysis surfaces (alerts, history, storage analyzer) plus the actions hub.
+type DiagnosticTab int
+
+const (
+	DiagTabAlerts DiagnosticTab = iota
+	DiagTabHistory
+	DiagTabStorage
+	DiagTabHub
+)
+
+func (t DiagnosticTab) String() string {
+	switch t {
+	case DiagTabAlerts:
+		return "Alerts"
+	case DiagTabHistory:
+		return "History"
+	case DiagTabStorage:
+		return "Storage analyzer"
+	case DiagTabHub:
+		return "Actions hub"
+	default:
+		return ""
+	}
+}
+
+func DiagnosticTabs() []DiagnosticTab {
+	return []DiagnosticTab{DiagTabAlerts, DiagTabHistory, DiagTabStorage, DiagTabHub}
 }
 
 // ComposeTab enumerates the tabs of the Compose workspace, matching the

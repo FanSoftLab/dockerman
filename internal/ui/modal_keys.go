@@ -285,8 +285,20 @@ func (m *Model) handleModalKeys(msg tea.KeyMsg) tea.Cmd {
 		case "b":
 			// Browse is reachable from the orphan list as well as the Volumes
 			// section, so a volume can be inspected before it is removed.
+			// It lands on the Files workspace tab like every other entry point.
 			if m.orphanSel >= 0 && m.orphanSel < len(m.orphanVolumes) {
-				return m.openVolumeBrowse(m.orphanVolumes[m.orphanSel].Name)
+				name := m.orphanVolumes[m.orphanSel].Name
+				m.activeModal = domain.ModalNone
+				m.switchSection(domain.SectionVolumes)
+				m.currentFocus = domain.FocusWorkspace
+				for i := range m.volumes {
+					if m.volumes[i].Name == name {
+						m.selectedIdx = i
+						break
+					}
+				}
+				m.volumeTab = domain.VolumeTabFiles
+				return m.loadVolumeTabContentCmd()
 			}
 			m.statusNotification = "No orphan volume selected"
 			return nil
@@ -316,9 +328,6 @@ func (m *Model) handleModalKeys(msg tea.KeyMsg) tea.Cmd {
 			}
 		}
 		return nil
-
-	case domain.ModalVolumeBrowse:
-		return m.handleVolumeBrowseKeys(key)
 
 	case domain.ModalComposeService:
 		switch key {

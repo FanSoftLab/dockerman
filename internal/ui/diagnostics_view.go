@@ -36,25 +36,57 @@ func riskLabel(r domain.RiskLevel) string {
 	return r.Badge()
 }
 
+// storageAnalyzerLines builds the per-category reclaimable breakdown shown on
+// the Storage analyzer tab.
+func (m *Model) storageAnalyzerLines() []string {
+	du := m.diskUsage
+	return []string{
+		m.styles.TableHeader.Render("STORAGE ANALYZER (per-category)"),
+		fmt.Sprintf("%s %s", m.styles.FieldKey.Render("  Images:"), m.styles.FieldValue.Render(fmt.Sprintf("size %d MB | reclaimable %d MB", du.ImagesSize/(1024*1024), du.ImagesReclaimable/(1024*1024)))),
+		fmt.Sprintf("%s %s", m.styles.FieldKey.Render("  Containers:"), m.styles.FieldValue.Render(fmt.Sprintf("size %d MB | reclaimable %d MB", du.ContainersSize/(1024*1024), du.ContainersReclaimable/(1024*1024)))),
+		fmt.Sprintf("%s %s", m.styles.FieldKey.Render("  Volumes:"), m.styles.FieldValue.Render(fmt.Sprintf("size %d MB | reclaimable %d MB", du.VolumesSize/(1024*1024), du.VolumesReclaimable/(1024*1024)))),
+		fmt.Sprintf("%s %s", m.styles.FieldKey.Render("  Build Cache:"), m.styles.FieldValue.Render(fmt.Sprintf("size %d MB | reclaimable %d MB", du.BuildCacheSize/(1024*1024), du.BuildCacheReclaimable/(1024*1024)))),
+	}
+}
+
 func (m *Model) renderDiagnosticsSection() string {
 	width := m.tableView.width
 	if width <= 0 {
 		width = 80
 	}
 
+	tabs := domain.DiagnosticTabs()
+	tabRenders := make([]string, 0, len(tabs))
+	for _, t := range tabs {
+		if t == m.diagnosticTab {
+			tabRenders = append(tabRenders, m.styles.TabActive.Render(t.String()))
+		} else {
+			tabRenders = append(tabRenders, m.styles.TabInactive.Render(t.String()))
+		}
+	}
+	tabBar := m.styles.TabBar.Width(width).Render(strings.Join(tabRenders, " "))
+
+	var body string
+	switch m.diagnosticTab {
+	case domain.DiagTabAlerts:
+		body = m.renderDiagAlerts(width)
+	case domain.DiagTabHistory:
+		body = m.renderResourceHistoryPanel(width)
+	case domain.DiagTabStorage:
+		body = strings.Join([]string{
+			strings.Join(m.storageAnalyzerLines(), "\n"),
+			m.renderReclaimableBar(width),
+		}, "\n\n")
+	case domain.DiagTabHub:
+		body = m.renderDiagHub(width)
+	}
+
+	return lipgloss.JoinVertical(lipgloss.Left, tabBar, "", body)
+}
+
+// renderDiagAlerts shows the threshold alerts plus the derived observations.
+func (m *Model) renderDiagAlerts(width int) string {
 	var b strings.Builder
-	b.WriteString(m.styles.TableHeader.Render("DIAGNOSTICS — RESOURCE DASHBOARD & ACTIONS HUB"))
-	b.WriteString("\n\n")
-
-	// Resource sparklines: host + aggregate container load with the 1m/5m/15m
-	// averages (2.4). The current values are the right-hand column of each row.
-	b.WriteString(m.renderResourceHistoryPanel(width))
-	b.WriteString("\n")
-
-	// Storage headroom + threshold alerts
-	b.WriteString("\n")
-	b.WriteString(m.renderReclaimableBar(width))
-	b.WriteString("\n\n")
 	b.WriteString(m.renderResourceAlerts())
 	b.WriteString("\n")
 
@@ -66,17 +98,26 @@ func (m *Model) renderDiagnosticsSection() string {
 			b.WriteString("  - " + truncateString(a, width-4) + "\n")
 		}
 	}
+	return b.String()
+}
 
-	// Actions hub
-	b.WriteString("\n")
+// renderDiagHub renders the risk-ordered actions hub and the report summary.
+// The rows are recorded before they are written so a click can be mapped back
+// to its action (the workspace content starts below the tab bar).
+func (m *Model) renderDiagHub(width int) string {
+	if width <= 0 {
+		width = 80
+	}
+	var b strings.Builder
 	b.WriteString(m.styles.TableHeader.Render("ACTIONS HUB - RISK AND WHAT IS PRESERVED"))
 	b.WriteString("\n")
 	m.diagnosticSel = m.selectedIdx
 	m.diagnosticActionRows = make(map[int]int, len(m.diagnosticActions))
 	for i, a := range m.diagnosticActions {
-		// The row is recorded before it is written so a click can be mapped back
-		// to its action (the workspace content starts at workspaceFirstRow).
-		m.diagnosticActionRows[workspaceFirstRow+strings.Count(b.String(), "\n")] = i
+		// Between workspaceFirstRow and the first hub row sit the tab bar,
+		// its blank separator and the header's underline rule — three extra
+		// terminal rows on top of the lines already written to the builder.
+		m.diagnosticActionRows[workspaceFirstRow+3+strings.Count(b.String(), "\n")] = i
 		cursor := "  "
 		// Rows are bounded so none of them wraps: a wrapped row would shift
 		// every row below it and break the click hit-test recorded above.
@@ -95,14 +136,13 @@ func (m *Model) renderDiagnosticsSection() string {
 		b.WriteString("\n")
 	}
 
-	// Report summary
 	if m.diagnosticReport.Body != "" {
 		b.WriteString("\n")
 		b.WriteString(m.styles.FieldKey.Render("Report: "))
 		b.WriteString(m.styles.MutedText.Render("ready — [i] view, [r] regenerate"))
 	}
 
-	return lipgloss.NewStyle().Width(width).Render(b.String())
+	return b.String()
 }
 
 func (m *Model) computeAlerts() []string {

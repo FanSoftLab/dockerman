@@ -95,7 +95,10 @@ func (t *TableView) RenderContainers(containers []domain.ContainerItem, selected
 			stateStyle = t.styles.StatusWarning
 		}
 
-		state := stateStyle.Render(c.State)
+		// Pad the plain state text first, then colorize: padding the styled
+		// string would count ANSI escapes as width and truncate mid-sequence,
+		// corrupting the row ("exited" rendering as a stray "e").
+		state := stateStyle.Render(padLine(c.State, 12))
 
 		var row strings.Builder
 		row.Grow(t.width)
@@ -105,7 +108,7 @@ func (t *TableView) RenderContainers(containers []domain.ContainerItem, selected
 		row.WriteByte(' ')
 		padWrite(&row, c.Image, 20)
 		row.WriteByte(' ')
-		padWrite(&row, state, 12)
+		row.WriteString(state) // already padded to the column width
 		row.WriteByte(' ')
 		padWrite(&row, c.Ports, 18)
 		row.WriteByte(' ')

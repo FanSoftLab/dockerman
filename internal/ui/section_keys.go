@@ -216,18 +216,28 @@ func (m *Model) imageKeys(key string) (tea.Cmd, bool) {
 		return nil, true
 	}
 
+	// Tab shortcuts must work even while the image list is still loading:
+	// they navigate the workspace and never need an image object. When the
+	// list arrives, ImagesLoadedMsg triggers loadSectionEntityCmd which
+	// fetches the content for whichever tab is active by then.
+	switch key {
+	case "h":
+		m.imageTab = domain.ImageTabHistory
+		return nil, true
+	case "c":
+		m.imageTab = domain.ImageTabContainers
+		return nil, true
+	case "D":
+		m.imageTab = domain.ImageTabDetails
+		return nil, true
+	}
+
 	if img == nil {
 		return nil, false
 	}
 	switch key {
-	case "h":
-		return m.dockerService.ImageHistoryCmd(img.ID, false), true
 	case "l":
 		return m.dockerService.ImageLayersCmd(img.ID), true
-	case "c":
-		return m.dockerService.ContainersUsingImageCmd(img.ID, false), true
-	case "D":
-		return m.dockerService.ImageDetailCmd(img.ID, img.Tag, false), true
 	case "t":
 		m.imageTagForm = domain.ImageTagForm{SourceID: img.ID, SourceTag: img.Tag, Target: img.Tag}
 		m.formActiveField = 0
@@ -275,7 +285,10 @@ func (m *Model) volumeKeys(key string) (tea.Cmd, bool) {
 	vol := m.volumes[m.selectedIdx]
 	switch key {
 	case "b":
-		return m.openVolumeBrowse(vol.Name), true
+		// The Files workspace tab replaced the old browse modal; the shortcut
+		// just navigates to it now.
+		m.volumeTab = domain.VolumeTabFiles
+		return m.loadVolumeTabContentCmd(), true
 	case "B":
 		m.confirmData = domain.ConfirmModalData{
 			Title:      "Backup Volume",

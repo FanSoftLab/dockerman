@@ -129,29 +129,27 @@ func TestImageVolumeClickTracksRenderedRows(t *testing.T) {
 	}
 }
 
-// TestSystemUpDownSelectsAction confirms that in the System section up/down
-// (and j/k) move the Actions-hub selection rather than scrolling the page,
-// so an action can actually be chosen; PgDn/Home still scroll.
-func TestSystemUpDownSelectsAction(t *testing.T) {
+// TestSystemUpDownScrollsPage confirms that in the System section up/down
+// scroll the host overview (the actions hub lives in Diagnostics now), and
+// PgDn keeps paging.
+func TestSystemUpDownScrollsPage(t *testing.T) {
 	m := NewModel()
-	m.termWidth, m.termHeight = 120, 40
+	m.termWidth, m.termHeight = 120, 24 // short terminal => the body overflows
 	m.currentSection = domain.SectionSystem
 	m.currentFocus = domain.FocusWorkspace
+	m.renderSystemSection()
 
 	m.Update(tea.KeyMsg{Type: tea.KeyDown})
-	if m.selectedIdx != 1 {
-		t.Errorf("down must move hub selection to 1, got %d", m.selectedIdx)
+	if m.systemScroll != 1 {
+		t.Errorf("down must scroll the page by one line, got %d", m.systemScroll)
 	}
 	m.Update(tea.KeyMsg{Type: tea.KeyUp})
-	if m.selectedIdx != 0 {
-		t.Errorf("up must move hub selection back to 0, got %d", m.selectedIdx)
+	if m.systemScroll != 0 {
+		t.Errorf("up must scroll back to the top, got %d", m.systemScroll)
 	}
 
-	// Render once so the scroll budget is measured, then PgDn must move it.
-	m.View()
-	beforeScroll := m.systemScroll
 	m.Update(tea.KeyMsg{Type: tea.KeyPgDown})
-	if m.systemScroll == beforeScroll {
+	if m.systemScroll == 0 {
 		t.Error("PgDn must still scroll the System page")
 	}
 }

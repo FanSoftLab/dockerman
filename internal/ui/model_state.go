@@ -207,15 +207,12 @@ type SystemState struct {
 	activeAlerts        []domain.ResourceAlert
 	lastAlertEval       time.Time
 	cleanupPolicySel    int
-	systemActions       []ActionEntry
 	resourceHistory     domain.ResourceRing
 	diagnosticReport    domain.DiagnosticReport
 	workspaceChromeRows int
 	systemScroll        int
-	systemFollowHub     bool
 	systemLineCount     int
 	systemVisibleRows   int
-	systemActionRows    map[int]int
 }
 
 // EventsState holds the live Docker events stream and its filter controls.
@@ -229,11 +226,13 @@ type EventsState struct {
 	eventFilterField int
 }
 
-// DiagnosticsState holds the container diagnostics action list.
+// DiagnosticsState holds the container diagnostics action list plus the
+// active analysis tab of the Diagnostics workspace.
 type DiagnosticsState struct {
 	diagnosticActions    []domain.DiagnosticAction
 	diagnosticSel        int
 	diagnosticActionRows map[int]int
+	diagnosticTab        domain.DiagnosticTab
 }
 
 // NetConnState holds the container diagnostics network-connection panel state,

@@ -60,16 +60,6 @@ func (m *Model) renderActiveModal() string {
 		return m.modalView.RenderConnectivity(m.connectivityNetwork, m.connectivitySource, m.connectivityResults, m.termWidth, m.termHeight)
 	case domain.ModalOrphanVolumes:
 		return m.modalView.RenderOrphanVolumes(m.orphanVolumes, m.orphanSel, m.orphanSelected, m.termWidth, m.termHeight)
-	case domain.ModalVolumeBrowse:
-		return m.modalView.RenderVolumeBrowse(VolumeBrowseView{
-			Name:     m.volumeBrowseName,
-			Path:     m.volumeBrowsePath,
-			Mode:     m.volumeBrowseModeLabel(),
-			Note:     m.volumeBrowseNote,
-			Hint:     m.volumeBrowseHint(),
-			Files:    m.volumeBrowseFiles,
-			Selected: m.volumeBrowseSel,
-		}, m.termWidth, m.termHeight)
 	case domain.ModalComposeService:
 		if m.composeServiceView != nil {
 			return m.modalView.RenderComposeService(*m.composeServiceView, m.composeServiceSel, m.termWidth, m.termHeight)

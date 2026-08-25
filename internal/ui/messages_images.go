@@ -55,11 +55,6 @@ func (m *Model) handleImageMessages(msg tea.Msg) []tea.Cmd {
 			}
 			m.containersUsingCache[msg.ImageID] = msg.Items
 			m.imageContainers = msg.Items
-			if msg.Silent {
-				break
-			}
-			m.statusNotification = fmt.Sprintf("%d containers using image", len(msg.Items))
-			m.showInspectText("Containers using "+msg.ImageID, containersUsingText(msg.Items))
 		}
 
 	case docker.ImageTagMsg:

@@ -20,27 +20,30 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 )
 
-// returnToVolumeBrowse re-opens the volume browser after a viewer/editor that
-// was launched from it closes, so previewing a file does not lose the listing.
+// returnToVolumeBrowse runs after a viewer/editor that was launched from the
+// volume browser closes. The browser itself is the Files workspace tab now, so
+// there is nothing to re-open: the user is already back on the tab.
 func (m *Model) returnToVolumeBrowse(closed domain.ModalType) {
-	if closed == domain.ModalVolumeBrowse {
+	if closed == domain.ModalViewFile || closed == domain.ModalEditFile {
 		m.volumeBrowseReturn = false
-		return
-	}
-	if !m.volumeBrowseReturn {
-		return
-	}
-	switch closed {
-	case domain.ModalViewFile, domain.ModalEditFile:
-		m.volumeBrowseReturn = false
-		m.activeModal = domain.ModalVolumeBrowse
 	}
 }
 
-// handleVolumeBrowseKeys drives the volume browser modal.
-func (m *Model) handleVolumeBrowseKeys(key string) tea.Cmd {
+// volumeFilesActive reports whether the Volumes workspace currently shows the
+// full-screen Files tab (which owns the keyboard for file navigation).
+func (m *Model) volumeFilesActive() bool {
+	return m.currentSection == domain.SectionVolumes && m.volumeTab == domain.VolumeTabFiles
+}
+
+// handleVolumeFilesKeys drives file navigation while the Files TAB is active
+// (the modal browser keeps its own handler). Navigation is local: moving the
+// cursor never refetches, only descending into a directory hits the daemon.
+func (m *Model) handleVolumeFilesKeys(key string) tea.Cmd {
 	page := 10
 	move := func(delta int) {
+		if len(m.volumeBrowseFiles) == 0 {
+			return
+		}
 		m.volumeBrowseSel += delta
 		if m.volumeBrowseSel < 0 {
 			m.volumeBrowseSel = 0
@@ -48,15 +51,13 @@ func (m *Model) handleVolumeBrowseKeys(key string) tea.Cmd {
 		if m.volumeBrowseSel > len(m.volumeBrowseFiles)-1 {
 			m.volumeBrowseSel = len(m.volumeBrowseFiles) - 1
 		}
-		if m.volumeBrowseSel < 0 {
-			m.volumeBrowseSel = 0
-		}
 	}
 
 	switch key {
-	case "q", "esc":
-		m.activeModal = domain.ModalNone
-		m.volumeBrowseReturn = false
+	case "esc":
+		// Esc means "go back" everywhere in the app: leave the Files tab.
+		m.volumeTab = domain.VolumeTabDetails
+		return nil
 	case "up", "k":
 		move(-1)
 	case "down", "j":
@@ -69,7 +70,7 @@ func (m *Model) handleVolumeBrowseKeys(key string) tea.Cmd {
 		m.volumeBrowseSel = 0
 	case "end":
 		move(len(m.volumeBrowseFiles))
-	case "enter":
+	case "enter", "right":
 		f, ok := m.volumeBrowseSelected()
 		if !ok {
 			return nil
@@ -80,6 +81,12 @@ func (m *Model) handleVolumeBrowseKeys(key string) tea.Cmd {
 		}
 		m.volumeBrowseSel = 0
 		return m.dockerService.VolumeBrowseCmd(m.volumeBrowseName, sub)
+	case "backspace", "left":
+		// Step up to the volume root; at the root there is nowhere to go.
+		if sub := parentSub(m.volumeBrowseSub); sub != m.volumeBrowseSub {
+			m.volumeBrowseSel = 0
+			return m.dockerService.VolumeBrowseCmd(m.volumeBrowseName, sub)
+		}
 	case "v":
 		return m.volumeBrowseView()
 	case "e":

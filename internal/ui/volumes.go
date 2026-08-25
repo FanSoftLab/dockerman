@@ -30,17 +30,18 @@ func (m *Model) renderVolumesSection() string {
 	}
 	tabBar := m.styles.TabBar.Width(wsWidth).Render(strings.Join(tabRenders, " "))
 
-	table := m.tableView.RenderVolumes(m.volumes, m.selectedIdx)
-
+	// Details keeps the entity list above the details block; Files is a full
+	// workspace tab that replaces the list entirely.
 	var content string
 	switch m.volumeTab {
 	case domain.VolumeTabDetails:
-		content = m.renderVolumeDetails(wsWidth)
+		table := m.tableView.RenderVolumes(m.volumes, m.selectedIdx)
+		content = lipgloss.JoinVertical(lipgloss.Left, table, "", m.renderVolumeDetails(wsWidth))
 	case domain.VolumeTabFiles:
 		content = m.renderVolumeFiles(wsWidth, mainHeight)
 	}
 
-	return lipgloss.JoinVertical(lipgloss.Left, tabBar, "", table, "", content)
+	return lipgloss.JoinVertical(lipgloss.Left, tabBar, "", content)
 }
 
 func (m *Model) renderVolumeDetails(wsWidth int) string {

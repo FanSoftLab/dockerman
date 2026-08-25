@@ -32,13 +32,9 @@ func runeKey(s string) tea.KeyMsg { return tea.KeyMsg{Type: tea.KeyRunes, Runes:
 
 func TestUIStringsAreEmojiFree(t *testing.T) {
 	m := newTestModel()
-	m.systemActions = systemActionHub()
 	m.diagnosticActions = m.diagnosticActionsList()
 
 	var surfaces []string
-	for _, a := range m.systemActions {
-		surfaces = append(surfaces, a.Label, a.Desc, a.WhatFrees, a.WhatKeeps)
-	}
 	for _, a := range m.diagnosticActions {
 		surfaces = append(surfaces, a.Label, a.Desc)
 	}
@@ -46,7 +42,6 @@ func TestUIStringsAreEmojiFree(t *testing.T) {
 		surfaces = append(surfaces, r.Badge())
 	}
 	surfaces = append(surfaces,
-		m.renderActionsHub(80),
 		m.systemContextMenu(),
 		m.renderContainerContextMenu(),
 		m.renderResourceAlerts(),
@@ -70,7 +65,6 @@ func TestSystemSectionScrolls(t *testing.T) {
 	m := newTestModel()
 	m.currentSection = domain.SectionSystem
 	m.currentFocus = domain.FocusWorkspace
-	m.systemActions = systemActionHub()
 	m.termWidth, m.termHeight = 120, 24 // deliberately short
 
 	first := m.renderSystemSection()
@@ -100,8 +94,8 @@ func TestSystemSectionScrolls(t *testing.T) {
 		t.Error("the bottom of the System view must advertise that there is more above")
 	}
 	// The content that used to be clipped is now reachable.
-	if !strings.Contains(bottom, "Manage runtime") {
-		t.Error("the last Actions hub entry must be reachable by scrolling to the end")
+	if !strings.Contains(bottom, "Architecture:") {
+		t.Error("the daemon info block must be reachable by scrolling to the end")
 	}
 	m.scrollSystemTo(0)
 	if m.systemScroll != 0 {
@@ -113,30 +107,23 @@ func TestSystemSectionScrolls(t *testing.T) {
 	}
 }
 
-func TestSystemArrowsScrollAndJKSelect(t *testing.T) {
+func TestSystemArrowsScrollPage(t *testing.T) {
 	m := NewModel()
 	m.currentSection = domain.SectionSystem
 	m.currentFocus = domain.FocusWorkspace
-	m.termWidth, m.termHeight = 120, 24
-	m.renderSystemSection() // prime the line budget
+	m.termWidth, m.termHeight = 120, 24 // short terminal => the body overflows
+	m.renderSystemSection()             // prime the line budget
 
+	// With the hub moved to Diagnostics, up/down (and j/k) scroll the page.
 	m.Update(tea.KeyMsg{Type: tea.KeyDown})
-	if m.selectedIdx != 1 {
-		t.Errorf("the down arrow must move the hub selection, got %d", m.selectedIdx)
+	if m.systemScroll != 1 {
+		t.Errorf("the down arrow must scroll the System page by one line, got %d", m.systemScroll)
 	}
 
-	before := m.systemScroll
-	m.Update(runeKey("j"))
-	if m.selectedIdx != 2 {
-		t.Errorf("[j] must move the hub selection, got %d", m.selectedIdx)
-	}
 	m.Update(runeKey("k"))
-	if m.selectedIdx != 1 {
-		t.Errorf("[k] must move the hub selection back, got %d", m.selectedIdx)
+	if m.systemScroll != 0 {
+		t.Errorf("[k] must scroll the System page back up, got %d", m.systemScroll)
 	}
-	_ = before
-
-	m.systemScroll = 0
 	m.Update(tea.KeyMsg{Type: tea.KeyPgDown})
 	if m.systemScroll == 0 {
 		t.Error("PgDn must scroll the System workspace")
@@ -158,7 +145,7 @@ func TestSystemScrollResetsOnSectionEntry(t *testing.T) {
 		t.Fatal("expected a non-zero offset to start from")
 	}
 	m.Update(runeKey("2")) // leave for Images
-	m.Update(runeKey("6")) // and come back
+	m.Update(runeKey("7")) // and come back (7 = System in nav order)
 	if m.currentSection != domain.SectionSystem {
 		t.Fatalf("section = %v", m.currentSection)
 	}
@@ -167,12 +154,24 @@ func TestSystemScrollResetsOnSectionEntry(t *testing.T) {
 	}
 }
 
-func TestSystemWheelAndActionClick(t *testing.T) {
+// The System workspace has no clickable rows anymore (the actions hub moved
+// to the Diagnostics Actions hub tab); a click only focuses the workspace and
+// the wheel scrolls the page.
+func TestSystemWheelAndClickFocusOnly(t *testing.T) {
 	m := NewModel()
 	m.currentSection = domain.SectionSystem
-	m.currentFocus = domain.FocusWorkspace
-	m.termWidth, m.termHeight = 120, 40
-	m.renderSystemSection()
+	m.currentFocus = domain.FocusSidebar
+	m.termWidth, m.termHeight = 120, 24 // short terminal => the body overflows
+	m.renderSystemSection()             // prime the line budget
+
+	layout := m.computeLayout()
+	m.handleMouseMsg(tea.MouseMsg{
+		Button: tea.MouseButtonLeft, Action: tea.MouseActionPress,
+		X: layout.SidebarWidth + 4, Y: 6,
+	})
+	if m.currentFocus != domain.FocusWorkspace {
+		t.Errorf("clicking the System body must focus the workspace, got %v", m.currentFocus)
+	}
 
 	m.handleMouseMsg(tea.MouseMsg{Button: tea.MouseButtonWheelDown, Action: tea.MouseActionPress})
 	if m.systemScroll == 0 {
@@ -181,43 +180,6 @@ func TestSystemWheelAndActionClick(t *testing.T) {
 	m.handleMouseMsg(tea.MouseMsg{Button: tea.MouseButtonWheelUp, Action: tea.MouseActionPress})
 	if m.systemScroll != 0 {
 		t.Errorf("wheel up must scroll back, got %d", m.systemScroll)
-	}
-
-	// Clicking an Actions hub row selects and launches it. The hub sits at the
-	// bottom of the body, so scroll there first.
-	layout := m.computeLayout()
-	click := func(row int) {
-		m.handleMouseMsg(tea.MouseMsg{
-			Button: tea.MouseButtonLeft, Action: tea.MouseActionPress,
-			X: layout.SidebarWidth + 4, Y: row,
-		})
-	}
-	m.scrollSystemTo(m.systemLineCount)
-	m.renderSystemSection()
-
-	// "Clean up disk" is destructive, so it must route through the confirm modal.
-	row, ok := rowForAction(m.systemActionRows, 4)
-	if !ok {
-		t.Fatalf("no terminal row recorded for hub entry 4 (Clean up disk): %v", m.systemActionRows)
-	}
-	click(row)
-	if m.selectedIdx != 4 {
-		t.Errorf("clicking hub entry 4 (Clean up disk) must select it, got %d", m.selectedIdx)
-	}
-	if m.activeModal != domain.ModalConfirm {
-		t.Errorf("clicking 'Clean up disk' must ask for confirmation, got %v", m.activeModal)
-	}
-
-	// "Diagnose Docker" only navigates, so it is safe to trigger directly.
-	m.activeModal = domain.ModalNone
-	m.renderSystemSection()
-	row, ok = rowForAction(m.systemActionRows, 0)
-	if !ok {
-		t.Fatalf("no terminal row recorded for hub entry 0 (Diagnose Docker): %v", m.systemActionRows)
-	}
-	click(row)
-	if m.currentSection != domain.SectionDiagnostics {
-		t.Errorf("clicking 'Diagnose Docker' must navigate to Diagnostics, got %v", m.currentSection)
 	}
 }
 
@@ -520,10 +482,13 @@ func TestVolumeBrowseOpensAndReportsMode(t *testing.T) {
 
 	cmd, handled := m.volumeKeys("b")
 	if !handled || cmd == nil {
-		t.Fatal("[b] on the Volumes list must start a browse")
+		t.Fatal("[b] on the Volumes list must open the Files tab")
 	}
-	if m.activeModal != domain.ModalVolumeBrowse {
-		t.Fatalf("browse must open its modal, got %v", m.activeModal)
+	if m.volumeTab != domain.VolumeTabFiles {
+		t.Fatalf("browse shortcut must switch to the Files tab, got %v", m.volumeTab)
+	}
+	if m.activeModal != domain.ModalNone {
+		t.Fatalf("no modal must open, got %v", m.activeModal)
 	}
 	if m.volumeBrowseName != "db-data" {
 		t.Errorf("browse target = %q", m.volumeBrowseName)
@@ -556,10 +521,10 @@ func TestVolumeBrowseOpensAndReportsMode(t *testing.T) {
 		t.Errorf("edit refusal must be explained, got %q", m.statusNotification)
 	}
 
-	// A failed listing keeps the modal open and shows the reason.
+	// A failed listing keeps the Files tab and shows the reason.
 	m.Update(docker.VolumeBrowseMsg{VolumeName: "db-data", Err: errNoAccess{}})
-	if m.activeModal != domain.ModalVolumeBrowse {
-		t.Error("a browse failure must not silently close the modal")
+	if m.currentSection != domain.SectionVolumes || m.volumeTab != domain.VolumeTabFiles {
+		t.Error("a browse failure must not navigate away from the Files tab")
 	}
 	if !strings.Contains(m.volumeBrowseNote, "denied") || !strings.Contains(m.statusNotification, "denied") {
 		t.Errorf("failure must be explained: note=%q status=%q", m.volumeBrowseNote, m.statusNotification)
@@ -572,40 +537,47 @@ func (errNoAccess) Error() string { return "permission denied" }
 
 func TestVolumeBrowseHostModeSupportsViewEditCopy(t *testing.T) {
 	m := NewModel()
+	m.currentSection = domain.SectionVolumes
+	m.currentFocus = domain.FocusWorkspace
+	m.volumeTab = domain.VolumeTabFiles
 	m.volumeBrowseName = "db-data"
 	m.volumeBrowseMount = "/tmp/vol"
 	m.volumeBrowseHelper = false
 	m.volumeBrowseFiles = []domain.FileItem{{Name: "conf.yaml", Size: 12}}
 	m.volumeBrowseSel = 0
-	m.activeModal = domain.ModalVolumeBrowse
 
 	if got := m.volumeBrowseHint(); !strings.Contains(got, "[ e ] Edit") || !strings.Contains(got, "[ c ] Copy") {
 		t.Errorf("host mode must offer edit and copy: %q", got)
 	}
-	if cmd := m.handleVolumeBrowseKeys("v"); cmd == nil {
+	if cmd := m.handleVolumeFilesKeys("v"); cmd == nil {
 		t.Error("[v] must load the file for viewing")
 	}
 	if !m.volumeBrowseReturn {
-		t.Error("viewing must remember to return to the browser")
+		t.Error("viewing must remember to return to the listing")
 	}
-	if cmd := m.handleVolumeBrowseKeys("e"); cmd == nil || m.activeModal != domain.ModalEditFile {
+	if cmd := m.handleVolumeFilesKeys("e"); cmd == nil || m.activeModal != domain.ModalEditFile {
 		t.Errorf("[e] must open the editor, modal=%v", m.activeModal)
 	}
-	// Closing the editor returns to the listing instead of the section.
+	// Closing the editor lands back on the Files tab — no modal re-open.
+	// (The real flow clears the modal before notifying, as modal_keys does.)
+	m.activeModal = domain.ModalNone
 	m.returnToVolumeBrowse(domain.ModalEditFile)
-	if m.activeModal != domain.ModalVolumeBrowse {
-		t.Errorf("closing the editor must return to the browser, got %v", m.activeModal)
+	if m.activeModal != domain.ModalNone {
+		t.Errorf("closing the editor must stay on the Files tab, got modal %v", m.activeModal)
 	}
-	m.activeModal = domain.ModalVolumeBrowse
-	if cmd := m.handleVolumeBrowseKeys("c"); cmd == nil {
+	if m.volumeTab != domain.VolumeTabFiles {
+		t.Errorf("closing the editor must keep the Files tab, got %v", m.volumeTab)
+	}
+	if cmd := m.handleVolumeFilesKeys("c"); cmd == nil {
 		t.Error("[c] must copy the file out")
 	}
-	if cmd := m.handleVolumeBrowseKeys("d"); cmd == nil {
+	if cmd := m.handleVolumeFilesKeys("d"); cmd == nil {
 		t.Error("[d] must download the file to the home directory")
 	}
-	m.handleVolumeBrowseKeys("esc")
-	if m.activeModal != domain.ModalNone {
-		t.Errorf("esc must close the browser, got %v", m.activeModal)
+	// Esc means "go back": from Files it returns to the Details tab.
+	m.handleVolumeFilesKeys("esc")
+	if m.volumeTab != domain.VolumeTabDetails {
+		t.Errorf("esc must leave the Files tab, got %v", m.volumeTab)
 	}
 }
 
@@ -618,10 +590,18 @@ func TestOrphanModalCanBrowseVolume(t *testing.T) {
 	}
 	m.orphanSel = 0
 	if cmd := m.handleModalKeys(runeKey("b")); cmd == nil {
-		t.Fatal("[b] in the orphan modal must start a browse")
+		t.Fatal("[b] in the orphan modal must open the Files tab")
 	}
-	if m.activeModal != domain.ModalVolumeBrowse || m.volumeBrowseName != "orphan-1" {
-		t.Errorf("orphan browse target = %q (modal %v)", m.volumeBrowseName, m.activeModal)
+	// The browse modal is gone: [b] navigates to the Volumes Files tab with
+	// the chosen volume selected.
+	if m.activeModal != domain.ModalNone {
+		t.Errorf("orphan modal must close, got %v", m.activeModal)
+	}
+	if m.currentSection != domain.SectionVolumes || m.volumeTab != domain.VolumeTabFiles {
+		t.Errorf("expected Volumes/Files, got %v/%v", m.currentSection, m.volumeTab)
+	}
+	if len(m.volumes) > 0 && (m.selectedIdx >= len(m.volumes) || m.volumes[m.selectedIdx].Name != "orphan-1") {
+		t.Errorf("orphan volume must be selected, idx=%d", m.selectedIdx)
 	}
 }
 
@@ -635,9 +615,9 @@ func TestSidebarClickReachesDiagnosticsAndEvents(t *testing.T) {
 		want domain.Section
 	}{
 		{2, domain.SectionContainers},
-		{12, domain.SectionSystem},
-		{14, domain.SectionDiagnostics},
-		{16, domain.SectionEvents},
+		{12, domain.SectionEvents},
+		{14, domain.SectionSystem},
+		{16, domain.SectionDiagnostics},
 	} {
 		m := NewModel()
 		m.termWidth, m.termHeight = 120, 40
@@ -728,31 +708,12 @@ func TestExistingMouseNavigationStillWorks(t *testing.T) {
 // ---------------------------------------------------------------------------
 
 func TestRecordedClickRowsMatchRenderedFrame(t *testing.T) {
-	// System actions hub.
-	sys := NewModel()
-	sys.termWidth, sys.termHeight = 130, 40
-	sys.currentSection = domain.SectionSystem
-	sys.currentFocus = domain.FocusWorkspace
-	viewLines(sys)
-	sys.scrollSystemTo(sys.systemLineCount)
-	lines := viewLines(sys)
-	if len(sys.systemActionRows) == 0 {
-		t.Fatal("no Actions hub rows were recorded for hit-testing")
-	}
-	for row, idx := range sys.systemActionRows {
-		if row >= len(lines) {
-			t.Fatalf("recorded row %d is outside the frame (%d lines)", row, len(lines))
-		}
-		if want := sys.systemActions[idx].Label; !strings.Contains(lines[row], want) {
-			t.Errorf("System row %d should hold %q, got %q", row, want, strings.TrimSpace(lines[row]))
-		}
-	}
-
-	// Diagnostics section hub.
+	// Diagnostics section hub (Actions hub tab).
 	diag := NewModel()
 	diag.termWidth, diag.termHeight = 130, 45
 	diag.currentSection = domain.SectionDiagnostics
 	diag.currentFocus = domain.FocusWorkspace
+	diag.diagnosticTab = domain.DiagTabHub
 	dLines := viewLines(diag)
 	if len(diag.diagnosticActionRows) == 0 {
 		t.Fatal("no Diagnostics hub rows were recorded for hit-testing")

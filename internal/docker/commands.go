@@ -225,6 +225,10 @@ func (d *DockerService) BuildxPruneReserveCmd(reserved string) tea.Cmd {
 		if err != nil {
 			return ActionResultMsg{Err: fmt.Errorf("buildx prune (reserved %s): %v: %s", reserved, err, string(out))}
 		}
+		reclaimed := extractReclaimedSpace(string(out))
+		if reclaimed != "" {
+			return ActionResultMsg{Message: fmt.Sprintf("Buildx cache pruned (reserved %s) — reclaimed: %s", reserved, reclaimed)}
+		}
 		return ActionResultMsg{Message: fmt.Sprintf("Buildx cache pruned (reserved %s)", reserved)}
 	}
 }
@@ -241,6 +245,10 @@ func (d *DockerService) BuildxPruneUntilCmd(until string) tea.Cmd {
 		out, err := cmd.CombinedOutput()
 		if err != nil {
 			return ActionResultMsg{Err: fmt.Errorf("buildx prune (until %s): %v: %s", until, err, string(out))}
+		}
+		reclaimed := extractReclaimedSpace(string(out))
+		if reclaimed != "" {
+			return ActionResultMsg{Message: fmt.Sprintf("Buildx cache pruned (until %s) — reclaimed: %s", until, reclaimed)}
 		}
 		return ActionResultMsg{Message: fmt.Sprintf("Buildx cache pruned (until %s)", until)}
 	}
@@ -259,6 +267,10 @@ func (d *DockerService) SystemPruneUntilCmd(until string) tea.Cmd {
 		if err != nil {
 			return ActionResultMsg{Err: fmt.Errorf("system prune (until %s): %v: %s", until, err, string(out))}
 		}
+		reclaimed := extractReclaimedSpace(string(out))
+		if reclaimed != "" {
+			return ActionResultMsg{Message: fmt.Sprintf("System pruned (until %s, no volumes) — reclaimed: %s", until, reclaimed)}
+		}
 		return ActionResultMsg{Message: fmt.Sprintf("System pruned (until %s, no volumes)", until)}
 	}
 }
@@ -275,6 +287,10 @@ func (d *DockerService) ContainersPruneUntilCmd(until string) tea.Cmd {
 		out, err := cmd.CombinedOutput()
 		if err != nil {
 			return ActionResultMsg{Err: fmt.Errorf("container prune (until %s): %v: %s", until, err, string(out))}
+		}
+		reclaimed := extractReclaimedSpace(string(out))
+		if reclaimed != "" {
+			return ActionResultMsg{Message: fmt.Sprintf("Stopped containers pruned (until %s) — reclaimed: %s", until, reclaimed)}
 		}
 		return ActionResultMsg{Message: fmt.Sprintf("Stopped containers pruned (until %s)", until)}
 	}
@@ -316,4 +332,15 @@ func humanizeAge(t time.Time) string {
 	default:
 		return fmt.Sprintf("%dd", int(d.Hours()/24))
 	}
+}
+
+var reclaimedRe = regexp.MustCompile(`(?i)Total reclaimed space:\s*(\S+)`)
+
+// extractReclaimedSpace parses the "Total reclaimed space" line from docker prune output.
+func extractReclaimedSpace(output string) string {
+	matches := reclaimedRe.FindStringSubmatch(output)
+	if len(matches) > 1 {
+		return matches[1]
+	}
+	return ""
 }

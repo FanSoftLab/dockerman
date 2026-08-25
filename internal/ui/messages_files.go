@@ -58,10 +58,7 @@ func (m *Model) handleFileBrowserMessages(msg tea.Msg) []tea.Cmd {
 	case docker.FileContentLoadedMsg:
 		if msg.Err != nil {
 			m.statusNotification = "Error reading file: " + msg.Err.Error()
-			if m.volumeBrowseReturn {
-				m.volumeBrowseReturn = false
-				m.activeModal = domain.ModalVolumeBrowse
-			}
+			m.volumeBrowseReturn = false
 		} else {
 			if m.activeModal == domain.ModalEditFile {
 				m.editFileForm.Content = msg.Content

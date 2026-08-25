@@ -18,7 +18,63 @@ refactors live in commit history.
 - Mouse support in every workspace: tab-bar clicks, list selection that stays
   on the same entity across background re-sorts, full-width rows.
 
+### Removed
+- The standalone volume-browse modal: the Files workspace tab is the single
+  browser now. [b] on a volume (and [b] in the orphan-volumes modal) opens the
+  Files tab; viewing/editing from it returns to the tab instead of re-opening
+  a modal, and Esc leaves the tab back to Details.
+
+### Fixed
+- Images tab shortcuts ([h]/[c]/[D], Alt+2/3) respond instantly even while
+  the image list is still loading; previously the keys were silently ignored
+  until the image fetch completed (~2s), so pressing them right after entering
+  the section did nothing.
+- The containers-using-image inspect modal is gone entirely: [c] and Alt+3
+  only ever open the Containers workspace tab now.
+- The image history tab reads like a changelog: layer number, size, date and
+  the actual command (shell wrappers `/bin/sh -c` and `#(nop)` markers are
+  stripped) instead of a raw truncated "created by" column.
+- The volume Files tab scrolls with the mouse wheel as well as the keyboard.
+- Switching to the Images History/Containers or Volumes Files tab no longer
+  snaps back to Details after a few seconds: periodic refreshes kept resetting
+  the active tab; tabs now reset only when entering a section.
+- The Images "Containers" shortcut ([c], and [h]/[D] for History/Details)
+  switches to the corresponding workspace tab instead of opening a one-off
+  inspect modal.
+- The Volumes Files tab is fully keyboard-navigable now (arrows/j/k,
+  PgUp/PgDn/Home/End, Enter/right opens, Backspace/left goes up,
+  v/e/c/d actions); moving the cursor is local and no longer re-lists the
+  directory on every keystroke.
+- The container table no longer corrupts rows whose state is colorized:
+  padding counted ANSI escapes as width, truncating "exited"/"running" into
+  stray fragments and shifting the remaining columns.
+
 ### Changed
+- Images and Volumes tabs are full workspaces now: History/Containers
+  (Images) and Files (Volumes) replace the whole pane instead of rendering
+  under the entity list; the list stays on Details only.
+- Diagnostics is tabbed: Alerts | History | Storage analyzer | Actions hub
+  (`Alt+1..4` or clicking the tab bar). The actions hub keeps working from
+  any tab via its shortcut letters.
+- System is a pure host overview (load, disk usage, daemon info): the alerts,
+  resource history, storage analyzer and actions hub blocks moved to the
+  Diagnostics tabs instead of being duplicated in both sections.
+- The redundant "Analyze resources" hub entry was removed; the analysis lives
+  in the Diagnostics tabs.
+- Sidebar sections follow a task-based order now: the five Docker object
+  sections (Containers, Images, Volumes, Networks, Compose), then Events
+  (live activity), then System and Diagnostics (host maintenance and deep
+  analysis). Number keys, sidebar arrows and sidebar clicks all follow this
+  display order.
+- The System view reads top-down as attention -> state -> trend -> details ->
+  actions: resource alerts first, then host/container load, resource history,
+  disk usage and daemon info, with the Actions hub last.
+- The Actions hub groups intents by risk progression: safe reads first
+  (Analyze resources, Diagnose Docker, Test connectivity), then maintenance
+  (Update images, Backup data), then the risky cleanup entries last.
+- "Analyze resources" no longer merely re-enters the section it is already
+  in: it refreshes the resource samples and jumps to the history & alerts
+  blocks at the top of the System view.
 - Initial log load paints once after a short debounce instead of scrolling
   per chunk; a live tail still follows visibly.
 - Table rows span the full width of the right block; the selection highlight

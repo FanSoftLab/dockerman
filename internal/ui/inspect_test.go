@@ -63,12 +63,17 @@ func TestDiagnosticActionsList_IsPopulatedAndUnique(t *testing.T) {
 func TestRenderDiagnosticsAndEventsSections(t *testing.T) {
 	m := newTestModel()
 
+	// The actions hub lives on its own tab now.
+	m.diagnosticTab = domain.DiagTabHub
 	out := m.renderDiagnosticsSection()
 	if !strings.Contains(out, "ACTIONS HUB") {
 		t.Error("diagnostics body should include the actions hub")
 	}
 	if !strings.Contains(out, "Disk Cleanup") {
 		t.Error("diagnostics body should list the cleanup action")
+	}
+	if !strings.Contains(out, "Alerts") || !strings.Contains(out, "History") || !strings.Contains(out, "Storage analyzer") {
+		t.Errorf("diagnostics tab bar must list all four tabs: %q", strings.Split(out, "\n")[0])
 	}
 
 	// Empty event buffer must render a waiting hint, not panic.
@@ -108,19 +113,33 @@ func TestRenderSystemSection_IncludesAnalyzerAndAlerts(t *testing.T) {
 
 	// The System workspace is scrollable, so the whole body is asserted through
 	// systemBodyLines; renderSystemSection only draws the visible slice.
-	full, _ := m.systemBodyLines(100)
+	full := m.systemBodyLines(100)
 	out := strings.Join(full, "\n")
-	for _, want := range []string{"STORAGE ANALYZER", "DAEMON INFO", "overlay2", "Reclaimable:", "RESOURCE ALERTS"} {
+	for _, want := range []string{"HOST LOAD", "CONTAINER LOAD", "DISK USAGE", "DAEMON INFO", "overlay2", "Reclaimable Space:"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("system section is missing %q", want)
 		}
 	}
-	// Disk at 95% and memory at 92% are both over threshold.
-	if !strings.Contains(out, "Host disk at") {
-		t.Error("expected a disk alert above the 80% threshold")
+	// The analysis surfaces moved to the Diagnostics tabs: alerts and the
+	// per-category storage analyzer must NOT render in System anymore.
+	for _, gone := range []string{"RESOURCE ALERTS", "STORAGE ANALYZER", "Host disk at", "Host memory at"} {
+		if strings.Contains(out, gone) {
+			t.Errorf("system section must not duplicate diagnostics content %q", gone)
+		}
 	}
-	if !strings.Contains(out, "Host memory at") {
-		t.Error("expected a memory alert above the 85% threshold")
+
+	// The alerts render on the Diagnostics Alerts tab instead.
+	m.currentSection = domain.SectionDiagnostics
+	m.diagnosticTab = domain.DiagTabAlerts
+	alerts := m.renderDiagAlerts(100)
+	if !strings.Contains(alerts, "Host disk at") || !strings.Contains(alerts, "Host memory at") {
+		t.Errorf("diagnostics alerts tab must show threshold alerts: %s", alerts)
+	}
+
+	// The per-category analyzer renders on the Storage analyzer tab.
+	m.diagnosticTab = domain.DiagTabStorage
+	if !strings.Contains(m.renderDiagnosticsSection(), "STORAGE ANALYZER") {
+		t.Error("storage tab must show the per-category analyzer")
 	}
 
 	// A healthy system should report no alerts instead of an empty block.
@@ -387,8 +406,8 @@ func TestSidebarIncludesPhase1Sections(t *testing.T) {
 	m.events = []domain.DockerEvent{{Type: "container", Action: "start"}}
 	m.updateCounts()
 	out := m.renderSidebar()
-	if !strings.Contains(out, "[7] Diagnostics") || !strings.Contains(out, "[8] Events") {
-		t.Errorf("sidebar must expose sections 7 and 8:\n%s", out)
+	if !strings.Contains(out, "[6] Events") || !strings.Contains(out, "[7] System") || !strings.Contains(out, "[8] Diagnostics") {
+		t.Errorf("sidebar must expose the last three sections in nav order:\n%s", out)
 	}
 	if m.counts.Events != 1 {
 		t.Errorf("event count = %d, want 1", m.counts.Events)
@@ -462,13 +481,6 @@ func TestImageTextFormatters(t *testing.T) {
 	layers := []domain.ImageLayer{{ID: "sha256:bbbb", Size: 100, SizeStr: "100 B"}, {ID: "sha256:cccc", Size: 50, SizeStr: "50 B"}}
 	if got := imageLayersText(layers); !strings.Contains(got, "2 layers") {
 		t.Errorf("layers text = %q", got)
-	}
-
-	if got := containersUsingText(nil); !strings.Contains(got, "No containers") {
-		t.Errorf("empty containers = %q", got)
-	}
-	if got := containersUsingText([]domain.ContainerItem{{ID: "abc", Name: "web", State: "running"}}); !strings.Contains(got, "web") {
-		t.Errorf("containers text = %q", got)
 	}
 
 	detail := domain.ImageDetail{ID: "sha256:dddd", Tag: "nginx:latest", Digest: "sha256:eeee", Platforms: "linux/amd64", History: hist}
