@@ -47,6 +47,10 @@ type ContainerState struct {
 	inspectViewport      viewport.Model
 	inspectTitle         string
 	inspectContent       string
+
+	// In-section fuzzy quick-find filter (toggled with '/').
+	listFilterQuery  string
+	listFilterActive bool
 }
 
 // ImageState caches image-related lookups and search results, plus the tab the
@@ -64,6 +68,10 @@ type ImageState struct {
 	imageHistory         []domain.ImageHistoryEntry
 	imageContainers      []domain.ContainerItem
 	selectedImageID      string
+
+	// In-section fuzzy quick-find filter (toggled with '/').
+	listFilterQuery  string
+	listFilterActive bool
 }
 
 // VolumeState holds the volume list and the orphan/inspect browser state, plus
@@ -84,11 +92,19 @@ type VolumeState struct {
 	volumeBrowseMount  string
 	volumeBrowseNote   string
 	volumeBrowseReturn bool
+
+	// In-section fuzzy quick-find filter (toggled with '/').
+	listFilterQuery  string
+	listFilterActive bool
 }
 
 // NetworkState holds the network list.
 type NetworkState struct {
 	networks []domain.NetworkItem
+
+	// In-section fuzzy quick-find filter (toggled with '/').
+	listFilterQuery  string
+	listFilterActive bool
 }
 
 // ComposeState holds the compose stacks and the expanded service view, plus
@@ -106,6 +122,10 @@ type ComposeState struct {
 	selectedComposeName    string
 	composeInspectViewport viewport.Model
 	composeContainerStats  map[string]domain.ContainerRealtimeStats // containerID -> stats
+
+	// In-section fuzzy quick-find filter (toggled with '/').
+	listFilterQuery  string
+	listFilterActive bool
 }
 
 // LogState holds the active container log stream/projection and its search,
@@ -266,4 +286,7 @@ type EnvState struct {
 // PrefsState holds the persisted user preferences.
 type PrefsState struct {
 	sortPrefs domain.SortPrefs
+	// splitDetail enables the opt-in master-detail panes (default off so the
+	// original full-width layout and its mouse math stay the default).
+	splitDetail bool
 }

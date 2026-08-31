@@ -77,6 +77,8 @@ type Model struct {
 	NetConnState
 	EnvState
 	PrefsState
+	ToastState
+	palette PaletteState
 
 	err error
 
@@ -196,6 +198,7 @@ func (m *Model) loadPrefs() {
 		SectionName string                  `json:"sectionName"`
 		Thresholds  domain.ThresholdsConfig `json:"thresholds"`
 		Policies    []domain.CleanupPolicy  `json:"cleanupPolicies"`
+		SplitDetail bool                    `json:"splitDetail"`
 	}
 	if err := json.Unmarshal(data, &p); err != nil {
 		return
@@ -216,6 +219,7 @@ func (m *Model) loadPrefs() {
 	if len(p.Policies) > 0 {
 		m.cleanupPolicies = p.Policies
 	}
+	m.splitDetail = p.SplitDetail
 }
 
 // savePrefs persists the current sort preferences and active section.
@@ -229,7 +233,8 @@ func (m *Model) savePrefs() {
 		SectionName string                  `json:"sectionName"`
 		Thresholds  domain.ThresholdsConfig `json:"thresholds"`
 		Policies    []domain.CleanupPolicy  `json:"cleanupPolicies"`
-	}{Sort: m.sortPrefs, SectionName: m.currentSection.String(), Thresholds: m.thresholds, Policies: m.cleanupPolicies}
+		SplitDetail bool                    `json:"splitDetail"`
+	}{Sort: m.sortPrefs, SectionName: m.currentSection.String(), Thresholds: m.thresholds, Policies: m.cleanupPolicies, SplitDetail: m.splitDetail}
 	data, err := json.MarshalIndent(p, "", "  ")
 	if err != nil {
 		return
@@ -273,6 +278,7 @@ func (m *Model) Init() tea.Cmd {
 		m.tickEvery(),
 		m.listTickEvery(),
 		m.scheduledCleanupTick(),
+		m.everyToastTick(),
 	)
 }
 
@@ -679,6 +685,13 @@ func (m *Model) switchSection(sec domain.Section) {
 	m.selectedIdx = 0
 	m.systemScroll = 0
 	m.clearFileSelections()
+	// Each list section owns its own quick-find filter; leaving a section
+	// drops its filter so re-entering starts clean.
+	m.ContainerState.listFilterQuery, m.ContainerState.listFilterActive = "", false
+	m.ImageState.listFilterQuery, m.ImageState.listFilterActive = "", false
+	m.VolumeState.listFilterQuery, m.VolumeState.listFilterActive = "", false
+	m.NetworkState.listFilterQuery, m.NetworkState.listFilterActive = "", false
+	m.ComposeState.listFilterQuery, m.ComposeState.listFilterActive = "", false
 	// Entering a tabbed workspace always starts on its first tab so the view
 	// is predictable; compose payloads refetch on tab entry. This must happen
 	// ONLY on section entry — periodic refreshes must keep the active tab.
@@ -797,6 +810,14 @@ func (m *Model) handleMouseMsg(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 	contentX := wx - 2
 	if contentX < 0 {
 		contentX = 0
+	}
+
+	// In the opt-in split layout, the list pane only occupies the left
+	// ListPaneWidth columns; clicks in the right (detail) pane must not select a
+	// list row. The tab bar (row 2) is full width, so it stays clickable.
+	if m.splitDetailActive() && y > 2 && contentX >= layout.ListPaneWidth {
+		m.currentFocus = domain.FocusWorkspace
+		return m, tea.Batch(cmds...)
 	}
 
 	if m.currentSection == domain.SectionContainers {
@@ -951,6 +972,25 @@ func (m *Model) visibleListIndex(total, y, dataTop, selectedIdx int) int {
 	return idx
 }
 
+// splitDetailActive reports whether the master-detail panes should render for
+// the current section/tab. Off unless the user opts in via prefs.
+func (m *Model) splitDetailActive() bool {
+	if !m.splitDetail {
+		return false
+	}
+	switch m.currentSection {
+	case domain.SectionContainers:
+		return m.currentTab == domain.TabDetails
+	case domain.SectionImages:
+		return m.imageTab == domain.ImageTabDetails
+	case domain.SectionVolumes:
+		return m.volumeTab == domain.VolumeTabDetails
+	case domain.SectionNetworks, domain.SectionCompose:
+		return true
+	}
+	return false
+}
+
 // sectionHasSelectableList reports whether the current section shows a plain
 // entity list whose selection can be moved (used by mouse-wheel scrolling).
 func (m *Model) sectionHasSelectableList() bool {
@@ -972,26 +1012,9 @@ func (m *Model) sectionHasSelectableList() bool {
 
 // wheelMoveSelection moves the list selection by delta positions, mirroring
 // the arrow-key path (including selection sync and tab-content reload), and
-// returns any follow-up commands.
+// returns any follow-up commands. It honours the active quick-find filter.
 func (m *Model) wheelMoveSelection(delta int) []tea.Cmd {
-	n := m.getCurrentSectionListLength()
-	if n <= 0 {
-		return nil
-	}
-	next := m.selectedIdx + delta
-	if next < 0 {
-		next = 0
-	}
-	if next >= n {
-		next = n - 1
-	}
-	if next == m.selectedIdx {
-		return nil
-	}
-	m.selectedIdx = next
-	m.refreshSelectedContainerID()
-	m.syncSectionSelection()
-	if cmd := m.loadSectionEntityCmd(); cmd != nil {
+	if cmd := m.moveListSelection(delta); cmd != nil {
 		return []tea.Cmd{cmd}
 	}
 	return nil
@@ -1560,7 +1583,7 @@ func (m *Model) submitModal() tea.Cmd {
 			m.thresholds.BuildCacheBytes = int64(v * 1024 * 1024 * 1024)
 		}
 		m.savePrefs()
-		m.statusNotification = "Alert thresholds updated and saved"
+		m.notify(domain.ToastSuccess, "Alert thresholds updated and saved")
 		return nil
 	}
 	return nil
@@ -1987,7 +2010,7 @@ func (m *Model) setLogsContent() {
 // setStatus sets a temporary status notification message.
 func (m *Model) setStatus(msg string) tea.Cmd {
 	return func() tea.Msg {
-		m.statusNotification = msg
+		m.notify(domain.ToastInfo, msg)
 		return nil
 	}
 }
@@ -2642,10 +2665,10 @@ func (m *Model) View() string {
 	layout := lipgloss.JoinVertical(lipgloss.Left, headerView, mainContent, footerView)
 
 	if view := m.renderActiveModal(); view != "" {
-		return view
+		return m.composePalette(m.composeToasts(view))
 	}
 
-	return layout
+	return m.composePalette(m.composeToasts(layout))
 }
 
 func (m *Model) renderHeader() string {
@@ -2764,6 +2787,12 @@ func (m *Model) renderWorkspace() string {
 	wsWidth := layout.WorkspaceWidth
 	mainHeight := layout.MainHeight
 
+	// Opt-in master-detail split: render the list + detail panes instead of the
+	// default full-width workspace.
+	if m.splitDetailActive() {
+		return m.renderSplitWorkspace(layout, wsWidth, mainHeight)
+	}
+
 	// Set tableView dimensions so tables stretch to fill workspace width.
 	m.tableView.SetDimensions(wsWidth, mainHeight-2)
 
@@ -2849,7 +2878,16 @@ func (m *Model) workspaceBody() string {
 	case domain.SectionImages:
 		return m.renderImagesSection()
 	case domain.SectionNetworks:
-		return m.tableView.RenderNetworks(m.networks, m.selectedIdx)
+		dispNets := m.networks
+		netSel := m.selectedIdx
+		if idxs := m.currentListFilterIndices(); idxs != nil {
+			dispNets = make([]domain.NetworkItem, len(idxs))
+			for i, ix := range idxs {
+				dispNets[i] = m.networks[ix]
+			}
+			netSel = indexOfInt(idxs, m.selectedIdx)
+		}
+		return m.tableView.RenderNetworks(dispNets, netSel)
 	case domain.SectionVolumes:
 		return m.renderVolumesSection()
 	case domain.SectionCompose:
@@ -2912,71 +2950,17 @@ func (m *Model) renderContainersSection() string {
 	var content string
 	switch m.currentTab {
 	case domain.TabDetails:
-		tableContent := m.tableView.RenderContainers(m.containers, m.selectedIdx)
-		statsContent := ""
-		divider := ""
-		if len(m.containers) > m.selectedIdx {
-			st := m.activeStats
-			memMB := float64(st.MemoryUsage) / (1024 * 1024)
-			limitMB := float64(st.MemoryLimit) / (1024 * 1024)
-			memPct := 0.0
-			if limitMB > 0 {
-				memPct = (memMB / limitMB) * 100
+		dispConts := m.containers
+		contSel := m.selectedIdx
+		if idxs := m.currentListFilterIndices(); idxs != nil {
+			dispConts = make([]domain.ContainerItem, len(idxs))
+			for i, ix := range idxs {
+				dispConts[i] = m.containers[ix]
 			}
-			rxMB := float64(st.NetworkRx) / (1024 * 1024)
-			txMB := float64(st.NetworkTx) / (1024 * 1024)
-
-			sel := m.containers[m.selectedIdx]
-			cid := sel.ID
-			if len(cid) > 12 {
-				cid = cid[:12]
-			}
-			stateStyle := m.styles.StatusStopped
-			if sel.State == "running" {
-				stateStyle = m.styles.StatusRunning
-			} else if sel.State == "restarting" || sel.State == "paused" {
-				stateStyle = m.styles.StatusWarning
-			}
-			divider = m.blockDivider(wsWidth)
-
-			selectedBlock := []string{
-				m.styles.AccentText.Render(fmt.Sprintf("● SELECTED: %s (%s)", sel.Name, cid)),
-			}
-			containerBlock := []string{
-				m.styles.TableHeader.Render(fmt.Sprintf("CONTAINER (%s):", sel.Name)),
-				fmt.Sprintf("  %s %s   %s %s", m.styles.FieldKey.Render("State:"), stateStyle.Render(sel.State), m.styles.FieldKey.Render("Status:"), m.styles.FieldValue.Render(truncateString(sel.Status, 40))),
-				fmt.Sprintf("  %s %s", m.styles.FieldKey.Render("Image:"), m.styles.FieldValue.Render(truncateString(sel.Image, 40))),
-				fmt.Sprintf("  %s %s", m.styles.FieldKey.Render("Created:"), m.styles.FieldValue.Render(sel.CreatedAt)),
-				fmt.Sprintf("  %s %s", m.styles.FieldKey.Render("Ports:"), m.styles.FieldValue.Render(truncateString(sel.Ports, 40))),
-			}
-			statsBlock := []string{
-				m.styles.TableHeader.Render(fmt.Sprintf("REAL-TIME STATS (%s):", sel.Name)),
-				fmt.Sprintf("  %s %s", m.styles.FieldKey.Render("CPU Usage:"), m.styles.FieldValue.Render(fmt.Sprintf("%.2f%%", st.CPUPercent))),
-				fmt.Sprintf("  %s %s", m.styles.FieldKey.Render("Memory Usage:"), m.styles.FieldValue.Render(fmt.Sprintf("%.2f MB / %.2f MB (%.2f%%)", memMB, limitMB, memPct))),
-				fmt.Sprintf("  %s %s", m.styles.FieldKey.Render("Network I/O:"), m.styles.FieldValue.Render(fmt.Sprintf("Rx %.2f MB / Tx %.2f MB", rxMB, txMB))),
-				fmt.Sprintf("  %s %s", m.styles.FieldKey.Render("Block I/O:"), m.styles.FieldValue.Render(fmt.Sprintf("Read %d B / Write %d B", st.BlockRead, st.BlockWrite))),
-			}
-
-			var sb strings.Builder
-			sb.WriteString(strings.Join(selectedBlock, "\n"))
-			sb.WriteString("\n")
-			sb.WriteString(divider)
-			sb.WriteString("\n")
-			sb.WriteString(strings.Join(containerBlock, "\n"))
-			sb.WriteString("\n")
-			sb.WriteString(divider)
-			sb.WriteString("\n")
-			sb.WriteString(strings.Join(statsBlock, "\n"))
-			sb.WriteString("\n")
-			sb.WriteString(divider)
-			sb.WriteString("\n")
-			sb.WriteString(m.renderContainerResourceHistory(wsWidth))
-			sb.WriteString("\n")
-			sb.WriteString(m.styles.MutedText.Render(
-				"Deep inspection (health, limits, security, mounts, sockets) lives on the [Diagnostics] tab — [alt+6]"))
-			statsContent = sb.String()
+			contSel = indexOfInt(idxs, m.selectedIdx)
 		}
-		content = lipgloss.JoinVertical(lipgloss.Left, tableContent, "", divider, statsContent)
+		tableContent := m.tableView.RenderContainers(dispConts, contSel)
+		content = lipgloss.JoinVertical(lipgloss.Left, tableContent, "", m.containerDetailBlock(wsWidth))
 
 	case domain.TabLogs:
 		if len(m.logLines) > 0 || m.logAllMode {
@@ -3126,6 +3110,75 @@ func appendRenderedLines(dst []string, blocks ...string) []string {
 		dst = append(dst, strings.Split(b, "\n")...)
 	}
 	return dst
+}
+
+// containerDetailBlock renders the selected-container detail (key fields +
+// real-time stats + resource-history sparkline). Extracted from
+// renderContainersSection so the master-detail split can reuse it in the right
+// pane without duplicating layout math.
+func (m *Model) containerDetailBlock(wsWidth int) string {
+	if !(len(m.containers) > m.selectedIdx) {
+		return ""
+	}
+	st := m.activeStats
+	memMB := float64(st.MemoryUsage) / (1024 * 1024)
+	limitMB := float64(st.MemoryLimit) / (1024 * 1024)
+	memPct := 0.0
+	if limitMB > 0 {
+		memPct = (memMB / limitMB) * 100
+	}
+	rxMB := float64(st.NetworkRx) / (1024 * 1024)
+	txMB := float64(st.NetworkTx) / (1024 * 1024)
+
+	sel := m.containers[m.selectedIdx]
+	cid := sel.ID
+	if len(cid) > 12 {
+		cid = cid[:12]
+	}
+	stateStyle := m.styles.StatusStopped
+	if sel.State == "running" {
+		stateStyle = m.styles.StatusRunning
+	} else if sel.State == "restarting" || sel.State == "paused" {
+		stateStyle = m.styles.StatusWarning
+	}
+	divider := m.blockDivider(wsWidth)
+
+	selectedBlock := []string{
+		m.styles.AccentText.Render(fmt.Sprintf("● SELECTED: %s (%s)", sel.Name, cid)),
+	}
+	containerBlock := []string{
+		m.styles.TableHeader.Render(fmt.Sprintf("CONTAINER (%s):", sel.Name)),
+		fmt.Sprintf("  %s %s   %s %s", m.styles.FieldKey.Render("State:"), stateStyle.Render(sel.State), m.styles.FieldKey.Render("Status:"), m.styles.FieldValue.Render(truncateString(sel.Status, 40))),
+		fmt.Sprintf("  %s %s", m.styles.FieldKey.Render("Image:"), m.styles.FieldValue.Render(truncateString(sel.Image, 40))),
+		fmt.Sprintf("  %s %s", m.styles.FieldKey.Render("Created:"), m.styles.FieldValue.Render(sel.CreatedAt)),
+		fmt.Sprintf("  %s %s", m.styles.FieldKey.Render("Ports:"), m.styles.FieldValue.Render(truncateString(sel.Ports, 40))),
+	}
+	statsBlock := []string{
+		m.styles.TableHeader.Render(fmt.Sprintf("REAL-TIME STATS (%s):", sel.Name)),
+		fmt.Sprintf("  %s %s", m.styles.FieldKey.Render("CPU Usage:"), m.styles.FieldValue.Render(fmt.Sprintf("%.2f%%", st.CPUPercent))),
+		fmt.Sprintf("  %s %s", m.styles.FieldKey.Render("Memory Usage:"), m.styles.FieldValue.Render(fmt.Sprintf("%.2f MB / %.2f MB (%.2f%%)", memMB, limitMB, memPct))),
+		fmt.Sprintf("  %s %s", m.styles.FieldKey.Render("Network I/O:"), m.styles.FieldValue.Render(fmt.Sprintf("Rx %.2f MB / Tx %.2f MB", rxMB, txMB))),
+		fmt.Sprintf("  %s %s", m.styles.FieldKey.Render("Block I/O:"), m.styles.FieldValue.Render(fmt.Sprintf("Read %d B / Write %d B", st.BlockRead, st.BlockWrite))),
+	}
+
+	var sb strings.Builder
+	sb.WriteString(strings.Join(selectedBlock, "\n"))
+	sb.WriteString("\n")
+	sb.WriteString(divider)
+	sb.WriteString("\n")
+	sb.WriteString(strings.Join(containerBlock, "\n"))
+	sb.WriteString("\n")
+	sb.WriteString(divider)
+	sb.WriteString("\n")
+	sb.WriteString(strings.Join(statsBlock, "\n"))
+	sb.WriteString("\n")
+	sb.WriteString(divider)
+	sb.WriteString("\n")
+	sb.WriteString(m.renderContainerResourceHistory(wsWidth))
+	sb.WriteString("\n")
+	sb.WriteString(m.styles.MutedText.Render(
+		"Deep inspection (health, limits, security, mounts, sockets) lives on the [Diagnostics] tab — [alt+6]"))
+	return sb.String()
 }
 
 // blockDivider renders the horizontal rule used to separate blocks inside a
@@ -3357,6 +3410,9 @@ type footerCacheKey struct {
 	// alertsGen bumps whenever activeAlerts is recomputed, so the cached
 	// footer never outlives an alert state change.
 	alertsGen int
+	// filter carries the active quick-find query ("" when none) so the footer
+	// chip repaints when filtering starts/stops/updates.
+	filter string
 }
 
 func (m *Model) renderFooter() string {
@@ -3367,6 +3423,7 @@ func (m *Model) renderFooter() string {
 		opTotal:   m.opTotal,
 		opDone:    m.opDone,
 		width:     m.termWidth,
+		filter:    m.listFilterLabel(),
 	}
 	key.alertsGen = m.alertsGen
 	if m.opRunning {
@@ -3419,12 +3476,16 @@ func (m *Model) buildFooter(key footerCacheKey) string {
 	// footer width so the wrap can never produce a second row. The Footer
 	// style carries horizontal padding that counts toward its Width, so the
 	// text budget is width minus the outer box (2) and the padding (2).
+	chip := ""
+	if key.filter != "" {
+		chip = fmt.Sprintf(" | Filter: /%s", key.filter)
+	}
 	prefix := fmt.Sprintf("%s%s | Status: ", shortcuts, m.sortIndicator())
-	budget := key.width - 4 - lipgloss.Width(prefix)
+	budget := key.width - 4 - lipgloss.Width(prefix) - lipgloss.Width(chip)
 	if budget < 20 {
 		budget = 20
 	}
-	status = truncateString(singleLineStatus(status), budget)
+	status = truncateString(singleLineStatus(status)+chip, budget)
 
 	footer := m.styles.Footer.Width(key.width - 2).Render(fmt.Sprintf("%s%s | Status: %s", shortcuts, m.sortIndicator(), status))
 	if banner := m.alertBanner(); banner != "" {
@@ -3626,7 +3687,7 @@ func (m *Model) applyEnvFile(msg EnvFileLoadedMsg) {
 	s := &m.envManager
 	if msg.Err != nil {
 		s.Status = "Failed to read " + msg.Path + ": " + msg.Err.Error()
-		m.statusNotification = s.Status
+		m.notify(domain.ToastInfo, s.Status)
 		return
 	}
 	switch msg.Purpose {
@@ -3644,20 +3705,20 @@ func (m *Model) applyEnvFile(msg EnvFileLoadedMsg) {
 	}
 	s.ClampSel()
 	s.Recompare()
-	m.statusNotification = s.Status
+	m.notify(domain.ToastInfo, s.Status)
 }
 
 func (m *Model) applyFileDiff(msg docker.FileDiffMsg) {
 	m.diffData.Loading = false
 	if msg.Err != nil {
 		m.diffData.Err = msg.Err.Error()
-		m.statusNotification = "Diff failed: " + msg.Err.Error()
+		m.notify(domain.ToastError, "Diff failed: "+msg.Err.Error())
 		return
 	}
 	m.diffData.Err = ""
 	m.diffData.Result = docker.ComputeLineDiff(docker.SplitDiffLines(msg.Local), docker.SplitDiffLines(msg.Container))
 	m.diffData.Offset = 0
-	m.statusNotification = "Diff " + filepath.Base(msg.LocalPath) + ": " + m.diffData.Result.Summary()
+	m.notify(domain.ToastInfo, "Diff "+filepath.Base(msg.LocalPath)+": "+m.diffData.Result.Summary())
 }
 
 func (m *Model) envManagerEnvLoaded(containerID string, env []string) {
@@ -4119,7 +4180,7 @@ func (m *Model) openOrphanVolumesModal() {
 	m.orphanSel = 0
 	m.activeModal = domain.ModalOrphanVolumes
 	if len(m.orphanVolumes) == 0 {
-		m.statusNotification = "No orphan volumes — every volume is mounted by a container"
+		m.notify(domain.ToastInfo, "No orphan volumes — every volume is mounted by a container")
 	}
 }
 

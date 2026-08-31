@@ -87,6 +87,13 @@ type Styles struct {
 	LogGutter        lipgloss.Style
 	LogSearchHit     lipgloss.Style
 	LogCursor        lipgloss.Style
+
+	// Toast overlay styles (transient, auto-dismissing notifications).
+	ToastBox     lipgloss.Style
+	ToastInfo    lipgloss.Style
+	ToastWarn    lipgloss.Style
+	ToastError   lipgloss.Style
+	ToastSuccess lipgloss.Style
 }
 
 func DefaultStyles() Styles {
@@ -219,5 +226,15 @@ func DefaultStyles() Styles {
 			Border(lipgloss.NormalBorder()).
 			BorderForeground(ColorBorder).
 			Padding(0, 1),
+
+		ToastBox: lipgloss.NewStyle().
+			Border(lipgloss.RoundedBorder()).
+			BorderForeground(ColorBorder).
+			Background(ColorModalBg).
+			Padding(0, 1),
+		ToastInfo:    lipgloss.NewStyle().Foreground(ColorLogInfo),
+		ToastWarn:    lipgloss.NewStyle().Foreground(ColorWarning),
+		ToastError:   lipgloss.NewStyle().Foreground(ColorDanger),
+		ToastSuccess: lipgloss.NewStyle().Foreground(ColorRunning),
 	}
 }

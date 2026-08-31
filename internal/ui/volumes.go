@@ -35,7 +35,16 @@ func (m *Model) renderVolumesSection() string {
 	var content string
 	switch m.volumeTab {
 	case domain.VolumeTabDetails:
-		table := m.tableView.RenderVolumes(m.volumes, m.selectedIdx)
+		dispVols := m.volumes
+		volSel := m.selectedIdx
+		if idxs := m.currentListFilterIndices(); idxs != nil {
+			dispVols = make([]domain.VolumeItem, len(idxs))
+			for i, ix := range idxs {
+				dispVols[i] = m.volumes[ix]
+			}
+			volSel = indexOfInt(idxs, m.selectedIdx)
+		}
+		table := m.tableView.RenderVolumes(dispVols, volSel)
 		content = lipgloss.JoinVertical(lipgloss.Left, table, "", m.renderVolumeDetails(wsWidth))
 	case domain.VolumeTabFiles:
 		content = m.renderVolumeFiles(wsWidth, mainHeight)

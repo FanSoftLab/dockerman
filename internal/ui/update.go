@@ -28,6 +28,10 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			switch k.String() {
 			case "q", "ctrl+c", "esc":
 				return m, tea.Quit
+			case "ctrl+k":
+				// The palette is pure UI, so it still works without a daemon.
+				m.togglePalette()
+				return m, nil
 			}
 		}
 		return m, nil
@@ -151,6 +155,14 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			cmds = append(cmds, cmd)
 		}
 
+	case toastTickMsg:
+		// Drop expired toasts. Re-schedule the next prune tick whenever any
+		// toast remains so the queue keeps draining after the TTL elapses.
+		m.pruneExpiredToasts(time.Time(msg))
+		if len(m.queue) > 0 {
+			cmds = append(cmds, m.everyToastTick())
+		}
+
 	case docker.ContainerEnvLoadedMsg,
 		docker.ContainersLoadedMsg,
 		docker.ContainerStatsLoadedMsg,
@@ -224,6 +236,47 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				cmds = append(cmds, cmd)
 			}
 			return m, tea.Batch(cmds...)
+		}
+
+		// Command palette (Ctrl+K). While open, every key belongs to the
+		// palette. It never opens over a modal, so it cannot trap the modal's
+		// keyboard.
+		if m.palette.open {
+			return m.handlePaletteKey(msg)
+		}
+		if msg.String() == "ctrl+k" {
+			if m.activeModal == domain.ModalNone {
+				m.togglePalette()
+			}
+			return m, nil
+		}
+
+		// In-section quick-find ('/'): while active and focus is on the
+		// workspace, capture typing into the filter query. List sections only
+		// (TabDetails / Networks / Compose), so it never fights the log search
+		// or diagnostics search which own '/' on their own tabs.
+		if m.currentFocus == domain.FocusWorkspace && m.listFilterActiveNow() {
+			switch msg.String() {
+			case "esc":
+				m.clearListFilter()
+				return m, nil
+			case "enter", "tab":
+				// Keep the query; just stop capturing so other keys work.
+				if _, a := m.listFilterState(); a != nil {
+					*a = false
+				}
+				return m, nil
+			case "backspace":
+				m.backspaceListFilterQuery()
+				return m, nil
+			case "ctrl+u":
+				m.clearListFilterQuery()
+				return m, nil
+			}
+			if len(msg.Runes) == 1 && msg.Runes[0] >= 32 && msg.Runes[0] != 127 {
+				m.appendListFilterQuery(string(msg.Runes[0]))
+				return m, nil
+			}
 		}
 
 		// The Volumes Files tab owns the keyboard for file navigation:
@@ -443,6 +496,23 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 
 		switch msg.String() {
+		case "/":
+			// Toggle in-section fuzzy quick-find on list sections only.
+			if m.currentFocus == domain.FocusWorkspace && m.listFilterable() {
+				m.toggleListFilter()
+				return m, nil
+			}
+
+		case "z":
+			if m.currentFocus == domain.FocusWorkspace {
+				m.splitDetail = !m.splitDetail
+				if m.splitDetail {
+					m.notifyInfo("Split detail panes on")
+				} else {
+					m.notifyInfo("Split detail panes off")
+				}
+			}
+
 		case "q", "ctrl+c":
 			return m, tea.Quit
 
@@ -554,11 +624,8 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					if m.selectedProcIdx > 0 {
 						m.selectedProcIdx--
 					}
-				} else if m.selectedIdx > 0 {
-					m.selectedIdx--
-					m.refreshSelectedContainerID()
-					m.syncSectionSelection()
-					cmds = append(cmds, m.loadSectionEntityCmd())
+				} else if cmd := m.moveListSelection(-1); cmd != nil {
+					cmds = append(cmds, cmd)
 				}
 			}
 
@@ -591,14 +658,8 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					if m.selectedProcIdx < len(m.activeProcesses)-1 {
 						m.selectedProcIdx++
 					}
-				} else {
-					maxLen := m.getCurrentSectionListLength()
-					if m.selectedIdx < maxLen-1 {
-						m.selectedIdx++
-						m.refreshSelectedContainerID()
-						m.syncSectionSelection()
-						cmds = append(cmds, m.loadSectionEntityCmd())
-					}
+				} else if cmd := m.moveListSelection(1); cmd != nil {
+					cmds = append(cmds, cmd)
 				}
 			}
 

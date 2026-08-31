@@ -153,3 +153,58 @@ func splitLogLines(text string) []string {
 	}
 	return raw
 }
+
+// isANSIEscape reports whether the rune slice starting at i is an SGR/CSI
+// escape sequence (ESC [ ... <final>). It returns the number of runes the
+// sequence occupies (including the ESC) so callers can copy it verbatim.
+func isANSIEscape(s []rune, i int) int {
+	if i >= len(s) || s[i] != '\x1b' {
+		return 0
+	}
+	if i+1 < len(s) && s[i+1] == '[' {
+		j := i + 2
+		for j < len(s) {
+			if s[j] >= '@' && s[j] <= '~' {
+				return j - i + 1
+			}
+			j++
+		}
+	}
+	return 0
+}
+
+// replaceDisplayRange returns s with the runes occupying display columns
+// [startCol, endCol) replaced by replacement. ANSI escape sequences are copied
+// verbatim and do not count toward column position, so color codes spanning the
+// replaced region stay intact. It is used to composite the toast overlay onto
+// an already-rendered layout line without disturbing the chrome heights.
+func replaceDisplayRange(s string, startCol, endCol int, replacement string) string {
+	if endCol <= startCol {
+		return s
+	}
+	runes := []rune(s)
+	var b strings.Builder
+	b.Grow(len(s) + len(replacement))
+	col := 0
+	inserted := false
+	for i := 0; i < len(runes); {
+		if n := isANSIEscape(runes, i); n > 0 {
+			b.WriteString(string(runes[i : i+n]))
+			i += n
+			continue
+		}
+		if col == startCol && !inserted {
+			b.WriteString(replacement)
+			inserted = true
+		}
+		if col < startCol || col >= endCol {
+			b.WriteRune(runes[i])
+		}
+		col++
+		i++
+	}
+	if col <= startCol && !inserted {
+		b.WriteString(replacement)
+	}
+	return b.String()
+}

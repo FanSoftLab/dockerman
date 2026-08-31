@@ -37,7 +37,16 @@ func (m *Model) renderImagesSection() string {
 	var content string
 	switch m.imageTab {
 	case domain.ImageTabDetails:
-		table := m.tableView.RenderImages(m.images, m.selectedIdx)
+		dispImages := m.images
+		imgSel := m.selectedIdx
+		if idxs := m.currentListFilterIndices(); idxs != nil {
+			dispImages = make([]domain.ImageItem, len(idxs))
+			for i, ix := range idxs {
+				dispImages[i] = m.images[ix]
+			}
+			imgSel = indexOfInt(idxs, m.selectedIdx)
+		}
+		table := m.tableView.RenderImages(dispImages, imgSel)
 		content = lipgloss.JoinVertical(lipgloss.Left, table, "", m.renderImageDetails(wsWidth))
 	case domain.ImageTabHistory:
 		content = m.renderImageHistory(wsWidth)

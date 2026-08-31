@@ -13,6 +13,34 @@ import (
 // AppVersion is the user-facing application version shown in the UI header.
 const AppVersion = "1.2"
 
+// ToastLevel classifies a transient toast so the UI can color it consistently
+// and the caller can pick the right severity without passing raw colors.
+type ToastLevel int
+
+const (
+	ToastInfo ToastLevel = iota
+	ToastWarn
+	ToastError
+	ToastSuccess
+)
+
+// String returns the human-readable label for a toast level, used in tests
+// and any textual rendering.
+func (l ToastLevel) String() string {
+	switch l {
+	case ToastInfo:
+		return "INFO"
+	case ToastWarn:
+		return "WARN"
+	case ToastError:
+		return "ERROR"
+	case ToastSuccess:
+		return "SUCCESS"
+	default:
+		return "INFO"
+	}
+}
+
 type Section int
 
 const (

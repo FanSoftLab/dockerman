@@ -34,7 +34,16 @@ func (m *Model) renderComposeSection() string {
 	}
 	tabBar := m.styles.TabBar.Width(wsWidth).Render(strings.Join(tabRenders, " "))
 
-	table := m.tableView.RenderCompose(m.compose, m.selectedIdx)
+	dispCompose := m.compose
+	composeSel := m.selectedIdx
+	if idxs := m.currentListFilterIndices(); idxs != nil {
+		dispCompose = make([]domain.ComposeStackItem, len(idxs))
+		for i, ix := range idxs {
+			dispCompose[i] = m.compose[ix]
+		}
+		composeSel = indexOfInt(idxs, m.selectedIdx)
+	}
+	table := m.tableView.RenderCompose(dispCompose, composeSel)
 
 	var content string
 	switch m.composeTab {

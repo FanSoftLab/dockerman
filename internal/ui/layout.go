@@ -10,6 +10,11 @@ type Layout struct {
 	SidebarWidth   int
 	WorkspaceWidth int
 	MainHeight     int
+	// ListPaneWidth / DetailPaneWidth are non-zero only when the opt-in
+	// master-detail split is active; otherwise ListPaneWidth == WorkspaceWidth
+	// and DetailPaneWidth == 0.
+	ListPaneWidth   int
+	DetailPaneWidth int
 }
 
 func (m *Model) computeLayout() Layout {
@@ -24,6 +29,21 @@ func (m *Model) computeLayout() Layout {
 	wsWidth := m.termWidth - sidebarWidth - 2
 	if wsWidth < 20 {
 		wsWidth = 20
+	}
+
+	listPaneWidth := wsWidth
+	detailPaneWidth := 0
+	if m.splitDetailActive() {
+		// ~45/55 split of the workspace between list and detail panes.
+		listPaneWidth = wsWidth * 45 / 100
+		if listPaneWidth < 20 {
+			listPaneWidth = 20
+		}
+		detailPaneWidth = wsWidth - listPaneWidth
+		if detailPaneWidth < 20 {
+			detailPaneWidth = 20
+			listPaneWidth = wsWidth - detailPaneWidth
+		}
 	}
 
 	// Measure the real chrome heights instead of guessing them. Two inputs
@@ -44,10 +64,12 @@ func (m *Model) computeLayout() Layout {
 	}
 
 	return Layout{
-		TermWidth:      m.termWidth,
-		TermHeight:     m.termHeight,
-		SidebarWidth:   sidebarWidth,
-		WorkspaceWidth: wsWidth,
-		MainHeight:     mainHeight,
+		TermWidth:       m.termWidth,
+		TermHeight:      m.termHeight,
+		SidebarWidth:    sidebarWidth,
+		WorkspaceWidth:  wsWidth,
+		MainHeight:      mainHeight,
+		ListPaneWidth:   listPaneWidth,
+		DetailPaneWidth: detailPaneWidth,
 	}
 }
