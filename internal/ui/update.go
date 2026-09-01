@@ -460,6 +460,16 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 		}
 
+		// Compose Logs tab key handling (mirrors container logs)
+		if m.currentSection == domain.SectionCompose && m.composeTab == domain.ComposeTabLogs && m.currentFocus == domain.FocusWorkspace {
+			if cmd, handled := m.handleComposeLogKeys(msg); handled {
+				if cmd != nil {
+					cmds = append(cmds, cmd)
+				}
+				return m, tea.Batch(cmds...)
+			}
+		}
+
 		// The container Diagnostics tab owns the socket-list keys (navigation,
 		// filter prompt, search prompt) while it is focused. Keys it does not
 		// claim fall through to the global shortcuts below.
@@ -619,6 +629,47 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				if m.selectedContIdx > 0 {
 					m.selectedContIdx--
 				}
+			} else if m.currentSection == domain.SectionCompose && m.currentFocus != domain.FocusSidebar {
+				// Compose tabs: Containers, Images, Volumes - up selection
+				switch m.composeTab {
+				case domain.ComposeTabContainers:
+					st := m.selectedCompose()
+					if st != nil && m.composeContainerSelIdx > 0 {
+						m.composeContainerSelIdx--
+					}
+				case domain.ComposeTabImages:
+					st := m.selectedCompose()
+					if st != nil {
+						seen := map[string]bool{}
+						var imgs []string
+						for _, s := range st.Services {
+							if s.Image != "" && !seen[s.Image] {
+								seen[s.Image] = true
+								imgs = append(imgs, s.Image)
+							}
+						}
+						if m.composeImageSelIdx > 0 {
+							m.composeImageSelIdx--
+						}
+					}
+				case domain.ComposeTabVolumes:
+					st := m.selectedCompose()
+					if st != nil {
+						seen := map[string]bool{}
+						var vols []string
+						for _, s := range st.Services {
+							for _, v := range s.Volumes {
+								if !seen[v] {
+									seen[v] = true
+									vols = append(vols, v)
+								}
+							}
+						}
+						if m.composeVolumeSelIdx > 0 {
+							m.composeVolumeSelIdx--
+						}
+					}
+				}
 			} else {
 				if m.currentSection == domain.SectionContainers && m.currentTab == domain.TabTop {
 					if m.selectedProcIdx > 0 {
@@ -636,6 +687,47 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				if next := m.sectionInNavOrder(1); next != m.currentSection {
 					m.switchSection(next)
 					cmds = append(cmds, m.refreshCurrentSectionCmd())
+				}
+			} else if m.currentSection == domain.SectionCompose && m.currentFocus != domain.FocusSidebar {
+				// Compose tabs: Containers, Images, Volumes - down selection
+				switch m.composeTab {
+				case domain.ComposeTabContainers:
+					st := m.selectedCompose()
+					if st != nil && m.composeContainerSelIdx < len(st.Containers)-1 {
+						m.composeContainerSelIdx++
+					}
+				case domain.ComposeTabImages:
+					st := m.selectedCompose()
+					if st != nil {
+						seen := map[string]bool{}
+						var imgs []string
+						for _, s := range st.Services {
+							if s.Image != "" && !seen[s.Image] {
+								seen[s.Image] = true
+								imgs = append(imgs, s.Image)
+							}
+						}
+						if m.composeImageSelIdx < len(imgs)-1 {
+							m.composeImageSelIdx++
+						}
+					}
+				case domain.ComposeTabVolumes:
+					st := m.selectedCompose()
+					if st != nil {
+						seen := map[string]bool{}
+						var vols []string
+						for _, s := range st.Services {
+							for _, v := range s.Volumes {
+								if !seen[v] {
+									seen[v] = true
+									vols = append(vols, v)
+								}
+							}
+						}
+						if m.composeVolumeSelIdx < len(vols)-1 {
+							m.composeVolumeSelIdx++
+						}
+					}
 				}
 			} else if m.currentSection == domain.SectionContainers && m.currentTab == domain.TabFiles {
 				if m.currentFocus == domain.FocusFilePaneContainer {
@@ -716,6 +808,78 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					m.scrollSystem(-m.systemScrollRows())
 				case "pgdown":
 					m.scrollSystem(m.systemScrollRows())
+				}
+			} else if m.currentSection == domain.SectionCompose && m.currentFocus != domain.FocusSidebar {
+				// Compose tabs: Containers, Images, Volumes - home/end/pgup/pgdown
+				page := m.termHeight / 3
+				if page < 5 {
+					page = 5
+				}
+				move := func(cur, n int) int {
+					switch msg.String() {
+					case "home":
+						if n > 0 {
+							return 0
+						}
+						return cur
+					case "end":
+						if n > 0 {
+							return n - 1
+						}
+						return cur
+					case "pgup":
+						cur -= page
+						if cur < 0 {
+							cur = 0
+						}
+						return cur
+					case "pgdown":
+						cur += page
+						if cur > n-1 {
+							cur = n - 1
+						}
+						return cur
+					}
+					return cur
+				}
+				switch m.composeTab {
+				case domain.ComposeTabContainers:
+					st := m.selectedCompose()
+					if st != nil && len(st.Containers) > 0 {
+						m.composeContainerSelIdx = move(m.composeContainerSelIdx, len(st.Containers))
+					}
+				case domain.ComposeTabImages:
+					st := m.selectedCompose()
+					if st != nil {
+						seen := map[string]bool{}
+						var imgs []string
+						for _, s := range st.Services {
+							if s.Image != "" && !seen[s.Image] {
+								seen[s.Image] = true
+								imgs = append(imgs, s.Image)
+							}
+						}
+						if len(imgs) > 0 {
+							m.composeImageSelIdx = move(m.composeImageSelIdx, len(imgs))
+						}
+					}
+				case domain.ComposeTabVolumes:
+					st := m.selectedCompose()
+					if st != nil {
+						seen := map[string]bool{}
+						var vols []string
+						for _, s := range st.Services {
+							for _, v := range s.Volumes {
+								if !seen[v] {
+									seen[v] = true
+									vols = append(vols, v)
+								}
+							}
+						}
+						if len(vols) > 0 {
+							m.composeVolumeSelIdx = move(m.composeVolumeSelIdx, len(vols))
+						}
+					}
 				}
 			} else if m.currentSection == domain.SectionContainers && m.currentTab == domain.TabFiles {
 				page := m.termHeight / 3
@@ -802,8 +966,77 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.statusNotification = "Scanning " + img.Tag + " for vulnerabilities..."
 				cmds = append(cmds, m.dockerService.RunVulnScanCmd(img.Tag))
 			} else if m.currentSection == domain.SectionCompose && len(m.compose) > m.selectedIdx {
-				st := m.compose[m.selectedIdx]
-				cmds = append(cmds, m.dockerService.ComposeInspectCmd(st.Name, st.ConfigPath))
+				st := m.selectedCompose()
+				if st != nil {
+					switch m.composeTab {
+					case domain.ComposeTabContainers:
+						if m.composeContainerSelIdx >= 0 && m.composeContainerSelIdx < len(st.Containers) {
+							c := st.Containers[m.composeContainerSelIdx]
+							// Navigate to Containers section and select this container
+							m.switchSection(domain.SectionContainers)
+							m.currentFocus = domain.FocusWorkspace
+							// Find and select the container in the containers list
+							for i, cont := range m.containers {
+								if cont.ID == c.ID || cont.Name == c.Name {
+									m.selectedIdx = i
+									m.selectedContainerID = c.ID
+									break
+								}
+							}
+							cmds = append(cmds, m.refreshCurrentSectionCmd())
+						}
+					case domain.ComposeTabImages:
+						seen := map[string]bool{}
+						var imgs []string
+						for _, s := range st.Services {
+							if s.Image != "" && !seen[s.Image] {
+								seen[s.Image] = true
+								imgs = append(imgs, s.Image)
+							}
+						}
+						if m.composeImageSelIdx >= 0 && m.composeImageSelIdx < len(imgs) {
+							imgName := imgs[m.composeImageSelIdx]
+							// Navigate to Images section and select this image
+							m.switchSection(domain.SectionImages)
+							m.currentFocus = domain.FocusWorkspace
+							// Find and select the image in the images list
+							for i, img := range m.images {
+								if img.Tag == imgName || strings.Contains(img.Tag, imgName) || strings.Contains(imgName, img.Tag) {
+									m.selectedIdx = i
+									break
+								}
+							}
+							cmds = append(cmds, m.refreshCurrentSectionCmd())
+						}
+					case domain.ComposeTabVolumes:
+						seen := map[string]bool{}
+						var vols []string
+						for _, s := range st.Services {
+							for _, v := range s.Volumes {
+								if !seen[v] {
+									seen[v] = true
+									vols = append(vols, v)
+								}
+							}
+						}
+						if m.composeVolumeSelIdx >= 0 && m.composeVolumeSelIdx < len(vols) {
+							volName := vols[m.composeVolumeSelIdx]
+							// Navigate to Volumes section and select this volume
+							m.switchSection(domain.SectionVolumes)
+							m.currentFocus = domain.FocusWorkspace
+							// Find and select the volume in the volumes list
+							for i, vol := range m.volumes {
+								if vol.Name == volName {
+									m.selectedIdx = i
+									break
+								}
+							}
+							cmds = append(cmds, m.refreshCurrentSectionCmd())
+						}
+					default:
+						cmds = append(cmds, m.dockerService.ComposeInspectCmd(st.Name, st.ConfigPath))
+					}
+				}
 			}
 
 		case "V":
@@ -1034,9 +1267,23 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				cmds = append(cmds, m.dockerService.ExecContainerTTYCmd(c.ID))
 			}
 
-		case "l":
-			if m.currentSection == domain.SectionContainers && len(m.containers) > m.selectedIdx {
-				c := m.containers[m.selectedIdx]
+case "l":
+		if m.currentSection == domain.SectionContainers && len(m.containers) > m.selectedIdx {
+			c := m.containers[m.selectedIdx]
+			m.limitsForm = domain.LimitsForm{
+				ContainerID:   c.ID,
+				ContainerName: c.Name,
+				CPUInput:      "1.0",
+				MemoryInput:   "512MB",
+				PIDsInput:     "",
+				RestartPolicy: "",
+			}
+			m.formActiveField = 0
+			m.activeModal = domain.ModalLimits
+		} else if m.currentSection == domain.SectionCompose && m.composeTab == domain.ComposeTabContainers {
+			st := m.selectedCompose()
+			if st != nil && m.composeContainerSelIdx >= 0 && m.composeContainerSelIdx < len(st.Containers) {
+				c := st.Containers[m.composeContainerSelIdx]
 				m.limitsForm = domain.LimitsForm{
 					ContainerID:   c.ID,
 					ContainerName: c.Name,
@@ -1047,23 +1294,59 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				}
 				m.formActiveField = 0
 				m.activeModal = domain.ModalLimits
-			} else if m.currentSection == domain.SectionCompose && len(m.compose) > m.selectedIdx {
-				st := m.compose[m.selectedIdx]
-				cmds = append(cmds, m.dockerService.ComposeLogsCmd(st.Name, st.ConfigPath))
 			}
+		} else if m.currentSection == domain.SectionCompose && len(m.compose) > m.selectedIdx {
+			st := m.compose[m.selectedIdx]
+			cmds = append(cmds, m.dockerService.ComposeLogsCmd(st.Name, st.ConfigPath))
+		}
 
-		case "d":
-			if m.currentSection == domain.SectionContainers && m.currentTab == domain.TabLogs && len(m.containers) > m.selectedIdx {
-				c := m.containers[m.selectedIdx]
-				m.saveLogForm = domain.SaveLogForm{
-					ContainerID: c.ID,
-					Directory:   userHomeDir(),
-					FileName:    fmt.Sprintf("%s.log", c.Name),
-				}
-				m.formActiveField = 0
-				m.activeModal = domain.ModalSaveLog
-			} else if m.currentSection == domain.SectionContainers && len(m.containers) > m.selectedIdx {
-				c := m.containers[m.selectedIdx]
+case "d":
+		if m.currentSection == domain.SectionContainers && m.currentTab == domain.TabLogs && len(m.containers) > m.selectedIdx {
+			c := m.containers[m.selectedIdx]
+			m.saveLogForm = domain.SaveLogForm{
+				ContainerID: c.ID,
+				Directory:   userHomeDir(),
+				FileName:    fmt.Sprintf("%s.log", c.Name),
+			}
+			m.formActiveField = 0
+			m.activeModal = domain.ModalSaveLog
+		} else if m.currentSection == domain.SectionContainers && len(m.containers) > m.selectedIdx {
+			c := m.containers[m.selectedIdx]
+			m.confirmData = domain.ConfirmModalData{
+				Title:       "Confirm Container Removal",
+				Message:     "Are you sure you want to forcibly remove this container?",
+				Action:      domain.ActionRemoveContainer,
+				TargetID:    c.ID,
+				TargetName:  c.Name,
+				IsDangerous: true,
+			}
+			m.activeModal = domain.ModalConfirm
+		} else if m.currentSection == domain.SectionImages && len(m.images) > m.selectedIdx {
+			img := m.images[m.selectedIdx]
+			m.confirmData = domain.ConfirmModalData{
+				Title:       "Confirm Image Removal",
+				Message:     "Are you sure you want to forcibly remove this image?",
+				Action:      domain.ActionRemoveImage,
+				TargetID:    img.ID,
+				TargetName:  img.Tag,
+				IsDangerous: true,
+			}
+			m.activeModal = domain.ModalConfirm
+		} else if m.currentSection == domain.SectionVolumes && len(m.volumes) > m.selectedIdx {
+			vol := m.volumes[m.selectedIdx]
+			m.confirmData = domain.ConfirmModalData{
+				Title:       "Confirm Volume Removal",
+				Message:     "Are you sure you want to forcibly remove this volume?",
+				Action:      domain.ActionRemoveVolume,
+				TargetID:    vol.Name,
+				TargetName:  vol.Name,
+				IsDangerous: true,
+			}
+			m.activeModal = domain.ModalConfirm
+		} else if m.currentSection == domain.SectionCompose && m.composeTab == domain.ComposeTabContainers {
+			st := m.selectedCompose()
+			if st != nil && m.composeContainerSelIdx >= 0 && m.composeContainerSelIdx < len(st.Containers) {
+				c := st.Containers[m.composeContainerSelIdx]
 				m.confirmData = domain.ConfirmModalData{
 					Title:       "Confirm Container Removal",
 					Message:     "Are you sure you want to forcibly remove this container?",
@@ -1073,33 +1356,62 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					IsDangerous: true,
 				}
 				m.activeModal = domain.ModalConfirm
-			} else if m.currentSection == domain.SectionImages && len(m.images) > m.selectedIdx {
-				img := m.images[m.selectedIdx]
-				m.confirmData = domain.ConfirmModalData{
-					Title:       "Confirm Image Removal",
-					Message:     "Are you sure you want to forcibly remove this image?",
-					Action:      domain.ActionRemoveImage,
-					TargetID:    img.ID,
-					TargetName:  img.Tag,
-					IsDangerous: true,
-				}
-				m.activeModal = domain.ModalConfirm
-			} else if m.currentSection == domain.SectionVolumes && len(m.volumes) > m.selectedIdx {
-				vol := m.volumes[m.selectedIdx]
-				m.confirmData = domain.ConfirmModalData{
-					Title:       "Confirm Volume Removal",
-					Message:     "Are you sure you want to forcibly remove this volume?",
-					Action:      domain.ActionRemoveVolume,
-					TargetID:    vol.Name,
-					TargetName:  vol.Name,
-					IsDangerous: true,
-				}
-				m.activeModal = domain.ModalConfirm
-			} else if m.currentSection == domain.SectionCompose && len(m.compose) > m.selectedIdx {
-				st := m.compose[m.selectedIdx]
-				cmds = append(cmds, m.startOp(fmt.Sprintf("Stopping compose stack '%s'", st.Name)))
-				cmds = append(cmds, m.dockerService.ComposeDownCmd(st.Name, st.ConfigPath))
 			}
+		} else if m.currentSection == domain.SectionCompose && m.composeTab == domain.ComposeTabImages {
+			st := m.selectedCompose()
+			if st != nil {
+				seen := map[string]bool{}
+				var imgs []string
+				for _, s := range st.Services {
+					if s.Image != "" && !seen[s.Image] {
+						seen[s.Image] = true
+						imgs = append(imgs, s.Image)
+					}
+				}
+				if m.composeImageSelIdx >= 0 && m.composeImageSelIdx < len(imgs) {
+					imgName := imgs[m.composeImageSelIdx]
+					m.confirmData = domain.ConfirmModalData{
+						Title:       "Confirm Image Removal",
+						Message:     "Are you sure you want to forcibly remove this image?",
+						Action:      domain.ActionRemoveImage,
+						TargetID:    imgName,
+						TargetName:  imgName,
+						IsDangerous: true,
+					}
+					m.activeModal = domain.ModalConfirm
+				}
+			}
+		} else if m.currentSection == domain.SectionCompose && m.composeTab == domain.ComposeTabVolumes {
+			st := m.selectedCompose()
+			if st != nil {
+				seen := map[string]bool{}
+				var vols []string
+				for _, s := range st.Services {
+					for _, v := range s.Volumes {
+						if !seen[v] {
+							seen[v] = true
+							vols = append(vols, v)
+						}
+					}
+				}
+				if m.composeVolumeSelIdx >= 0 && m.composeVolumeSelIdx < len(vols) {
+					volName := vols[m.composeVolumeSelIdx]
+					m.confirmData = domain.ConfirmModalData{
+						Title:       "Confirm Volume Removal",
+						Message:     "Are you sure you want to forcibly remove this volume?",
+						Action:      domain.ActionRemoveVolume,
+						TargetID:    volName,
+						TargetName:  volName,
+						IsDangerous: true,
+					}
+					m.activeModal = domain.ModalConfirm
+				}
+			}
+		} else if m.currentSection == domain.SectionCompose && len(m.compose) > m.selectedIdx {
+			st := m.compose[m.selectedIdx]
+			cmds = append(cmds, m.startOp(fmt.Sprintf("Stopping compose stack '%s'", st.Name)))
+			cmds = append(cmds, m.dockerService.ComposeDownCmd(st.Name, st.ConfigPath))
+		}
 
 		case "s":
 			if m.currentSection == domain.SectionContainers && m.currentTab == domain.TabEnv && len(m.containers) > m.selectedIdx {
@@ -1133,23 +1445,37 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				cmds = append(cmds, m.dockerService.SaveImageCmd(img.ID, fileName))
 			}
 
-		case "t":
-			if m.currentSection == domain.SectionContainers && len(m.containers) > m.selectedIdx {
-				c := m.containers[m.selectedIdx]
+case "t":
+		if m.currentSection == domain.SectionContainers && len(m.containers) > m.selectedIdx {
+			c := m.containers[m.selectedIdx]
+			cmds = append(cmds, m.startOp(fmt.Sprintf("Stopping container '%s'", c.Name)))
+			cmds = append(cmds, m.dockerService.StopContainerCmd(c.ID))
+		} else if m.currentSection == domain.SectionCompose && m.composeTab == domain.ComposeTabContainers {
+			st := m.selectedCompose()
+			if st != nil && m.composeContainerSelIdx >= 0 && m.composeContainerSelIdx < len(st.Containers) {
+				c := st.Containers[m.composeContainerSelIdx]
 				cmds = append(cmds, m.startOp(fmt.Sprintf("Stopping container '%s'", c.Name)))
 				cmds = append(cmds, m.dockerService.StopContainerCmd(c.ID))
 			}
+		}
 
-		case "R":
-			if m.currentSection == domain.SectionContainers && len(m.containers) > m.selectedIdx {
-				c := m.containers[m.selectedIdx]
+case "R":
+		if m.currentSection == domain.SectionContainers && len(m.containers) > m.selectedIdx {
+			c := m.containers[m.selectedIdx]
+			cmds = append(cmds, m.startOp(fmt.Sprintf("Restarting container '%s'", c.Name)))
+			cmds = append(cmds, m.dockerService.RestartContainerCmd(c.ID))
+		} else if m.currentSection == domain.SectionCompose && m.composeTab == domain.ComposeTabContainers {
+			st := m.selectedCompose()
+			if st != nil && m.composeContainerSelIdx >= 0 && m.composeContainerSelIdx < len(st.Containers) {
+				c := st.Containers[m.composeContainerSelIdx]
 				cmds = append(cmds, m.startOp(fmt.Sprintf("Restarting container '%s'", c.Name)))
 				cmds = append(cmds, m.dockerService.RestartContainerCmd(c.ID))
-			} else if m.currentSection == domain.SectionCompose && len(m.compose) > m.selectedIdx {
-				st := m.compose[m.selectedIdx]
-				cmds = append(cmds, m.startOp(fmt.Sprintf("Restarting compose stack '%s'", st.Name)))
-				cmds = append(cmds, m.dockerService.ComposeRestartCmd(st.Name, st.ConfigPath))
 			}
+		} else if m.currentSection == domain.SectionCompose && len(m.compose) > m.selectedIdx {
+			st := m.compose[m.selectedIdx]
+			cmds = append(cmds, m.startOp(fmt.Sprintf("Restarting compose stack '%s'", st.Name)))
+			cmds = append(cmds, m.dockerService.ComposeRestartCmd(st.Name, st.ConfigPath))
+		}
 
 		case "p":
 			if m.currentSection == domain.SectionImages {

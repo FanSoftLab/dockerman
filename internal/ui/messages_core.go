@@ -129,6 +129,9 @@ func (m *Model) handleCoreMessages(msg tea.Msg) (stop bool, cmds []tea.Cmd) {
 		case "compose-logs":
 			m.composeLogs = msg.Content
 			m.composeLogsLoaded = true
+			// Parse log lines for filtering/search
+			m.composeLogLines = splitLogLines(msg.Content)
+			m.setComposeLogsContent()
 		default:
 			m.inspectTitle = msg.Title
 			m.inspectContent = msg.Content

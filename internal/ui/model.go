@@ -147,8 +147,16 @@ func NewModel() *Model {
 			createVolForm: domain.CreateVolumeForm{Name: "my_volume", Driver: "local"},
 			opSpinner:     spinner.New(spinner.WithSpinner(spinner.Dot)),
 		},
+		ComposeState: ComposeState{
+			composeLogFollow:  true,
+			composeLogFilter:  domain.DefaultLogFilterState(),
+			composeContainerSelIdx: -1,
+			composeImageSelIdx: -1,
+			composeVolumeSelIdx: -1,
+		},
 		SystemState: SystemState{
-			resourceHistory: domain.NewResourceRing(resourceHistoryCap),
+			resourceHistory:   domain.NewResourceRing(resourceHistoryCap),
+			workspaceViewport: viewport.New(80, 20),
 		},
 		PrefsState: PrefsState{
 			sortPrefs: defaultSortPrefs(),
@@ -734,13 +742,15 @@ func (m *Model) handleMouseMsg(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 	// scrollable viewport so logs / inspect panes can be scrolled with the
 	// wheel. This also prevents a stray container selection while scrolling.
 	if msg.Button != tea.MouseButtonLeft {
-		const wheelStep = 3
-		switch {
-		case m.activeModal == domain.ModalInspect || m.activeModal == domain.ModalViewFile:
-			m.inspectViewport, _ = m.inspectViewport.Update(msg)
-		case m.currentSection == domain.SectionContainers && m.currentTab == domain.TabLogs && m.currentFocus == domain.FocusWorkspace:
-			m.logsViewport, _ = m.logsViewport.Update(msg)
-		case m.currentSection == domain.SectionSystem && m.activeModal == domain.ModalNone:
+const wheelStep = 3
+	switch {
+	case m.activeModal == domain.ModalInspect || m.activeModal == domain.ModalViewFile:
+		m.inspectViewport, _ = m.inspectViewport.Update(msg)
+	case m.currentSection == domain.SectionContainers && m.currentTab == domain.TabLogs && m.currentFocus == domain.FocusWorkspace:
+		m.logsViewport, _ = m.logsViewport.Update(msg)
+	case m.currentSection == domain.SectionCompose && m.composeTab == domain.ComposeTabLogs && m.currentFocus == domain.FocusWorkspace:
+		m.composeInspectViewport, _ = m.composeInspectViewport.Update(msg)
+	case m.currentSection == domain.SectionSystem && m.activeModal == domain.ModalNone:
 			// The System workspace scrolls as a whole (it is taller than the screen).
 			switch msg.Button {
 			case tea.MouseButtonWheelUp:
@@ -755,6 +765,64 @@ func (m *Model) handleMouseMsg(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 			case tea.MouseButtonWheelDown:
 				m.scrollNetConn(wheelStep)
 			}
+		case m.activeModal == domain.ModalNone && m.currentFocus != domain.FocusSidebar && m.currentSection == domain.SectionCompose && m.composeTab != domain.ComposeTabDetails && m.composeTab != domain.ComposeTabConfig && m.composeTab != domain.ComposeTabLogs && m.composeTab != domain.ComposeTabServices:
+			// Compose tab-specific lists (Containers, Images, Volumes) - wheel moves selection
+			st := m.selectedCompose()
+			if st != nil {
+				switch m.composeTab {
+				case domain.ComposeTabContainers:
+					switch msg.Button {
+					case tea.MouseButtonWheelUp:
+						if m.composeContainerSelIdx > 0 {
+							m.composeContainerSelIdx--
+						}
+					case tea.MouseButtonWheelDown:
+						if m.composeContainerSelIdx < len(st.Containers)-1 {
+							m.composeContainerSelIdx++
+						}
+					}
+				case domain.ComposeTabImages:
+					seen := map[string]bool{}
+					var imgs []string
+					for _, s := range st.Services {
+						if s.Image != "" && !seen[s.Image] {
+							seen[s.Image] = true
+							imgs = append(imgs, s.Image)
+						}
+					}
+					switch msg.Button {
+					case tea.MouseButtonWheelUp:
+						if m.composeImageSelIdx > 0 {
+							m.composeImageSelIdx--
+						}
+					case tea.MouseButtonWheelDown:
+						if m.composeImageSelIdx < len(imgs)-1 {
+							m.composeImageSelIdx++
+						}
+					}
+				case domain.ComposeTabVolumes:
+					seen := map[string]bool{}
+					var vols []string
+					for _, s := range st.Services {
+						for _, v := range s.Volumes {
+							if !seen[v] {
+								seen[v] = true
+								vols = append(vols, v)
+							}
+						}
+					}
+					switch msg.Button {
+					case tea.MouseButtonWheelUp:
+						if m.composeVolumeSelIdx > 0 {
+							m.composeVolumeSelIdx--
+						}
+					case tea.MouseButtonWheelDown:
+						if m.composeVolumeSelIdx < len(vols)-1 {
+							m.composeVolumeSelIdx++
+						}
+					}
+				}
+			}
 		case m.activeModal == domain.ModalNone && m.currentFocus != domain.FocusSidebar && m.sectionHasSelectableList():
 			// Plain list sections had no wheel handling at all: once a list
 			// began scrolling (long list, or an alert banner squeezing the
@@ -767,6 +835,9 @@ func (m *Model) handleMouseMsg(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 			case tea.MouseButtonWheelDown:
 				cmds = append(cmds, m.wheelMoveSelection(wheelStep)...)
 			}
+		case m.activeModal == domain.ModalNone && m.currentFocus == domain.FocusWorkspace:
+			// General workspace scrolling via viewport (tabs + content).
+			m.workspaceViewport, _ = m.workspaceViewport.Update(msg)
 		case m.volumeFilesActive():
 			// The Files tab scrolls its own listing with the wheel.
 			switch msg.Button {
@@ -901,6 +972,85 @@ func (m *Model) handleMouseMsg(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 			}
 			return m, tea.Batch(cmds...)
 		}
+	}
+
+	// Compose tab-specific lists (Containers, Images, Volumes tabs of a selected stack)
+	if m.currentSection == domain.SectionCompose {
+		st := m.selectedCompose()
+		if st != nil {
+			// Compute where the tab-specific content starts: after the compose table.
+			// Terminal rows: 0=header, 1=workspace border, 2=tabBar, 3=empty, 4=table header, 5=divider, 6+=data
+			maxLines := m.tableView.height - 2
+			if maxLines < 1 {
+				maxLines = 10
+			}
+			visibleCount := len(m.compose)
+			if visibleCount > maxLines {
+				visibleCount = maxLines
+			}
+			// table takes: header(1) + divider(1) + visibleCount data rows
+			// tabBar(row2) + empty(row3) + header(row4) + divider(row5) + visibleCount data rows = 6 + visibleCount
+			// + empty row + tab-specific header = 8 + visibleCount
+			dataTop := 8 + visibleCount
+
+			switch m.composeTab {
+			case domain.ComposeTabContainers:
+				if len(st.Containers) > 0 && y >= dataTop {
+					idx := m.visibleListIndex(len(st.Containers), y, dataTop, m.composeContainerSelIdx)
+					if idx >= 0 {
+						m.currentFocus = domain.FocusWorkspace
+						m.composeContainerSelIdx = idx
+						return m, tea.Batch(cmds...)
+					}
+				}
+			case domain.ComposeTabImages:
+				seen := map[string]bool{}
+				var imgs []string
+				for _, s := range st.Services {
+					if s.Image != "" && !seen[s.Image] {
+						seen[s.Image] = true
+						imgs = append(imgs, s.Image)
+					}
+				}
+				if len(imgs) > 0 && y >= dataTop {
+					idx := m.visibleListIndex(len(imgs), y, dataTop, m.composeImageSelIdx)
+					if idx >= 0 {
+						m.currentFocus = domain.FocusWorkspace
+						m.composeImageSelIdx = idx
+						return m, tea.Batch(cmds...)
+					}
+				}
+			case domain.ComposeTabVolumes:
+				seen := map[string]bool{}
+				var vols []string
+				for _, s := range st.Services {
+					for _, v := range s.Volumes {
+						if !seen[v] {
+							seen[v] = true
+							vols = append(vols, v)
+						}
+					}
+				}
+				if len(vols) > 0 && y >= dataTop {
+					idx := m.visibleListIndex(len(vols), y, dataTop, m.composeVolumeSelIdx)
+					if idx >= 0 {
+						m.currentFocus = domain.FocusWorkspace
+						m.composeVolumeSelIdx = idx
+						return m, tea.Batch(cmds...)
+					}
+				}
+			}
+		}
+	}
+
+	// Click anywhere in Compose workspace (not sidebar, not tab bar) -> focus workspace
+	// Only for tab-specific lists (Containers/Images/Volumes tabs), not for main stack list tabs.
+	if m.currentSection == domain.SectionCompose && y > 2 &&
+		(m.composeTab == domain.ComposeTabContainers ||
+			m.composeTab == domain.ComposeTabImages ||
+			m.composeTab == domain.ComposeTabVolumes) {
+		m.currentFocus = domain.FocusWorkspace
+		return m, tea.Batch(cmds...)
 	}
 
 	// System is a scrolled overview without clickable rows; a click only
@@ -2325,7 +2475,58 @@ func (m *Model) triggerInspectForSelected() tea.Cmd {
 			return m.dockerService.InspectObjectCmd("Volume: "+vol.Name, "volume", vol.Name)
 		}
 	case domain.SectionCompose:
-		if len(m.compose) > m.selectedIdx {
+		if m.composeTab == domain.ComposeTabContainers {
+			st := m.selectedCompose()
+			if st != nil && m.composeContainerSelIdx >= 0 && m.composeContainerSelIdx < len(st.Containers) {
+				c := st.Containers[m.composeContainerSelIdx]
+				return m.dockerService.InspectObjectCmd("Container: "+c.Name, "container", c.ID)
+			}
+		} else if m.composeTab == domain.ComposeTabImages {
+			st := m.selectedCompose()
+			if st != nil {
+				seen := map[string]bool{}
+				var imgs []string
+				for _, s := range st.Services {
+					if s.Image != "" && !seen[s.Image] {
+						seen[s.Image] = true
+						imgs = append(imgs, s.Image)
+					}
+				}
+				if m.composeImageSelIdx >= 0 && m.composeImageSelIdx < len(imgs) {
+					imgName := imgs[m.composeImageSelIdx]
+					for _, img := range m.images {
+						if img.Tag == imgName || strings.Contains(img.Tag, imgName) || strings.Contains(imgName, img.Tag) {
+							return m.dockerService.InspectObjectCmd("Image: "+img.Tag, "image", img.ID)
+						}
+					}
+					// Fallback: try with the image name
+					return m.dockerService.InspectObjectCmd("Image: "+imgName, "image", imgName)
+				}
+			}
+		} else if m.composeTab == domain.ComposeTabVolumes {
+			st := m.selectedCompose()
+			if st != nil {
+				seen := map[string]bool{}
+				var vols []string
+				for _, s := range st.Services {
+					for _, v := range s.Volumes {
+						if !seen[v] {
+							seen[v] = true
+							vols = append(vols, v)
+						}
+					}
+				}
+				if m.composeVolumeSelIdx >= 0 && m.composeVolumeSelIdx < len(vols) {
+					volName := vols[m.composeVolumeSelIdx]
+					for _, vol := range m.volumes {
+						if vol.Name == volName {
+							return m.dockerService.InspectObjectCmd("Volume: "+vol.Name, "volume", vol.Name)
+						}
+					}
+					return m.dockerService.InspectObjectCmd("Volume: "+volName, "volume", volName)
+				}
+			}
+		} else if len(m.compose) > m.selectedIdx {
 			st := m.compose[m.selectedIdx]
 			return m.dockerService.ComposeInspectCmd(st.Name, st.ConfigPath)
 		}
@@ -2801,7 +3002,12 @@ func (m *Model) renderWorkspace() string {
 	// Diagnostics socket list) need to know how many rows the chrome costs, and
 	// a wrapped hint line would otherwise push content off screen.
 	contextMenu := m.workspaceContextMenu()
-	m.workspaceChromeRows = lipgloss.Height(lipgloss.NewStyle().Width(wsWidth).Render(contextMenu)) + 1
+	// Wrap the action hints to the workspace width so every action stays visible
+	// on narrow terminals instead of being clipped at the right edge. The wrapped
+	// height drives the chrome budget below, so the body viewport never crowds
+	// the menu out of the frame.
+	contextMenuView := lipgloss.NewStyle().Width(wsWidth).Render(contextMenu)
+	m.workspaceChromeRows = lipgloss.Height(contextMenuView) + 1
 
 	body := m.workspaceBody()
 
@@ -2810,11 +3016,24 @@ func (m *Model) renderWorkspace() string {
 		style = m.styles.WorkspaceFocused
 	}
 
-	fullWorkspace := lipgloss.JoinVertical(lipgloss.Left, body, "", contextMenu)
-	// MaxHeight is what keeps the frame exactly terminal-height: Height only
-	// pads, it never truncates, so a tall section (Diagnostics hub, long
-	// netconn list) used to grow the box past the screen, the terminal
-	// scrolled every frame, and mouse hit-testing shifted with it.
+	// Viewport height = outer-frame content area - context menu height.
+	// The outer Workspace style is rendered with Height(mainHeight-2) and a
+	// border, so its inner content area is mainHeight-4; the context menu sits
+	// below the viewport inside that area.
+	vpHeight := mainHeight - 4 - m.workspaceChromeRows
+	if vpHeight < 5 {
+		vpHeight = 5
+	}
+	m.workspaceViewport.Width = wsWidth
+	m.workspaceViewport.Height = vpHeight
+	m.workspaceViewport.SetContent(body)
+
+	// Render viewport content and context menu separately, then join vertically
+	// The viewport handles scrolling of the body (tabs + content), while the
+	// context menu stays fixed at the bottom of the workspace frame.
+	vpView := m.workspaceViewport.View()
+	fullWorkspace := lipgloss.JoinVertical(lipgloss.Left, vpView, "", contextMenuView)
+
 	return style.Width(wsWidth + 2).Height(mainHeight - 2).MaxHeight(mainHeight - 2).Render(fullWorkspace)
 }
 
@@ -2855,10 +3074,7 @@ func (m *Model) workspaceContextMenu() string {
 				"         [B] Backup | [Z] Restore | [X] Export | [b] Browse files\n" +
 				"         Tabs: [alt+1] Details  [alt+2] Files")
 	case domain.SectionCompose:
-		return m.styles.MutedText.Render(
-			"Actions: [Enter] Inspect | [v] Services | [u] Up | [d] Down | [R] Restart | [s] Scale | [l] Logs\n" +
-				"         [w] Recreate | [p] Pull | [b] Build | [U] Update | [W] Watch\n" +
-				"         Tabs: [alt+1..7] Details Config Logs Services Containers Images Volumes")
+		return m.composeContextMenu()
 	case domain.SectionSystem:
 		return m.systemContextMenu()
 	case domain.SectionDiagnostics:

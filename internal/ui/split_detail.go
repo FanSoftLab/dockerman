@@ -29,24 +29,56 @@ func applyFilterIdx[T any](full []T, idxs []int, selectedIdx int) ([]T, int) {
 // renderSplitWorkspace renders the list + detail panes side by side, with the
 // shared context menu below (so the footer geometry never changes).
 func (m *Model) renderSplitWorkspace(layout Layout, wsWidth, mainHeight int) string {
-	m.tableView.SetDimensions(layout.ListPaneWidth-2, mainHeight-2)
-
-	listContent := m.renderSplitListTable(layout.ListPaneWidth - 2)
-	detailContent := m.renderSplitDetail(layout.DetailPaneWidth)
-
-	listPane := m.styles.Workspace.Width(layout.ListPaneWidth).Render(listContent)
-	detailPane := m.styles.Workspace.Width(layout.DetailPaneWidth).Render(detailContent)
-	panes := lipgloss.JoinHorizontal(lipgloss.Top, listPane, detailPane)
-
+	// Measure and wrap the context menu first so the panes can be sized to the
+	// height that remains. Without this the tall detail pane pushes the action
+	// hints out of the frame and the menu is truncated vertically; without
+	// wrapping the long hint lines overflow the right edge and get clipped.
 	contextMenu := m.workspaceContextMenu()
-	m.workspaceChromeRows = lipgloss.Height(lipgloss.NewStyle().Width(wsWidth).Render(contextMenu)) + 1
+	contextMenuView := lipgloss.NewStyle().Width(wsWidth).Render(contextMenu)
+	m.workspaceChromeRows = lipgloss.Height(contextMenuView) + 1
+
+	// The outer Workspace frame is rendered with Height(mainHeight-2) and a
+	// border, so the inner content area is mainHeight-4. The context menu lives
+	// inside that area, so the panes get the rest.
+	panesHeight := mainHeight - 4 - m.workspaceChromeRows
+	if panesHeight < 5 {
+		panesHeight = 5
+	}
+
+	// lipgloss Width sets the inner (content) width; the rendered pane is
+	// Width+border wide. Passing ListPaneWidth-2 yields a rendered list pane
+	// exactly ListPaneWidth wide so list+detail total wsWidth and the outer
+	// frame does not wrap the content (wrapping would add lines and crowd the
+	// context menu out of the frame).
+	listContentW := layout.ListPaneWidth - 4
+	if listContentW < 1 {
+		listContentW = 1
+	}
+	detailContentW := layout.DetailPaneWidth - 4
+	if detailContentW < 1 {
+		detailContentW = 1
+	}
+
+	m.tableView.SetDimensions(listContentW, panesHeight)
+
+	listContent := m.renderSplitListTable(listContentW)
+	detailContent := m.renderSplitDetail(detailContentW)
+
+	// Pin both panes to panesHeight so the joined block plus the context menu
+	// fit exactly inside the workspace frame (panes + blank + menu = mainHeight-2).
+	// Height pads a short pane to panesHeight; MaxHeight truncates a tall one
+	// (lipgloss Height alone only pads and never clips, so the detail pane would
+	// otherwise overflow and crowd the action hints out of the frame).
+	listPane := m.styles.Workspace.Width(layout.ListPaneWidth - 2).Height(panesHeight).MaxHeight(panesHeight).Render(listContent)
+	detailPane := m.styles.Workspace.Width(layout.DetailPaneWidth - 2).Height(panesHeight).MaxHeight(panesHeight).Render(detailContent)
+	panes := lipgloss.JoinHorizontal(lipgloss.Top, listPane, detailPane)
 
 	style := m.styles.Workspace
 	if m.currentFocus == domain.FocusWorkspace || m.currentFocus == domain.FocusFilePaneLocal || m.currentFocus == domain.FocusFilePaneContainer {
 		style = m.styles.WorkspaceFocused
 	}
 
-	fullWorkspace := lipgloss.JoinVertical(lipgloss.Left, panes, "", contextMenu)
+	fullWorkspace := lipgloss.JoinVertical(lipgloss.Left, panes, "", contextMenuView)
 	return style.Width(wsWidth + 2).Height(mainHeight - 2).MaxHeight(mainHeight - 2).Render(fullWorkspace)
 }
 

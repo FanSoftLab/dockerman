@@ -123,6 +123,32 @@ type ComposeState struct {
 	composeInspectViewport viewport.Model
 	composeContainerStats  map[string]domain.ContainerRealtimeStats // containerID -> stats
 
+	// Compose logs state (mirrors LogState for container logs)
+	composeLogLines         []string
+	composeLogView          []string
+	composeLogViewDim       []bool
+	composeLogFollow        bool
+	composeLogInitialLoad   bool
+	composeLogStreamCh      <-chan docker.LogChunkMsg
+	composeLogStreamProject string
+	composeLogGen           int
+	composeLogStopCh        chan struct{}
+	composeLogMu            sync.Mutex
+	composeLogGotoMode      bool
+	composeLogGotoInput     string
+	composeLogSearchMode    bool
+	composeLogSearchInput   string
+	composeLogSearchQuery   string
+	composeLogSearchMatches []int
+	composeLogSearchIdx     int
+	composeLogCursorLine    int
+	composeLogFilter        domain.LogFilterState
+
+	// Selection indices for tab tables
+	composeContainerSelIdx int // for Containers tab
+	composeImageSelIdx     int // for Images tab
+	composeVolumeSelIdx    int // for Volumes tab
+
 	// In-section fuzzy quick-find filter (toggled with '/').
 	listFilterQuery  string
 	listFilterActive bool
@@ -230,6 +256,7 @@ type SystemState struct {
 	resourceHistory     domain.ResourceRing
 	diagnosticReport    domain.DiagnosticReport
 	workspaceChromeRows int
+	workspaceViewport   viewport.Model
 	systemScroll        int
 	systemLineCount     int
 	systemVisibleRows   int
