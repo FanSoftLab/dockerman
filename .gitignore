@@ -17,6 +17,6 @@ nbproject
 .kilo/*
 test_results.log
 
-dockerman
+/dockerman*
 ui.test
 *.test
