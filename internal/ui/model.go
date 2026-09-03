@@ -1359,6 +1359,8 @@ func (m *Model) executeConfirmAction() tea.Cmd {
 		}
 	case domain.ActionOverwriteFile:
 		return m.executeOverwriteAction()
+	case domain.ActionOverwriteBatch:
+		return m.executeCopyBatch()
 	case domain.ActionDeleteSelection:
 		cmds = append(cmds, m.startOp("Deleting selection"))
 		cmds = append(cmds, m.deletePendingCmd())
@@ -2265,6 +2267,155 @@ func (m *Model) refreshFilePanesCmd() tea.Cmd {
 	return tea.Batch(cmds...)
 }
 
+// prepareCopyOperations collects all selected files, checks for overwrite
+// conflicts, and either starts the copy batch or shows a batch confirmation.
+// Returns a command to execute the copy batch (or nil if no items to copy).
+func (m *Model) prepareCopyOperations(c domain.ContainerItem, idxs []int, files []domain.FileItem, srcBase, dstBase string, containerToLocal bool) tea.Cmd {
+	var items []pendingCopyItem
+	conflictCount := 0
+
+	for _, idx := range idxs {
+		if idx < 0 || idx >= len(files) {
+			continue
+		}
+		f := files[idx]
+
+		var srcPath, dstPath string
+		isDir := f.IsDir
+
+		if containerToLocal {
+			srcPath = filepath.Join(srcBase, f.Name)
+			dstPath = filepath.Join(dstBase, f.Name)
+			// Check if local file/directory exists
+			if _, err := os.Stat(dstPath); err == nil {
+				conflictCount++
+				items = append(items, pendingCopyItem{
+					srcPath:     srcPath,
+					dstPath:     dstPath,
+					fileName:    f.Name,
+					hasConflict: true,
+					isDir:       isDir,
+				})
+			} else {
+				items = append(items, pendingCopyItem{
+					srcPath:     srcPath,
+					dstPath:     dstPath,
+					fileName:    f.Name,
+					hasConflict: false,
+					isDir:       isDir,
+				})
+			}
+		} else {
+			// Local to container - we can't easily check container file existence
+			// without async exec, so we assume no conflict and let Docker overwrite
+			srcPath = filepath.Join(srcBase, f.Name)
+			dstPath = filepath.Join(dstBase, f.Name)
+			items = append(items, pendingCopyItem{
+				srcPath:     srcPath,
+				dstPath:     dstPath,
+				fileName:    f.Name,
+				hasConflict: false,
+				isDir:       isDir,
+			})
+		}
+	}
+
+	if len(items) == 0 {
+		m.statusNotification = "No items to copy"
+		return nil
+	}
+
+	m.pendingCopies = items
+	m.pendingCopyCont = containerToLocal
+
+	if conflictCount > 0 {
+		// Show batch overwrite confirmation
+		m.showBatchOverwriteConfirm(containerToLocal, conflictCount, len(items))
+		return nil // Wait for user confirmation
+	}
+
+	// No conflicts, execute immediately
+	return m.executeCopyBatch()
+}
+
+// showBatchOverwriteConfirm displays a confirmation dialog for batch overwrite.
+func (m *Model) showBatchOverwriteConfirm(containerToLocal bool, conflicts, total int) {
+	dir := "local"
+	if containerToLocal {
+		dir = "container"
+	}
+	m.confirmData = domain.ConfirmModalData{
+		Title:       "Confirm Batch Copy",
+		Message:     fmt.Sprintf("%d of %d file(s) already exist in %s directory. Overwrite all?", conflicts, total, dir),
+		Action:      domain.ActionOverwriteBatch,
+		TargetName:  fmt.Sprintf("%d files", total),
+		IsDangerous: true,
+		ShowRisk:    true,
+		Risk:        domain.RiskModerate,
+		WhatFrees:   "Existing files will be replaced",
+		WhatKeeps:   "Non-conflicting files copied normally",
+	}
+	m.activeModal = domain.ModalConfirm
+}
+
+// executeCopyBatch runs all pending copy operations sequentially and refreshes panes.
+func (m *Model) executeCopyBatch() tea.Cmd {
+	if len(m.pendingCopies) == 0 {
+		return nil
+	}
+
+	// Start the sequential copy process
+	return m.executeNextCopy(0)
+}
+
+// executeNextCopy runs the next copy operation in the queue.
+func (m *Model) executeNextCopy(index int) tea.Cmd {
+	if index >= len(m.pendingCopies) {
+		// All done - refresh panes
+		m.opRunning = false
+		m.opTotal = 0
+		m.opDone = 0
+		m.pendingCopies = nil
+		return tea.Batch(
+			m.refreshFilePanesCmd(),
+			m.setStatus(fmt.Sprintf("Copied %d item(s)", index)),
+		)
+	}
+
+	item := m.pendingCopies[index]
+	c := m.containers[m.selectedIdx]
+
+	// Update progress
+	m.opDone = index
+	m.opLabel = fmt.Sprintf("Copying %s (%d/%d)", item.fileName, index+1, len(m.pendingCopies))
+
+	var cmd tea.Cmd
+	if m.pendingCopyCont {
+		// Container → local
+		if item.isDir {
+			cmd = m.dockerService.DownloadDirectoryFromContainerCmd(c.ID, item.srcPath, filepath.Dir(item.dstPath))
+		} else {
+			cmd = m.dockerService.DownloadFromContainerCmd(c.ID, item.srcPath, filepath.Dir(item.dstPath))
+		}
+	} else {
+		// Local → container
+		if item.isDir {
+			cmd = m.dockerService.UploadDirectoryToContainerCmd(c.ID, item.srcPath, filepath.Dir(item.dstPath))
+		} else {
+			cmd = m.dockerService.UploadToContainerCmd(c.ID, item.srcPath, filepath.Dir(item.dstPath))
+		}
+	}
+
+	// Chain the next copy after this one completes
+	return tea.Batch(cmd, func() tea.Msg {
+		return copyStepMsg{Index: index + 1}
+	})
+}
+
+type copyStepMsg struct {
+	Index int
+}
+
 // renderStepBar draws a simple, display-safe determinate bar for multi-step
 // operations using ASCII characters (no multi-byte glyphs) so it never distorts
 // the terminal layout when the footer truncates it to width.
@@ -3024,14 +3175,16 @@ func (m *Model) renderWorkspace() string {
 	if vpHeight < 5 {
 		vpHeight = 5
 	}
-	m.workspaceViewport.Width = wsWidth
+	// Viewport width = workspace width - 2 (account for scrollbar column + gap)
+	m.workspaceViewport.Width = wsWidth - 2
 	m.workspaceViewport.Height = vpHeight
 	m.workspaceViewport.SetContent(body)
 
 	// Render viewport content and context menu separately, then join vertically
 	// The viewport handles scrolling of the body (tabs + content), while the
 	// context menu stays fixed at the bottom of the workspace frame.
-	vpView := m.workspaceViewport.View()
+	wsSb := NewScrollbar(&m.workspaceViewport, DefaultScrollbarStyles(m.styles))
+	vpView := wsSb.ScrollbarViewWithGap(" ")
 	fullWorkspace := lipgloss.JoinVertical(lipgloss.Left, vpView, "", contextMenuView)
 
 	return style.Width(wsWidth + 2).Height(mainHeight - 2).MaxHeight(mainHeight - 2).Render(fullWorkspace)
@@ -3123,7 +3276,7 @@ func (m *Model) renderContainerContextMenu() string {
 	case domain.TabDetails:
 		return m.styles.MutedText.Render(
 			"Actions: [o] Select | [c] Run | [s] Start | [t] Stop | [R] Restart | [p] Pause | [u] Unpause | [e] Shell\n" +
-				"         [l] Limits/Policy | [m] Rename | [C] Commit | [y] Clone | [w] Recreate | [E] Export | [T] Connectivity | [d] Remove | [i] Inspect")
+				"         [l] Limits/Policy | [m] Rename | [C] Commit | [y] Clone | [w] Recreate | [E] Export | [T] Connectivity | [d] Remove | [i] Inspect | [D] Dockerfile")
 	case domain.TabLogs:
 		return m.styles.MutedText.Render(
 			"Actions: [o] Select | [f] Follow | [g] Goto | [/] Search | [n/N] Next/Prev | [d] Save | [F] Filter\n" +
@@ -3198,6 +3351,8 @@ func (m *Model) renderContainersSection() string {
 				}
 				status = fmt.Sprintf("match %d/%d | /%s  (n/N to move)", cur, total, m.logSearchQuery)
 			}
+			// Render viewport content directly without custom scrollbar.
+			// The workspace viewport will handle scrolling if needed.
 			content = m.styles.LogsBox.Render(
 				lipgloss.JoinVertical(lipgloss.Left, m.logsViewport.View(), m.styles.MutedText.Render(status)),
 			)
@@ -4148,6 +4303,46 @@ func (m *Model) openSaveReportPrompt() tea.Cmd {
 	m.modalInputs = nil
 	m.lastModalInit = domain.ModalNone
 	m.activeModal = domain.ModalSaveLog
+	return nil
+}
+
+// openSaveDockerfileComposePrompt opens the save dialog for Dockerfile or Compose file.
+func (m *Model) openSaveDockerfileComposePrompt() tea.Cmd {
+	if strings.TrimSpace(m.inspectContent) == "" {
+		return m.setStatus("No content to save")
+	}
+
+	// Determine default filename based on content type
+	defaultName := "dockerfile"
+	if strings.Contains(strings.ToLower(m.inspectTitle), "compose") {
+		defaultName = "docker-compose.yml"
+	} else if strings.Contains(strings.ToLower(m.inspectTitle), "dockerfile") {
+		defaultName = "Dockerfile"
+	}
+
+	// Try to extract a meaningful name from the context
+	if m.currentSection == domain.SectionContainers && len(m.containers) > m.selectedIdx {
+		c := m.containers[m.selectedIdx]
+		defaultName = sanitizeFilename(c.Name) + ".Dockerfile"
+	} else if m.currentSection == domain.SectionImages && len(m.images) > m.selectedIdx {
+		img := m.images[m.selectedIdx]
+		defaultName = sanitizeFilename(img.Tag) + ".Dockerfile"
+	} else if m.currentSection == domain.SectionCompose && len(m.compose) > m.selectedIdx {
+		st := m.compose[m.selectedIdx]
+		defaultName = sanitizeFilename(st.Name) + ".docker-compose.yml"
+	}
+
+	m.saveLogForm = domain.SaveLogForm{
+		Directory: userHomeDir(),
+		FileName:  defaultName,
+		Kind:      saveKindReport, // reuse the same form, but we'll handle it differently
+	}
+	m.formActiveField = 0
+	m.modalInputs = nil
+	m.lastModalInit = domain.ModalNone
+	m.activeModal = domain.ModalSaveLog
+	// Store the content type for the save handler
+	m.pendingViewOp = "save_" + defaultName
 	return nil
 }
 

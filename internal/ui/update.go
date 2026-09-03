@@ -458,6 +458,14 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			if vpCmd != nil {
 				cmds = append(cmds, vpCmd)
 			}
+
+			// Update compose logs viewport for mouse wheel / keyboard scroll
+			if m.currentSection == domain.SectionCompose && m.composeTab == domain.ComposeTabLogs && m.currentFocus == domain.FocusWorkspace {
+				m.composeInspectViewport, vpCmd = m.composeInspectViewport.Update(msg)
+				if vpCmd != nil {
+					cmds = append(cmds, vpCmd)
+				}
+			}
 		}
 
 		// Compose Logs tab key handling (mirrors container logs)
@@ -1135,6 +1143,138 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				}
 			}
 
+		case "d":
+			// TabFiles: Diff local ↔ container
+			if m.currentSection == domain.SectionContainers && m.currentTab == domain.TabFiles && len(m.containers) > m.selectedIdx {
+				localName, containerName, ok := docker.PairDiffTargets(m.localFiles, m.containerFiles, m.selectedLocalIdx, m.selectedContIdx, m.currentFocus)
+				if !ok {
+					m.statusNotification = "Select a file in both panes to diff"
+				} else {
+					localPath := filepath.Join(m.localPath, localName)
+					containerPath := filepath.Join(m.containerPath, containerName)
+					m.diffData = docker.FileDiffData{
+						LeftPath:   localPath,
+						RightPath:  containerPath,
+						LeftLabel:  "Local: " + localName,
+						RightLabel: "Container: " + containerName,
+					}
+					m.activeModal = domain.ModalDiff
+				}
+			} else if m.currentSection == domain.SectionContainers && m.currentTab == domain.TabLogs && len(m.containers) > m.selectedIdx {
+				// TabLogs: Save container logs
+				c := m.containers[m.selectedIdx]
+				m.saveLogForm = domain.SaveLogForm{
+					ContainerID: c.ID,
+					Directory:   userHomeDir(),
+					FileName:    fmt.Sprintf("%s.log", c.Name),
+				}
+				m.formActiveField = 0
+				m.activeModal = domain.ModalSaveLog
+			} else if m.currentSection == domain.SectionContainers && len(m.containers) > m.selectedIdx {
+				// Container removal (other tabs)
+				c := m.containers[m.selectedIdx]
+				m.confirmData = domain.ConfirmModalData{
+					Title:       "Confirm Container Removal",
+					Message:     "Are you sure you want to forcibly remove this container?",
+					Action:      domain.ActionRemoveContainer,
+					TargetID:    c.ID,
+					TargetName:  c.Name,
+					IsDangerous: true,
+				}
+				m.activeModal = domain.ModalConfirm
+			} else if m.currentSection == domain.SectionImages && len(m.images) > m.selectedIdx {
+				// Image removal
+				img := m.images[m.selectedIdx]
+				m.confirmData = domain.ConfirmModalData{
+					Title:       "Confirm Image Removal",
+					Message:     "Are you sure you want to forcibly remove this image?",
+					Action:      domain.ActionRemoveImage,
+					TargetID:    img.ID,
+					TargetName:  img.Tag,
+					IsDangerous: true,
+				}
+				m.activeModal = domain.ModalConfirm
+			} else if m.currentSection == domain.SectionVolumes && len(m.volumes) > m.selectedIdx {
+				// Volume removal
+				vol := m.volumes[m.selectedIdx]
+				m.confirmData = domain.ConfirmModalData{
+					Title:       "Confirm Volume Removal",
+					Message:     "Are you sure you want to forcibly remove this volume?",
+					Action:      domain.ActionRemoveVolume,
+					TargetID:    vol.Name,
+					TargetName:  vol.Name,
+					IsDangerous: true,
+				}
+				m.activeModal = domain.ModalConfirm
+			} else if m.currentSection == domain.SectionCompose && m.composeTab == domain.ComposeTabContainers {
+				// Compose container removal
+				st := m.selectedCompose()
+				if st != nil && m.composeContainerSelIdx >= 0 && m.composeContainerSelIdx < len(st.Containers) {
+					c := st.Containers[m.composeContainerSelIdx]
+					m.confirmData = domain.ConfirmModalData{
+						Title:       "Confirm Container Removal",
+						Message:     "Are you sure you want to forcibly remove this container?",
+						Action:      domain.ActionRemoveContainer,
+						TargetID:    c.ID,
+						TargetName:  c.Name,
+						IsDangerous: true,
+					}
+					m.activeModal = domain.ModalConfirm
+				}
+			} else if m.currentSection == domain.SectionCompose && m.composeTab == domain.ComposeTabImages {
+				// Compose image removal
+				st := m.selectedCompose()
+				if st != nil {
+					seen := map[string]bool{}
+					var imgs []string
+					for _, s := range st.Services {
+						if s.Image != "" && !seen[s.Image] {
+							seen[s.Image] = true
+							imgs = append(imgs, s.Image)
+						}
+					}
+					if m.composeImageSelIdx >= 0 && m.composeImageSelIdx < len(imgs) {
+						imgName := imgs[m.composeImageSelIdx]
+						m.confirmData = domain.ConfirmModalData{
+							Title:       "Confirm Image Removal",
+							Message:     "Are you sure you want to forcibly remove this image?",
+							Action:      domain.ActionRemoveImage,
+							TargetID:    imgName,
+							TargetName:  imgName,
+							IsDangerous: true,
+						}
+						m.activeModal = domain.ModalConfirm
+					}
+				}
+			} else if m.currentSection == domain.SectionCompose && m.composeTab == domain.ComposeTabVolumes {
+				// Compose volume removal
+				st := m.selectedCompose()
+				if st != nil {
+					seen := map[string]bool{}
+					var vols []string
+					for _, s := range st.Services {
+						for _, v := range s.Volumes {
+							if !seen[v] {
+								seen[v] = true
+								vols = append(vols, v)
+							}
+						}
+					}
+					if m.composeVolumeSelIdx >= 0 && m.composeVolumeSelIdx < len(vols) {
+						volName := vols[m.composeVolumeSelIdx]
+						m.confirmData = domain.ConfirmModalData{
+							Title:       "Confirm Volume Removal",
+							Message:     "Are you sure you want to forcibly remove this volume?",
+							Action:      domain.ActionRemoveVolume,
+							TargetID:    volName,
+							TargetName:  volName,
+							IsDangerous: true,
+						}
+						m.activeModal = domain.ModalConfirm
+					}
+				}
+			}
+
 		case "m":
 			if m.currentSection == domain.SectionContainers && m.currentTab == domain.TabFiles {
 				if m.currentFocus == domain.FocusFilePaneLocal && len(m.localFiles) > m.selectedLocalIdx {
@@ -1267,10 +1407,10 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				cmds = append(cmds, m.dockerService.ExecContainerTTYCmd(c.ID))
 			}
 
-case "l":
-		if m.currentSection == domain.SectionContainers && len(m.containers) > m.selectedIdx {
-			c := m.containers[m.selectedIdx]
-			m.limitsForm = domain.LimitsForm{
+		case "l":
+			if m.currentSection == domain.SectionContainers && len(m.containers) > m.selectedIdx {
+				c := m.containers[m.selectedIdx]
+				m.limitsForm = domain.LimitsForm{
 				ContainerID:   c.ID,
 				ContainerName: c.Name,
 				CPUInput:      "1.0",
@@ -1298,119 +1438,6 @@ case "l":
 		} else if m.currentSection == domain.SectionCompose && len(m.compose) > m.selectedIdx {
 			st := m.compose[m.selectedIdx]
 			cmds = append(cmds, m.dockerService.ComposeLogsCmd(st.Name, st.ConfigPath))
-		}
-
-case "d":
-		if m.currentSection == domain.SectionContainers && m.currentTab == domain.TabLogs && len(m.containers) > m.selectedIdx {
-			c := m.containers[m.selectedIdx]
-			m.saveLogForm = domain.SaveLogForm{
-				ContainerID: c.ID,
-				Directory:   userHomeDir(),
-				FileName:    fmt.Sprintf("%s.log", c.Name),
-			}
-			m.formActiveField = 0
-			m.activeModal = domain.ModalSaveLog
-		} else if m.currentSection == domain.SectionContainers && len(m.containers) > m.selectedIdx {
-			c := m.containers[m.selectedIdx]
-			m.confirmData = domain.ConfirmModalData{
-				Title:       "Confirm Container Removal",
-				Message:     "Are you sure you want to forcibly remove this container?",
-				Action:      domain.ActionRemoveContainer,
-				TargetID:    c.ID,
-				TargetName:  c.Name,
-				IsDangerous: true,
-			}
-			m.activeModal = domain.ModalConfirm
-		} else if m.currentSection == domain.SectionImages && len(m.images) > m.selectedIdx {
-			img := m.images[m.selectedIdx]
-			m.confirmData = domain.ConfirmModalData{
-				Title:       "Confirm Image Removal",
-				Message:     "Are you sure you want to forcibly remove this image?",
-				Action:      domain.ActionRemoveImage,
-				TargetID:    img.ID,
-				TargetName:  img.Tag,
-				IsDangerous: true,
-			}
-			m.activeModal = domain.ModalConfirm
-		} else if m.currentSection == domain.SectionVolumes && len(m.volumes) > m.selectedIdx {
-			vol := m.volumes[m.selectedIdx]
-			m.confirmData = domain.ConfirmModalData{
-				Title:       "Confirm Volume Removal",
-				Message:     "Are you sure you want to forcibly remove this volume?",
-				Action:      domain.ActionRemoveVolume,
-				TargetID:    vol.Name,
-				TargetName:  vol.Name,
-				IsDangerous: true,
-			}
-			m.activeModal = domain.ModalConfirm
-		} else if m.currentSection == domain.SectionCompose && m.composeTab == domain.ComposeTabContainers {
-			st := m.selectedCompose()
-			if st != nil && m.composeContainerSelIdx >= 0 && m.composeContainerSelIdx < len(st.Containers) {
-				c := st.Containers[m.composeContainerSelIdx]
-				m.confirmData = domain.ConfirmModalData{
-					Title:       "Confirm Container Removal",
-					Message:     "Are you sure you want to forcibly remove this container?",
-					Action:      domain.ActionRemoveContainer,
-					TargetID:    c.ID,
-					TargetName:  c.Name,
-					IsDangerous: true,
-				}
-				m.activeModal = domain.ModalConfirm
-			}
-		} else if m.currentSection == domain.SectionCompose && m.composeTab == domain.ComposeTabImages {
-			st := m.selectedCompose()
-			if st != nil {
-				seen := map[string]bool{}
-				var imgs []string
-				for _, s := range st.Services {
-					if s.Image != "" && !seen[s.Image] {
-						seen[s.Image] = true
-						imgs = append(imgs, s.Image)
-					}
-				}
-				if m.composeImageSelIdx >= 0 && m.composeImageSelIdx < len(imgs) {
-					imgName := imgs[m.composeImageSelIdx]
-					m.confirmData = domain.ConfirmModalData{
-						Title:       "Confirm Image Removal",
-						Message:     "Are you sure you want to forcibly remove this image?",
-						Action:      domain.ActionRemoveImage,
-						TargetID:    imgName,
-						TargetName:  imgName,
-						IsDangerous: true,
-					}
-					m.activeModal = domain.ModalConfirm
-				}
-			}
-		} else if m.currentSection == domain.SectionCompose && m.composeTab == domain.ComposeTabVolumes {
-			st := m.selectedCompose()
-			if st != nil {
-				seen := map[string]bool{}
-				var vols []string
-				for _, s := range st.Services {
-					for _, v := range s.Volumes {
-						if !seen[v] {
-							seen[v] = true
-							vols = append(vols, v)
-						}
-					}
-				}
-				if m.composeVolumeSelIdx >= 0 && m.composeVolumeSelIdx < len(vols) {
-					volName := vols[m.composeVolumeSelIdx]
-					m.confirmData = domain.ConfirmModalData{
-						Title:       "Confirm Volume Removal",
-						Message:     "Are you sure you want to forcibly remove this volume?",
-						Action:      domain.ActionRemoveVolume,
-						TargetID:    volName,
-						TargetName:  volName,
-						IsDangerous: true,
-					}
-					m.activeModal = domain.ModalConfirm
-				}
-			}
-		} else if m.currentSection == domain.SectionCompose && len(m.compose) > m.selectedIdx {
-			st := m.compose[m.selectedIdx]
-			cmds = append(cmds, m.startOp(fmt.Sprintf("Stopping compose stack '%s'", st.Name)))
-			cmds = append(cmds, m.dockerService.ComposeDownCmd(st.Name, st.ConfigPath))
 		}
 
 		case "s":
@@ -1445,7 +1472,7 @@ case "d":
 				cmds = append(cmds, m.dockerService.SaveImageCmd(img.ID, fileName))
 			}
 
-case "t":
+		case "t":
 		if m.currentSection == domain.SectionContainers && len(m.containers) > m.selectedIdx {
 			c := m.containers[m.selectedIdx]
 			cmds = append(cmds, m.startOp(fmt.Sprintf("Stopping container '%s'", c.Name)))
@@ -1459,7 +1486,7 @@ case "t":
 			}
 		}
 
-case "R":
+		case "R":
 		if m.currentSection == domain.SectionContainers && len(m.containers) > m.selectedIdx {
 			c := m.containers[m.selectedIdx]
 			cmds = append(cmds, m.startOp(fmt.Sprintf("Restarting container '%s'", c.Name)))
@@ -1475,7 +1502,7 @@ case "R":
 			st := m.compose[m.selectedIdx]
 			cmds = append(cmds, m.startOp(fmt.Sprintf("Restarting compose stack '%s'", st.Name)))
 			cmds = append(cmds, m.dockerService.ComposeRestartCmd(st.Name, st.ConfigPath))
-		}
+}
 
 		case "p":
 			if m.currentSection == domain.SectionImages {
@@ -1557,68 +1584,18 @@ case "R":
 			// set is copied in full; otherwise only the current item is copied.
 			if m.currentSection == domain.SectionContainers && m.currentTab == domain.TabFiles && len(m.containers) > m.selectedIdx {
 				c := m.containers[m.selectedIdx]
+				var cmd tea.Cmd
 				if m.currentFocus == domain.FocusFilePaneContainer {
 					idxs := selectedOrCurrent(m.containerSelection, m.selectedContIdx, len(m.containerFiles))
-					any := false
-					// Check first file for local overwrite conflict
-					for _, idx := range idxs {
-						if idx < 0 || idx >= len(m.containerFiles) {
-							continue
-						}
-						f := m.containerFiles[idx]
-						if f.IsDir {
-							continue // container→local dir copy is unsupported
-						}
-						cPath := filepath.Join(m.containerPath, f.Name)
-						localDst := filepath.Join(m.localPath, f.Name)
-						// Check if local file exists
-						if _, err := os.Stat(localDst); err == nil {
-							// File exists, show overwrite confirmation
-							m.confirmData = domain.ConfirmModalData{
-								Title:       "File Exists",
-								Message:     fmt.Sprintf("File '%s' already exists in local directory. Overwrite?", f.Name),
-								Action:      domain.ActionOverwriteFile,
-								TargetName:  f.Name,
-								IsDangerous: true,
-								SrcPath:     cPath,
-								DstPath:     localDst,
-								IsContainer: true,
-								ContainerID: c.ID,
-								IsMove:      false,
-							}
-							m.activeModal = domain.ModalConfirm
-							return m, tea.Batch(cmds...)
-						}
-						cmds = append(cmds, m.dockerService.DownloadFromContainerCmd(c.ID, cPath, m.localPath))
-						any = true
-						break // Only copy first file for now, rest will follow after confirmation
-					}
-					if any && m.activeModal == domain.ModalNone {
-						cmds = append(cmds, m.startOp("Copying selected → local"))
-					}
+					cmd = m.prepareCopyOperations(c, idxs, m.containerFiles, m.containerPath, m.localPath, true)
 				} else {
 					idxs := selectedOrCurrent(m.localSelection, m.selectedLocalIdx, len(m.localFiles))
-					any := false
-					for _, idx := range idxs {
-						if idx < 0 || idx >= len(m.localFiles) {
-							continue
-						}
-						f := m.localFiles[idx]
-						if f.IsDir {
-							continue // local→container dir copy is unsupported
-						}
-						localSrc := filepath.Join(m.localPath, f.Name)
-						// Note: Container file existence check requires async docker exec,
-						// so we skip it for now and let Docker overwrite.
-						cmds = append(cmds, m.dockerService.UploadToContainerCmd(c.ID, localSrc, m.containerPath))
-						any = true
-						break // Only copy first file for now
-					}
-					if any && m.activeModal == domain.ModalNone {
-						cmds = append(cmds, m.startOp("Copying selected → container"))
-					}
+					cmd = m.prepareCopyOperations(c, idxs, m.localFiles, m.localPath, m.containerPath, false)
 				}
 				m.clearFileSelections()
+				if cmd != nil {
+					cmds = append(cmds, cmd)
+				}
 				break
 			}
 			m.formActiveField = 0

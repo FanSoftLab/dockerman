@@ -266,3 +266,13 @@ func sanitizeImageRepo(name string) string {
 	}
 	return name
 }
+
+// sanitizeFilename creates a safe filename from a string, preserving case.
+func sanitizeFilename(name string) string {
+	// Remove special characters except alphanumeric, dash, underscore, dot
+	name = regexp.MustCompile(`[^a-zA-Z0-9._-]`).ReplaceAllString(name, "")
+	if name == "" {
+		return "file"
+	}
+	return name
+}

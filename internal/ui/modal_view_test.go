@@ -127,7 +127,7 @@ func TestModalView_RenderInspect(t *testing.T) {
   "Name": "/test-container"
 }`)
 
-	result := modalView.RenderInspect("Container Info", viewport, 80, 20)
+	result := modalView.RenderInspect("Container Info", &viewport, 80, 20)
 	if result == "" {
 		t.Error("Expected non-empty result for inspect modal")
 	}
@@ -248,7 +248,7 @@ func TestModalView_RenderViewFile(t *testing.T) {
 		Content:  "test file content",
 	}
 
-	result := modalView.RenderViewFile(modal, viewport, 80, 20)
+	result := modalView.RenderViewFile(modal, &viewport, 80, 20)
 	if result == "" {
 		t.Error("Expected non-empty result for view file modal")
 	}

@@ -116,6 +116,16 @@ func (m *ModalView) RenderConfirm(data domain.ConfirmModalData, termWidth, termH
 		}
 	}
 
+	// Add "Apply to all" checkbox for batch overwrite
+	if data.Action == domain.ActionOverwriteBatch {
+		checked := data.ApplyToAll
+		checkbox := "  [ ] Apply to all"
+		if checked {
+			checkbox = "  [x] Apply to all"
+		}
+		body += "\n" + m.styles.FieldKey.Render(checkbox)
+	}
+
 	buttons := m.renderButtonRow([]string{"Confirm", "Cancel"}, data.ActiveButton)
 	content := fmt.Sprintf("%s\n\n%s\n\nTarget: %s\n\n%s",
 		title,
@@ -288,25 +298,34 @@ func (m *ModalView) RenderEditEnv(form domain.EditEnvForm, ta textarea.Model, te
 	return centerModal(m.modalBox(termWidth).Render(body), termWidth, termHeight)
 }
 
-func (m *ModalView) RenderViewFile(modal domain.ViewFileModal, vp viewport.Model, termWidth, termHeight int) string {
-	vp.Width = termWidth - 6
+func (m *ModalView) RenderViewFile(modal domain.ViewFileModal, vp *viewport.Model, termWidth, termHeight int) string {
+	vp.Width = termWidth - 12
 	vp.Height = termHeight - 10
 	vp.SetContent(modal.Content)
 	vp.GotoTop()
+	sb := NewScrollbar(vp, DefaultScrollbarStyles(m.styles))
 	content := fmt.Sprintf("%s\n\n%s\n\n%s",
 		m.styles.TableHeader.Render("View File: "+modal.FilePath),
-		vp.View(),
-		m.renderKeyHints("[ Q / Esc ] Close"),
+		sb.ScrollbarViewWithGap(" "),
+		m.renderKeyHints("[ Q / Esc ] Close  |  [ ↑/↓ ] Scroll"),
 	)
 	box := m.styles.ModalBox.Width(termWidth - 2).Height(termHeight - 2)
 	return centerModal(box.Render(content), termWidth, termHeight)
 }
 
-func (m *ModalView) RenderInspect(title string, vp viewport.Model, termWidth, termHeight int) string {
+func (m *ModalView) RenderInspect(title string, vp *viewport.Model, termWidth, termHeight int) string {
+	vp.Width = termWidth - 12
+	vp.Height = termHeight - 10
+	sb := NewScrollbar(vp, DefaultScrollbarStyles(m.styles))
+	// Show save hint for Dockerfile/Compose file views
+	saveHint := ""
+	if strings.Contains(strings.ToLower(title), "dockerfile") || strings.Contains(strings.ToLower(title), "compose") {
+		saveHint = "  |  [ S ] Save to file"
+	}
 	content := fmt.Sprintf("%s\n\n%s\n\n%s",
 		m.styles.TableHeader.Render(title),
-		vp.View(),
-		m.renderKeyHints("[ Q / Esc ] Close"),
+		sb.ScrollbarViewWithGap(" "),
+		m.renderKeyHints("[ Q / Esc ] Close  |  [ ↑/↓ ] Scroll"+saveHint),
 	)
 	return centerModal(m.modalBox(termWidth).Render(content), termWidth, termHeight)
 }

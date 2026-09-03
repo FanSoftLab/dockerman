@@ -459,7 +459,6 @@ func (t *TableView) RenderFiles(files []domain.FileItem, selectedIdx int, select
 
 		sizeStr := "<DIR>"
 		if !f.IsDir {
-			// Avoid fmt.Sprintf by building manually
 			var sizeBuilder strings.Builder
 			sizeBuilder.Grow(16)
 			sizeBuilder.WriteString(strconv.FormatInt(f.Size, 10))

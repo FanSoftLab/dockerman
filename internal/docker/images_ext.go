@@ -14,6 +14,7 @@ import (
 	"github.com/charmbracelet/bubbletea"
 	"github.com/docker/docker/api/types/container"
 	"github.com/docker/docker/api/types/filters"
+	"github.com/docker/docker/api/types/image"
 )
 
 // ImageHistoryMsg carries parsed docker image history rows. When Silent is set
@@ -433,4 +434,124 @@ func (d *DockerService) CompareImagesCmd(a, b string) tea.Cmd {
 			len(ia.RootFS.Layers), formatBytes(ia.Size), len(ib.RootFS.Layers), formatBytes(ib.Size))
 		return ImageCompareMsg{A: a, B: b, Summary: summary}
 	}
+}
+
+// GetImageDockerfileCmd reconstructs a Dockerfile from an image's history.
+func (d *DockerService) GetImageDockerfileCmd(imageID string) tea.Cmd {
+	return func() tea.Msg {
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		hist, err := d.cli.ImageHistory(ctx, imageID)
+		if err != nil {
+			return ActionResultMsg{Err: fmt.Errorf("failed to get image history: %w", err)}
+		}
+		dockerfile := reconstructDockerfileFromHistory(hist)
+		return ActionResultMsg{Message: dockerfile}
+	}
+}
+
+// GetContainerDockerfileCmd gets the Dockerfile for a container's image.
+func (d *DockerService) GetContainerDockerfileCmd(containerID string) tea.Cmd {
+	return func() tea.Msg {
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		insp, err := d.cli.ContainerInspect(ctx, containerID)
+		if err != nil {
+			return ActionResultMsg{Err: fmt.Errorf("failed to inspect container: %w", err)}
+		}
+		imageID := insp.Image
+		hist, err := d.cli.ImageHistory(ctx, imageID)
+		if err != nil {
+			return ActionResultMsg{Err: fmt.Errorf("failed to get image history: %w", err)}
+		}
+		dockerfile := reconstructDockerfileFromHistory(hist)
+		return ActionResultMsg{Message: dockerfile}
+	}
+}
+
+// reconstructDockerfileFromHistory reconstructs a Dockerfile from image history.
+// This is a best-effort reconstruction - some information (multi-stage builds,
+// build context, ARGs, COPY/ADD source paths) is lost in the history.
+// The result is clearly marked as reconstructed.
+func reconstructDockerfileFromHistory(hist []image.HistoryResponseItem) string {
+	if len(hist) == 0 {
+		return "# No history available\n"
+	}
+
+	var lines []string
+	lines = append(lines, "# Reconstructed Dockerfile from image history")
+	lines = append(lines, "# NOTE: This is a best-effort reconstruction. Some information may be lost:")
+	lines = append(lines, "# - Multi-stage builds are flattened")
+	lines = append(lines, "# - COPY/ADD source paths are not available")
+	lines = append(lines, "# - Build ARGs and build context are not preserved")
+	lines = append(lines, "# - BuildKit-specific metadata is not available")
+	lines = append(lines, "")
+
+	// Process history in reverse (oldest first) to reconstruct build order
+	for i := len(hist) - 1; i >= 0; i-- {
+		h := hist[i]
+		createdBy := h.CreatedBy
+		if createdBy == "" {
+			continue
+		}
+
+		// Clean up the createdBy string
+		createdBy = strings.TrimSpace(createdBy)
+		if strings.HasPrefix(createdBy, "/bin/sh -c ") {
+			createdBy = strings.TrimPrefix(createdBy, "/bin/sh -c ")
+		}
+		// Remove leading #(nop) for no-op commands
+		createdBy = strings.TrimPrefix(createdBy, "#(nop) ")
+		createdBy = strings.TrimSpace(createdBy)
+
+		if createdBy == "" {
+			continue
+		}
+
+		// Detect instruction type
+		if strings.HasPrefix(createdBy, "FROM ") || strings.HasPrefix(createdBy, "from ") {
+			lines = append(lines, strings.ToUpper(createdBy[:5])+" "+createdBy[5:])
+		} else if strings.HasPrefix(createdBy, "RUN ") || strings.HasPrefix(createdBy, "run ") {
+			lines = append(lines, "RUN "+createdBy[4:])
+		} else if strings.HasPrefix(createdBy, "COPY ") || strings.HasPrefix(createdBy, "copy ") {
+			lines = append(lines, "# COPY instruction (source paths lost in history)")
+			lines = append(lines, "COPY <src> <dest>  # reconstructed from: "+createdBy)
+		} else if strings.HasPrefix(createdBy, "ADD ") || strings.HasPrefix(createdBy, "add ") {
+			lines = append(lines, "# ADD instruction (source paths lost in history)")
+			lines = append(lines, "ADD <src> <dest>  # reconstructed from: "+createdBy)
+		} else if strings.HasPrefix(createdBy, "ENV ") || strings.HasPrefix(createdBy, "env ") {
+			lines = append(lines, "ENV "+createdBy[4:])
+		} else if strings.HasPrefix(createdBy, "EXPOSE ") || strings.HasPrefix(createdBy, "expose ") {
+			lines = append(lines, "EXPOSE "+createdBy[7:])
+		} else if strings.HasPrefix(createdBy, "VOLUME ") || strings.HasPrefix(createdBy, "volume ") {
+			lines = append(lines, "VOLUME "+createdBy[7:])
+		} else if strings.HasPrefix(createdBy, "WORKDIR ") || strings.HasPrefix(createdBy, "workdir ") {
+			lines = append(lines, "WORKDIR "+createdBy[8:])
+		} else if strings.HasPrefix(createdBy, "ENTRYPOINT ") || strings.HasPrefix(createdBy, "entrypoint ") {
+			lines = append(lines, "ENTRYPOINT "+createdBy[11:])
+		} else if strings.HasPrefix(createdBy, "CMD ") || strings.HasPrefix(createdBy, "cmd ") {
+			lines = append(lines, "CMD "+createdBy[4:])
+		} else if strings.HasPrefix(createdBy, "USER ") || strings.HasPrefix(createdBy, "user ") {
+			lines = append(lines, "USER "+createdBy[5:])
+		} else if strings.HasPrefix(createdBy, "LABEL ") || strings.HasPrefix(createdBy, "label ") {
+			lines = append(lines, "LABEL "+createdBy[6:])
+		} else if strings.HasPrefix(createdBy, "ARG ") || strings.HasPrefix(createdBy, "arg ") {
+			lines = append(lines, "ARG "+createdBy[4:])
+		} else if strings.HasPrefix(createdBy, "ONBUILD ") || strings.HasPrefix(createdBy, "onbuild ") {
+			lines = append(lines, "ONBUILD "+createdBy[8:])
+		} else if strings.HasPrefix(createdBy, "STOPSIGNAL ") || strings.HasPrefix(createdBy, "stopsignal ") {
+			lines = append(lines, "STOPSIGNAL "+createdBy[11:])
+		} else if strings.HasPrefix(createdBy, "HEALTHCHECK ") || strings.HasPrefix(createdBy, "healthcheck ") {
+			lines = append(lines, "HEALTHCHECK "+createdBy[12:])
+		} else if strings.HasPrefix(createdBy, "SHELL ") || strings.HasPrefix(createdBy, "shell ") {
+			lines = append(lines, "SHELL "+createdBy[6:])
+		} else {
+			// Unknown instruction - comment it out
+			lines = append(lines, "# Unknown: "+createdBy)
+		}
+	}
+
+	lines = append(lines, "")
+	lines = append(lines, "# End of reconstructed Dockerfile")
+	return strings.Join(lines, "\n")
 }

@@ -321,18 +321,19 @@ func (m *ModalView) RenderEventsFilter(form domain.EventsFilterForm, inputs []te
 // Diagnostic report
 // ---------------------------------------------------------------------------
 
-func (m *ModalView) RenderDiagnosticReport(report domain.DiagnosticReport, vp viewport.Model, termWidth, termHeight int) string {
-	vp.Width = termWidth - 6
+func (m *ModalView) RenderDiagnosticReport(report domain.DiagnosticReport, vp *viewport.Model, termWidth, termHeight int) string {
+	vp.Width = termWidth - 12
 	vp.Height = termHeight - 10
 	vp.SetContent(report.Body)
 	title := "DIAGNOSTIC REPORT"
 	if !report.GeneratedAt.IsZero() {
 		title += "  •  " + report.GeneratedAt.Format("2006-01-02 15:04:05")
 	}
+	sb := NewScrollbar(vp, DefaultScrollbarStyles(m.styles))
 	content := fmt.Sprintf("%s\n\n%s\n\n%s",
 		m.styles.TableHeader.Render(title),
-		vp.View(),
-		m.renderKeyHints("[ s ] Save to file…  |  [ S ] Quick save to home  |  [ Q / Esc ] Close"),
+		sb.ScrollbarViewWithGap(" "),
+		m.renderKeyHints("[ s ] Save to file…  |  [ S ] Quick save to home  |  [ Q / Esc ] Close  |  [ ↑/↓ ] Scroll"),
 	)
 	box := m.styles.ModalBox.Width(termWidth - 2).Height(termHeight - 2)
 	return centerModal(box.Render(content), termWidth, termHeight)

@@ -185,19 +185,32 @@ type LogState struct {
 
 // FileMgrState holds the two-pane file manager state.
 type FileMgrState struct {
-	localFiles         []domain.FileItem
-	containerFiles     []domain.FileItem
-	containerFileCache map[string][]domain.FileItem
-	localPath          string
-	containerPath      string
-	selectedLocalIdx   int
-	selectedContIdx    int
-	localSelection     map[int]bool
-	containerSelection map[int]bool
-	localSelAnchor     int
-	containerSelAnchor int
-	pendingDeletes     []string
-	pendingDeleteCont  bool
+	localFiles           []domain.FileItem
+	containerFiles       []domain.FileItem
+	containerFileCache   map[string][]domain.FileItem
+	localPath            string
+	containerPath        string
+	selectedLocalIdx     int
+	selectedContIdx      int
+	localSelection       map[int]bool
+	containerSelection   map[int]bool
+	localSelAnchor       int
+	containerSelAnchor   int
+	pendingDeletes       []string
+	pendingDeleteCont    bool
+	// Pending copy operations (for batch overwrite confirmation)
+	pendingCopies       []pendingCopyItem
+	pendingCopyCont     bool // true = container→local, false = local→container
+	pendingCopyApplyAll bool // apply overwrite decision to all conflicts
+}
+
+// pendingCopyItem represents a single file/directory to copy with its source/destination paths.
+type pendingCopyItem struct {
+	srcPath     string
+	dstPath     string
+	fileName    string
+	hasConflict bool
+	isDir       bool
 }
 
 // ModalState holds the active modal and every form/editor it can host, plus
@@ -215,6 +228,8 @@ type ModalState struct {
 	opTotal              int
 	opDone               int
 	opSpinner            spinner.Model
+	// Pending view operation type for Dockerfile/Compose file
+	pendingViewOp        string // "dockerfile" or "compose"
 	runForm              domain.RunContainerForm
 	createNetForm        domain.CreateNetworkForm
 	createVolForm        domain.CreateVolumeForm

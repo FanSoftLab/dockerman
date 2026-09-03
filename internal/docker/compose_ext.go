@@ -455,6 +455,62 @@ func (d *DockerService) ComposeUpdateCmd(project, configPath string) tea.Cmd {
 	}
 }
 
+// ComposeServiceBuildCmd builds a specific service in a compose stack.
+func (d *DockerService) ComposeServiceBuildCmd(project, configPath, serviceName string) tea.Cmd {
+	return func() tea.Msg {
+		ctx, cancel := context.WithTimeout(context.Background(), 180*time.Second)
+		defer cancel()
+		out, err := runCompose(ctx, project, configPath, "build", serviceName)
+		if err != nil {
+			return ActionResultMsg{Err: fmt.Errorf("compose build %s: %v: %s", serviceName, err, out)}
+		}
+		return ActionResultMsg{Message: fmt.Sprintf("Built service '%s' in stack '%s'", serviceName, project)}
+	}
+}
+
+// ComposeServiceRebuildCmd rebuilds a specific service (force recreate).
+func (d *DockerService) ComposeServiceRebuildCmd(project, configPath, serviceName string) tea.Cmd {
+	return func() tea.Msg {
+		ctx, cancel := context.WithTimeout(context.Background(), 180*time.Second)
+		defer cancel()
+		// --build to rebuild images, --force-recreate to recreate containers, --no-deps to only affect this service
+		out, err := runCompose(ctx, project, configPath, "up", "-d", "--build", "--force-recreate", "--no-deps", serviceName)
+		if err != nil {
+			return ActionResultMsg{Err: fmt.Errorf("compose rebuild %s: %v: %s", serviceName, err, out)}
+		}
+		return ActionResultMsg{Message: fmt.Sprintf("Rebuilt service '%s' in stack '%s'", serviceName, project)}
+	}
+}
+
+// ComposeContainerRebuildCmd rebuilds the service that owns a specific container.
+func (d *DockerService) ComposeContainerRebuildCmd(project, configPath, serviceName string) tea.Cmd {
+	return func() tea.Msg {
+		ctx, cancel := context.WithTimeout(context.Background(), 180*time.Second)
+		defer cancel()
+		// --build to rebuild images, --force-recreate to recreate containers, --no-deps to only affect this service
+		out, err := runCompose(ctx, project, configPath, "up", "-d", "--build", "--force-recreate", "--no-deps", serviceName)
+		if err != nil {
+			return ActionResultMsg{Err: fmt.Errorf("compose rebuild %s: %v: %s", serviceName, err, out)}
+		}
+		return ActionResultMsg{Message: fmt.Sprintf("Rebuilt service '%s' in stack '%s'", serviceName, project)}
+	}
+}
+
+// GetComposeConfigFileCmd reads the raw docker-compose.yml file from the config path.
+func (d *DockerService) GetComposeConfigFileCmd(configPath string) tea.Cmd {
+	return func() tea.Msg {
+		if configPath == "" {
+			return ActionResultMsg{Err: fmt.Errorf("no compose config path provided")}
+		}
+		configPath = expandHome(configPath)
+		data, err := os.ReadFile(configPath)
+		if err != nil {
+			return ActionResultMsg{Err: fmt.Errorf("failed to read compose file: %w", err)}
+		}
+		return ActionResultMsg{Message: string(data)}
+	}
+}
+
 // runCompose invokes `docker compose` for a project. When configPath is known
 // it is passed with -f so stacks that are not currently running (detected on the
 // filesystem) can still be operated on.

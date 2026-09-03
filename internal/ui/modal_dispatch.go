@@ -20,7 +20,7 @@ func (m *Model) renderActiveModal() string {
 	case domain.ModalCreateVolume:
 		return m.modalView.RenderCreateVolume(m.createVolForm, m.modalInputs, m.termWidth, m.termHeight)
 	case domain.ModalInspect:
-		return m.modalView.RenderInspect(m.inspectTitle, m.inspectViewport, m.termWidth, m.termHeight)
+		return m.modalView.RenderInspect(m.inspectTitle, &m.inspectViewport, m.termWidth, m.termHeight)
 	case domain.ModalLimits:
 		return m.modalView.RenderLimits(m.limitsForm, m.modalInputs, m.termWidth, m.termHeight)
 	case domain.ModalSaveLog:
@@ -36,7 +36,7 @@ func (m *Model) renderActiveModal() string {
 	case domain.ModalEditFile:
 		return m.modalView.RenderEditFile(m.editFileForm, m.modalTextArea, m.termWidth, m.termHeight)
 	case domain.ModalViewFile:
-		return m.modalView.RenderViewFile(m.viewFileModal, m.inspectViewport, m.termWidth, m.termHeight)
+		return m.modalView.RenderViewFile(m.viewFileModal, &m.inspectViewport, m.termWidth, m.termHeight)
 	case domain.ModalMoveFile:
 		return m.modalView.RenderMoveFile(m.moveFileForm, m.modalInputs, m.termWidth, m.termHeight)
 	case domain.ModalEditEnv:
@@ -69,13 +69,11 @@ func (m *Model) renderActiveModal() string {
 	case domain.ModalEventsFilter:
 		return m.modalView.RenderEventsFilter(m.eventsFilterForm, m.modalInputs, m.formActiveField, m.termWidth, m.termHeight)
 	case domain.ModalDiagnosticReport:
-		return m.modalView.RenderDiagnosticReport(m.diagnosticReport, m.inspectViewport, m.termWidth, m.termHeight)
-
+		return m.modalView.RenderDiagnosticReport(m.diagnosticReport, &m.inspectViewport, m.termWidth, m.termHeight)
 	case domain.ModalDiff:
 		return m.modalView.RenderDiff(m.diffData, m.termWidth, m.termHeight)
 	case domain.ModalEnvManager:
 		return m.modalView.RenderEnvManager(m.envManager, m.termWidth, m.termHeight)
-
 	case domain.ModalContexts:
 		return m.modalView.RenderContexts(m.contexts, m.contextSel, m.termWidth, m.termHeight)
 	case domain.ModalCleanupPolicy:

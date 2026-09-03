@@ -1107,6 +1107,32 @@ func (d *DockerService) SaveFileContentCmd(path, content string, isContainer boo
 	}
 }
 
+// SaveDockerfileCmd saves Dockerfile content to a user-specified path.
+func (d *DockerService) SaveDockerfileCmd(content, destinationPath string) tea.Cmd {
+	return func() tea.Msg {
+		destinationPath = normalizeUserPath(destinationPath)
+		// security: 0600 — Dockerfiles may contain secrets
+		err := os.WriteFile(destinationPath, []byte(content), 0o600)
+		if err != nil {
+			return ActionResultMsg{Err: err}
+		}
+		return ActionResultMsg{Message: "Dockerfile saved successfully: " + destinationPath}
+	}
+}
+
+// SaveComposeFileCmd saves docker-compose.yml content to a user-specified path.
+func (d *DockerService) SaveComposeFileCmd(content, destinationPath string) tea.Cmd {
+	return func() tea.Msg {
+		destinationPath = normalizeUserPath(destinationPath)
+		// security: 0600 — compose files may contain secrets
+		err := os.WriteFile(destinationPath, []byte(content), 0o600)
+		if err != nil {
+			return ActionResultMsg{Err: err}
+		}
+		return ActionResultMsg{Message: "Compose file saved successfully: " + destinationPath}
+	}
+}
+
 func (d *DockerService) UploadToContainerCmd(containerID, localPath, targetDir string) tea.Cmd {
 	return func() tea.Msg {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -1221,6 +1247,154 @@ func (d *DockerService) DownloadFromContainerCmd(containerID, containerPath, loc
 			return ActionResultMsg{Message: "No files downloaded"}
 		}
 		return ActionResultMsg{Message: "Downloaded " + strconv.Itoa(len(downloadedFiles)) + " file(s) to " + localDir}
+	}
+}
+
+// UploadDirectoryToContainerCmd tars a local directory and streams it to a container.
+func (d *DockerService) UploadDirectoryToContainerCmd(containerID, localDir, targetDir string) tea.Cmd {
+	return func() tea.Msg {
+		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+		defer cancel()
+
+		// Expand tilde (~) in localDir and targetDir
+		localDir = normalizeUserPath(localDir)
+		targetDir = normalizeUserPath(targetDir)
+
+		info, err := os.Stat(localDir)
+		if err != nil {
+			return ActionResultMsg{Err: err}
+		}
+		if !info.IsDir() {
+			return ActionResultMsg{Err: fmt.Errorf("not a directory: %s", localDir)}
+		}
+
+		// Stream the local directory straight into the tar archive
+		pr, pw := io.Pipe()
+		tw := tar.NewWriter(pw)
+		go func() {
+			defer closeWithLog(pw)
+			defer closeWithLog(tw)
+			err := filepath.Walk(localDir, func(path string, info os.FileInfo, err error) error {
+				if err != nil {
+					return err
+				}
+				// Skip the root directory itself
+				if path == localDir {
+					return nil
+				}
+
+				// Get relative path from localDir
+				relPath, err := filepath.Rel(localDir, path)
+				if err != nil {
+					return err
+				}
+
+				// Preserve symlinks but don't follow them outside the source directory
+				linkTarget := ""
+				if info.Mode()&os.ModeSymlink != 0 {
+					linkTarget, _ = os.Readlink(path)
+				}
+
+				hdr, err := tar.FileInfoHeader(info, linkTarget)
+				if err != nil {
+					return err
+				}
+				hdr.Name = relPath
+
+				if err := tw.WriteHeader(hdr); err != nil {
+					return err
+				}
+
+				if info.Mode().IsRegular() {
+					f, err := os.Open(path)
+					if err != nil {
+						return err
+					}
+					defer closeWithLog(f)
+					if _, err := io.Copy(tw, f); err != nil {
+						return err
+					}
+				}
+				return nil
+			})
+			if err != nil {
+				pw.CloseWithError(err)
+			}
+		}()
+
+		err = d.cli.CopyToContainer(ctx, containerID, targetDir, pr, CopyToContainerOptions{})
+		if err != nil {
+			return ActionResultMsg{Err: err}
+		}
+
+		return ActionResultMsg{Message: fmt.Sprintf("Uploaded directory %s to container %s:%s", filepath.Base(localDir), containerID[:6], targetDir)}
+	}
+}
+
+// DownloadDirectoryFromContainerCmd tars a container directory and extracts it locally.
+func (d *DockerService) DownloadDirectoryFromContainerCmd(containerID, containerDir, localDir string) tea.Cmd {
+	return func() tea.Msg {
+		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+		defer cancel()
+
+		// Expand tilde (~) in localDir
+		localDir = normalizeUserPath(localDir)
+
+		reader, _, err := d.cli.CopyFromContainer(ctx, containerID, containerDir)
+		if err != nil {
+			return ActionResultMsg{Err: err}
+		}
+		defer closeWithLog(reader)
+
+		tarReader := tar.NewReader(reader)
+		var extractedCount int
+		for {
+			header, err := tarReader.Next()
+			if err == io.EOF {
+				break
+			}
+			if err != nil {
+				return ActionResultMsg{Err: err}
+			}
+
+			outPath := filepath.Join(localDir, header.Name)
+
+			// Handle symlinks - create symlink
+			if header.Typeflag == tar.TypeSymlink {
+				// Remove existing file/link if any
+				_ = os.Remove(outPath)
+				if err := os.Symlink(header.Linkname, outPath); err != nil {
+					return ActionResultMsg{Err: err}
+				}
+				extractedCount++
+				continue
+			}
+
+			// Create directory if needed
+			if header.Typeflag == tar.TypeDir {
+				if err := os.MkdirAll(outPath, os.FileMode(header.Mode)); err != nil {
+					return ActionResultMsg{Err: err}
+				}
+				extractedCount++
+				continue
+			}
+
+			// Regular file
+			if header.Typeflag == tar.TypeReg {
+				outFile, err := os.OpenFile(outPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, os.FileMode(header.Mode))
+				if err != nil {
+					return ActionResultMsg{Err: err}
+				}
+				if _, err := io.Copy(outFile, tarReader); err != nil {
+					_ = outFile.Close()
+					return ActionResultMsg{Err: err}
+				}
+				_ = outFile.Close()
+				extractedCount++
+			}
+		}
+
+		return ActionResultMsg{Message: fmt.Sprintf("Downloaded directory with %d item(s) to %s", extractedCount, localDir)}
 	}
 }
 

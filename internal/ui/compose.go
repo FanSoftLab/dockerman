@@ -243,8 +243,10 @@ func (m *Model) renderComposeLogs(wsWidth, mainHeight int) string {
 		status = fmt.Sprintf("match %d/%d | /%s  (n/N to move)", cur, total, m.composeLogSearchQuery)
 	}
 
+	// Render viewport content directly without custom scrollbar.
+	// The workspace viewport will handle scrolling if needed.
 	return m.styles.LogsBox.Render(
-		lipgloss.JoinVertical(lipgloss.Left, vp.View(), m.styles.MutedText.Render(status)),
+		lipgloss.JoinVertical(lipgloss.Left, m.composeInspectViewport.View(), m.styles.MutedText.Render(status)),
 	)
 }
 
@@ -794,7 +796,11 @@ func (m *Model) composeContextMenu() string {
 	switch m.composeTab {
 	case domain.ComposeTabContainers:
 		return m.styles.MutedText.Render(
-			"Actions: [Enter] Inspect | [l] Limits | [r] Restart | [s] Stop | [d] Remove | [i] Inspect\n" +
+			"Actions: [Enter] Inspect | [l] Limits | [r] Restart | [R] Rebuild | [s] Stop | [d] Remove | [C] Compose file\n" +
+				"         Tabs: [alt+1] Details  [alt+2] Config  [alt+3] Logs  [alt+4] Services  [alt+5] Containers  [alt+6] Images  [alt+7] Volumes")
+	case domain.ComposeTabServices:
+		return m.styles.MutedText.Render(
+			"Actions: [Enter] Inspect | [b] Build | [B] Rebuild | [i] Inspect\n" +
 				"         Tabs: [alt+1] Details  [alt+2] Config  [alt+3] Logs  [alt+4] Services  [alt+5] Containers  [alt+6] Images  [alt+7] Volumes")
 	case domain.ComposeTabImages:
 		return m.styles.MutedText.Render(
@@ -807,7 +813,7 @@ func (m *Model) composeContextMenu() string {
 	default:
 		return m.styles.MutedText.Render(
 			"Actions: [Enter] Inspect | [v] Services | [u] Up | [d] Down | [R] Restart | [s] Scale | [l] Logs\n" +
-				"         [w] Recreate | [p] Pull | [b] Build | [U] Update | [W] Watch\n" +
+				"         [w] Recreate | [p] Pull | [b] Build | [U] Update | [W] Watch | [C] Compose file\n" +
 				"         Tabs: [alt+1..7] Details Config Logs Services Containers Images Volumes")
 	}
 }

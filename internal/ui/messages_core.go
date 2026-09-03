@@ -45,7 +45,35 @@ func (m *Model) handleCoreMessages(msg tea.Msg) (stop bool, cmds []tea.Cmd) {
 			m.activeModal = domain.ModalConnectivity
 		}
 
+	case copyStepMsg:
+		// Continue sequential copy
+		return true, []tea.Cmd{m.executeNextCopy(msg.Index)}
+
 	case docker.ActionResultMsg:
+		// Handle Dockerfile/Compose file view operations
+		if m.pendingViewOp != "" {
+			viewOp := m.pendingViewOp
+			m.pendingViewOp = ""
+			m.opRunning = false
+			m.opTotal = 0
+			m.opDone = 0
+			if msg.Err != nil {
+				m.statusNotification = "Fetch failed: " + msg.Err.Error()
+			} else {
+				// Display in inspect modal with save hint
+				m.inspectTitle = "Dockerfile"
+				if viewOp == "compose" {
+					m.inspectTitle = "docker-compose.yml"
+				}
+				m.inspectContent = msg.Message
+				m.inspectViewport.SetContent(msg.Message)
+				m.inspectViewport.GotoTop()
+				m.activeModal = domain.ModalInspect
+				m.statusNotification = "Loaded - press [S] to save"
+			}
+			return true, cmds
+		}
+
 		// Multi-step operations (e.g. Disk Cleanup) report one result per step.
 		// Keep the progress bar alive until every step has reported back.
 		if m.opRunning && m.opTotal > 1 {

@@ -318,6 +318,11 @@ const (
 	ActionKillProcess
 	ActionDeleteSelection
 	ActionOverwriteFile
+	ActionOverwriteBatch
+	ActionViewDockerfile
+	ActionViewComposeFile
+	ActionSaveDockerfile
+	ActionSaveComposeFile
 	ActionPruneBuildxSourceCache
 	ActionPruneBuildxAll
 
@@ -422,6 +427,8 @@ type ConfirmModalData struct {
 	IsContainer bool
 	ContainerID string
 	IsMove      bool
+	// ApplyToAll indicates the user chose "Apply to all" for batch operations
+	ApplyToAll bool
 }
 
 type SystemStats struct {

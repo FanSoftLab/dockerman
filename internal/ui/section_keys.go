@@ -5,6 +5,7 @@
 package ui
 
 import (
+	"fmt"
 	"path/filepath"
 
 	tea "github.com/charmbracelet/bubbletea"
@@ -28,6 +29,46 @@ func (m *Model) composeKeys(key string) (tea.Cmd, bool) {
 		m.activeModal = domain.ModalConfirm
 		return nil, true
 	}
+
+	// Service/Container tab specific keys
+	if m.composeTab == domain.ComposeTabServices || m.composeTab == domain.ComposeTabContainers {
+		switch key {
+		case "b":
+			// Build selected service
+			var svcName string
+			if m.composeTab == domain.ComposeTabServices && m.composeServiceSel >= 0 && m.composeServiceSel < len(st.Services) {
+				svcName = st.Services[m.composeServiceSel].Name
+			} else if m.composeTab == domain.ComposeTabContainers && m.composeContainerSelIdx >= 0 && m.composeContainerSelIdx < len(st.Containers) {
+				svc := st.Containers[m.composeContainerSelIdx]
+				svcName = svc.Labels["com.docker.compose.service"]
+			}
+			if svcName != "" {
+				return tea.Batch(m.startOp(fmt.Sprintf("Building service '%s'", svcName)), m.dockerService.ComposeServiceBuildCmd(st.Name, st.ConfigPath, svcName)), true
+			}
+		case "B":
+			// Rebuild selected service (force recreate)
+			var svcName string
+			if m.composeTab == domain.ComposeTabServices && m.composeServiceSel >= 0 && m.composeServiceSel < len(st.Services) {
+				svcName = st.Services[m.composeServiceSel].Name
+			} else if m.composeTab == domain.ComposeTabContainers && m.composeContainerSelIdx >= 0 && m.composeContainerSelIdx < len(st.Containers) {
+				svc := st.Containers[m.composeContainerSelIdx]
+				svcName = svc.Labels["com.docker.compose.service"]
+			}
+			if svcName != "" {
+				return tea.Batch(m.startOp(fmt.Sprintf("Rebuilding service '%s'", svcName)), m.dockerService.ComposeServiceRebuildCmd(st.Name, st.ConfigPath, svcName)), true
+			}
+		case "R":
+			// Rebuild selected container's service
+			if m.composeTab == domain.ComposeTabContainers && m.composeContainerSelIdx >= 0 && m.composeContainerSelIdx < len(st.Containers) {
+				svc := st.Containers[m.composeContainerSelIdx]
+				svcName := svc.Labels["com.docker.compose.service"]
+				if svcName != "" {
+					return tea.Batch(m.startOp(fmt.Sprintf("Rebuilding container '%s' (service '%s')", svc.Name, svcName)), m.dockerService.ComposeContainerRebuildCmd(st.Name, st.ConfigPath, svcName)), true
+				}
+			}
+		}
+	}
+
 	switch key {
 	case "v":
 		stack := st
@@ -60,6 +101,17 @@ func (m *Model) composeKeys(key string) (tea.Cmd, bool) {
 			domain.ActionComposeWatch, domain.RiskSafe,
 			"Nothing — watch only rebuilds/syncs on file changes.",
 			"Everything.")
+	case "C":
+		// View raw docker-compose.yml file
+		if st.ConfigPath != "" {
+			m.pendingViewOp = "compose"
+			return tea.Batch(
+				m.startOp("Fetching compose file for "+st.Name),
+				m.dockerService.GetComposeConfigFileCmd(st.ConfigPath),
+			), true
+		}
+		m.statusNotification = "No compose file path known for this stack"
+		return nil, true
 	}
 	return nil, false
 }
@@ -124,6 +176,13 @@ func (m *Model) containerKeys(key string) (tea.Cmd, bool) {
 		return tea.Batch(
 			m.startOp("Testing connectivity from "+c.Name),
 			m.dockerService.NetworkConnectivityCmd(m.primaryNetworkFor(c), c.Name),
+		), true
+	case "D":
+		// View Dockerfile of container's image
+		m.pendingViewOp = "dockerfile"
+		return tea.Batch(
+			m.startOp("Fetching Dockerfile for "+c.Name),
+			m.dockerService.GetContainerDockerfileCmd(c.ID),
 		), true
 	}
 	return nil, false
@@ -258,6 +317,15 @@ func (m *Model) imageKeys(key string) (tea.Cmd, bool) {
 		}
 		m.activeModal = domain.ModalConfirm
 		return nil, true
+	case "D":
+		// View Dockerfile of selected image (when in Details or History tab)
+		if m.imageTab == domain.ImageTabDetails || m.imageTab == domain.ImageTabHistory {
+			m.pendingViewOp = "dockerfile"
+			return tea.Batch(
+				m.startOp("Fetching Dockerfile for "+img.Tag),
+				m.dockerService.GetImageDockerfileCmd(img.ID),
+			), true
+		}
 	}
 	return nil, false
 }

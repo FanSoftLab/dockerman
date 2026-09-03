@@ -294,6 +294,28 @@ func (m *Model) renderNetConnPanel(width, height int) string {
 	m.netConnRows = dataRows
 	m.clampNetConnView(len(rows))
 
+	// Scrollbar calculations
+	totalItems := len(rows)
+	needsScrollbar := totalItems > dataRows
+	var thumbSize, thumbPos int
+	if needsScrollbar {
+		thumbSize = max(1, dataRows*dataRows/totalItems)
+		if thumbSize > dataRows {
+			thumbSize = dataRows
+		}
+		scrollPercent := 0.0
+		if totalItems > dataRows {
+			scrollPercent = float64(m.netConnScroll) / float64(totalItems-dataRows)
+		}
+		thumbPos = int(scrollPercent * float64(dataRows-thumbSize))
+		if thumbPos < 0 {
+			thumbPos = 0
+		}
+		if thumbPos+thumbSize > dataRows {
+			thumbPos = dataRows - thumbSize
+		}
+	}
+
 	var b strings.Builder
 	title := fmt.Sprintf("NETWORK CONNECTIONS (%d of %d)", len(rows), all)
 	b.WriteString(m.styles.TableHeader.Render(title))
@@ -330,7 +352,7 @@ func (m *Model) renderNetConnPanel(width, height int) string {
 		return b.String()
 	}
 
-	b.WriteString(m.styles.FieldKey.Render(truncateString("  "+domain.NetConnHeaderLine(), width)))
+	b.WriteString(m.styles.FieldKey.Render(truncateString("  "+domain.NetConnHeaderLine(), width-2)))
 	b.WriteString("\n")
 
 	end := m.netConnScroll + dataRows
@@ -338,12 +360,23 @@ func (m *Model) renderNetConnPanel(width, height int) string {
 		end = len(rows)
 	}
 	for i := m.netConnScroll; i < end; i++ {
-		line := truncateString("  "+rows[i].Line(), width)
+		line := truncateString("  "+rows[i].Line(), width-2)
 		if i == m.netConnSel {
 			b.WriteString(m.styles.TableRowSelected.Render(line))
 		} else {
 			b.WriteString(m.styles.TableRow.Render(line))
 		}
+		// Scrollbar indicator
+		sbChar := " "
+		if needsScrollbar {
+			relRow := i - m.netConnScroll
+			if relRow >= thumbPos && relRow < thumbPos+thumbSize {
+				sbChar = "█"
+			} else {
+				sbChar = "│"
+			}
+		}
+		b.WriteString(sbChar)
 		b.WriteString("\n")
 	}
 

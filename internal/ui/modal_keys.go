@@ -143,6 +143,11 @@ func (m *Model) handleModalKeys(msg tea.KeyMsg) tea.Cmd {
 			}
 			m.activeModal = domain.ModalNone
 			return m.executeConfirmAction()
+		case " ":
+			// Toggle "Apply to all" for batch overwrite
+			if m.confirmData.Action == domain.ActionOverwriteBatch {
+				m.confirmData.ApplyToAll = !m.confirmData.ApplyToAll
+			}
 		}
 
 	case domain.ModalSelectContainer:
@@ -217,6 +222,10 @@ func (m *Model) handleModalKeys(msg tea.KeyMsg) tea.Cmd {
 			m.activeModal = domain.ModalNone
 			m.returnToVolumeBrowse(prev)
 			return nil
+		}
+		if key == "s" || key == "S" {
+			// Save Dockerfile or Compose file
+			return m.openSaveDockerfileComposePrompt()
 		}
 		var vpCmd tea.Cmd
 		m.inspectViewport, vpCmd = m.inspectViewport.Update(msg)
@@ -617,6 +626,27 @@ func (m *Model) handleModalKeys(msg tea.KeyMsg) tea.Cmd {
 			expandedDir := normalizeUserPath(m.saveLogForm.Directory)
 			expandedFileName := normalizeUserPath(m.saveLogForm.FileName)
 			fullPath := filepath.Join(expandedDir, expandedFileName)
+
+			// Check if this is a Dockerfile/Compose file save
+			if strings.HasPrefix(m.pendingViewOp, "save_") {
+				saveType := "dockerfile"
+				if strings.Contains(m.pendingViewOp, "compose") || strings.Contains(m.pendingViewOp, ".yml") {
+					saveType = "compose"
+				}
+				m.pendingViewOp = ""
+				if saveType == "compose" {
+					return m.dockerService.SaveComposeFileCmd(m.inspectContent, fullPath)
+				}
+				return m.dockerService.SaveDockerfileCmd(m.inspectContent, fullPath)
+			}
+
+			// Original log/.env/report save logic
+			switch m.saveLogForm.Kind {
+			case saveKindEnv:
+				return WriteEnvFileCmd(fullPath, m.envVarsForSave(m.saveLogForm.ContainerID))
+			case saveKindReport:
+				return m.saveReportToPathCmd(fullPath)
+			}
 			return m.dockerService.SaveContainerLogsToFileCmd(m.saveLogForm.ContainerID, fullPath)
 		case "backspace":
 			m.updateFormField(&m.saveLogForm.Directory, &m.saveLogForm.FileName, nil, nil, nil, "", true)
