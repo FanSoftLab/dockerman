@@ -243,10 +243,10 @@ func (m *Model) renderComposeLogs(wsWidth, mainHeight int) string {
 		status = fmt.Sprintf("match %d/%d | /%s  (n/N to move)", cur, total, m.composeLogSearchQuery)
 	}
 
-	// Render viewport content directly without custom scrollbar.
-	// The workspace viewport will handle scrolling if needed.
+	// Scrollbar tracks composeInspectViewport (the real scroll owner).
+	logSb := NewScrollbar(&m.composeInspectViewport, DefaultScrollbarStyles(m.styles))
 	return m.styles.LogsBox.Render(
-		lipgloss.JoinVertical(lipgloss.Left, m.composeInspectViewport.View(), m.styles.MutedText.Render(status)),
+		lipgloss.JoinVertical(lipgloss.Left, logSb.ScrollbarViewWithGap(" "), m.styles.MutedText.Render(status)),
 	)
 }
 

@@ -12,17 +12,18 @@ const (
 	ColorDanger       = lipgloss.Color("#CC615E")
 
 	// Monochrome scale (grays) — canvas, text, hairline borders, subtle surfaces.
+	// Slightly warmer muted and deeper selected surface for better hierarchy.
 	ColorText             = lipgloss.Color("#E7E9F2")
-	ColorMuted            = lipgloss.Color("#969CAE")
+	ColorMuted            = lipgloss.Color("#8B91A3")
 	ColorFieldKey         = lipgloss.Color("#AEB4C7")
 	ColorFieldValue       = lipgloss.Color("#E7E9F2")
 	ColorBgDark           = lipgloss.Color("#0E0F14")
-	ColorBorder           = lipgloss.Color("#262A33")
-	ColorAccentSoft       = lipgloss.Color("#241F33")
-	ColorSelectedBg       = lipgloss.Color("#241F33")
-	ColorModalBg          = lipgloss.Color("#17181F")
-	ColorModalDangerBg    = lipgloss.Color("#241617")
-	ColorButtonBg         = lipgloss.Color("#1E1F27")
+	ColorBorder           = lipgloss.Color("#2A2E38")
+	ColorAccentSoft       = lipgloss.Color("#1F1A2E")
+	ColorSelectedBg       = lipgloss.Color("#252038")
+	ColorModalBg          = lipgloss.Color("#14151C")
+	ColorModalDangerBg    = lipgloss.Color("#1F1516")
+	ColorButtonBg         = lipgloss.Color("#1C1D25")
 	ColorButtonActiveBg   = lipgloss.Color("#8B6DF0")
 	ColorButtonText       = lipgloss.Color("#C9CEDC")
 	ColorButtonActiveText = lipgloss.Color("#0E0B14")
@@ -123,7 +124,8 @@ func DefaultStyles() Styles {
 
 		SidebarActive: lipgloss.NewStyle().
 			Foreground(ColorAccent).
-			Background(ColorAccentSoft),
+			Background(ColorAccentSoft).
+			Bold(true),
 
 		SidebarItem: lipgloss.NewStyle().
 			Foreground(ColorText),
@@ -144,6 +146,7 @@ func DefaultStyles() Styles {
 		TabActive: lipgloss.NewStyle().
 			Foreground(ColorAccent).
 			Background(ColorAccentSoft).
+			Bold(true).
 			Padding(0, 1),
 
 		TabInactive: lipgloss.NewStyle().
@@ -153,23 +156,25 @@ func DefaultStyles() Styles {
 		TableHeader: lipgloss.NewStyle().
 			Foreground(ColorMuted).
 			Border(lipgloss.NormalBorder(), false, false, true, false).
-			BorderForeground(ColorBorder),
+			BorderForeground(ColorBorder).
+			Bold(true),
 
 		TableRow: lipgloss.NewStyle().
 			Foreground(ColorText),
 
 		TableRowSelected: lipgloss.NewStyle().
 			Foreground(ColorText).
-			Background(ColorSelectedBg),
+			Background(ColorSelectedBg).
+			Bold(true),
 
 		ModalBox: lipgloss.NewStyle().
-			Border(lipgloss.NormalBorder()).
+			Border(lipgloss.RoundedBorder()).
 			BorderForeground(ColorActiveBorder).
 			Background(ColorModalBg).
 			Padding(1, 2),
 
 		ModalDangerBox: lipgloss.NewStyle().
-			Border(lipgloss.NormalBorder()).
+			Border(lipgloss.RoundedBorder()).
 			BorderForeground(ColorDanger).
 			Background(ColorModalDangerBg).
 			Padding(1, 2),
@@ -204,7 +209,8 @@ func DefaultStyles() Styles {
 			Foreground(ColorMuted),
 
 		FileDir: lipgloss.NewStyle().
-			Foreground(ColorDir),
+			Foreground(ColorDir).
+			Bold(true),
 		FileRegular: lipgloss.NewStyle().
 			Foreground(ColorText),
 

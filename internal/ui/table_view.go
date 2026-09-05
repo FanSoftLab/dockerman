@@ -44,22 +44,55 @@ func (t *TableView) header(s string) string {
 	return t.styles.TableHeader.Render(padLine(truncateString(s, t.width), t.width))
 }
 
+// calculateScrollOffset keeps the selected row visible with a comfortable
+// context margin (≈1/3 of the viewport above the selection when possible).
+// This avoids the jarring "selected always sticks to the bottom edge" behaviour
+// of a pure clamp-to-end algorithm and makes long lists feel more natural.
 func calculateScrollOffset(selectedIdx, totalItems, maxLines int) int {
 	if totalItems <= maxLines || maxLines <= 0 {
 		return 0
 	}
 	if selectedIdx < 0 {
-		return 0
+		selectedIdx = 0
 	}
 	if selectedIdx >= totalItems {
 		selectedIdx = totalItems - 1
 	}
 
-	offset := 0
-	if selectedIdx >= maxLines {
-		offset = selectedIdx - maxLines + 1
+	// Prefer ~⅓ of the visible area above the selection so the user sees
+	// preceding context; fall back to top/bottom when near the ends.
+	margin := maxLines / 3
+	if margin < 1 {
+		margin = 1
+	}
+	offset := selectedIdx - margin
+	if offset < 0 {
+		offset = 0
+	}
+	maxOffset := totalItems - maxLines
+	if offset > maxOffset {
+		offset = maxOffset
 	}
 	return offset
+}
+
+
+// withListScrollbar appends a selection-position scrollbar to a windowed table.
+// The bar height matches the table (header + data rows); the thumb tracks the
+// first visible index so it moves as the user navigates the list.
+func (t *TableView) withListScrollbar(content string, total, maxLines, startIdx int) string {
+	if total <= maxLines || maxLines <= 0 {
+		return content
+	}
+	styles := DefaultScrollbarStyles(t.styles)
+	bar := ListScrollbarView(styles, total, maxLines, startIdx)
+	if bar == "" {
+		return content
+	}
+	// Header row sits above the data window — give it a track cell so the bar
+	// aligns with every table line under JoinHorizontal.
+	bar = styles.Track.Render("│") + "\n" + bar
+	return JoinWithScrollbar(content, bar, " ")
 }
 
 func (t *TableView) RenderContainers(containers []domain.ContainerItem, selectedIdx int) string {
@@ -123,7 +156,7 @@ func (t *TableView) RenderContainers(containers []domain.ContainerItem, selected
 		b.WriteByte('\n')
 	}
 
-	return b.String()
+	return t.withListScrollbar(b.String(), len(containers), maxLines, startIdx)
 }
 
 // padWrite appends s truncated to width runes, or right-padded with spaces to
@@ -187,7 +220,7 @@ func (t *TableView) RenderImages(images []domain.ImageItem, selectedIdx int) str
 		b.WriteByte('\n')
 	}
 
-	return b.String()
+	return t.withListScrollbar(b.String(), len(images), maxLines, startIdx)
 }
 
 func (t *TableView) RenderNetworks(networks []domain.NetworkItem, selectedIdx int) string {
@@ -239,7 +272,7 @@ func (t *TableView) RenderNetworks(networks []domain.NetworkItem, selectedIdx in
 		b.WriteByte('\n')
 	}
 
-	return b.String()
+	return t.withListScrollbar(b.String(), len(networks), maxLines, startIdx)
 }
 
 func (t *TableView) RenderVolumes(volumes []domain.VolumeItem, selectedIdx int) string {
@@ -289,7 +322,7 @@ func (t *TableView) RenderVolumes(volumes []domain.VolumeItem, selectedIdx int) 
 		b.WriteByte('\n')
 	}
 
-	return b.String()
+	return t.withListScrollbar(b.String(), len(volumes), maxLines, startIdx)
 }
 
 func (t *TableView) RenderCompose(stacks []domain.ComposeStackItem, selectedIdx int) string {
@@ -341,7 +374,7 @@ func (t *TableView) RenderCompose(stacks []domain.ComposeStackItem, selectedIdx 
 		b.WriteByte('\n')
 	}
 
-	return b.String()
+	return t.withListScrollbar(b.String(), len(stacks), maxLines, startIdx)
 }
 
 func (t *TableView) RenderProcesses(procs []domain.ProcessItem, selectedIdx int) string {
@@ -397,7 +430,7 @@ func (t *TableView) RenderProcesses(procs []domain.ProcessItem, selectedIdx int)
 		b.WriteByte('\n')
 	}
 
-	return b.String()
+	return t.withListScrollbar(b.String(), len(procs), maxLines, startIdx)
 }
 
 func (t *TableView) RenderFiles(files []domain.FileItem, selectedIdx int, selected map[int]bool, paneWidth, maxLines int) string {
@@ -514,7 +547,7 @@ func (t *TableView) RenderFiles(files []domain.FileItem, selectedIdx int, select
 		b.WriteByte('\n')
 	}
 
-	return b.String()
+	return t.withListScrollbar(b.String(), len(files), maxLines, startIdx)
 }
 
 // padLine truncates s to width w (if longer) or right-pads it with spaces (if

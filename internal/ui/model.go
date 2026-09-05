@@ -742,15 +742,17 @@ func (m *Model) handleMouseMsg(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 	// scrollable viewport so logs / inspect panes can be scrolled with the
 	// wheel. This also prevents a stray container selection while scrolling.
 	if msg.Button != tea.MouseButtonLeft {
-const wheelStep = 3
-	switch {
-	case m.activeModal == domain.ModalInspect || m.activeModal == domain.ModalViewFile:
-		m.inspectViewport, _ = m.inspectViewport.Update(msg)
-	case m.currentSection == domain.SectionContainers && m.currentTab == domain.TabLogs && m.currentFocus == domain.FocusWorkspace:
-		m.logsViewport, _ = m.logsViewport.Update(msg)
-	case m.currentSection == domain.SectionCompose && m.composeTab == domain.ComposeTabLogs && m.currentFocus == domain.FocusWorkspace:
-		m.composeInspectViewport, _ = m.composeInspectViewport.Update(msg)
-	case m.currentSection == domain.SectionSystem && m.activeModal == domain.ModalNone:
+		const wheelStep = 3
+		switch {
+		case m.activeModal == domain.ModalInspect || m.activeModal == domain.ModalViewFile:
+			m.inspectViewport, _ = m.inspectViewport.Update(msg)
+		case m.currentSection == domain.SectionContainers && m.currentTab == domain.TabLogs:
+			m.currentFocus = domain.FocusWorkspace
+			m.logsViewport, _ = m.logsViewport.Update(msg)
+		case m.currentSection == domain.SectionCompose && m.composeTab == domain.ComposeTabLogs:
+			m.currentFocus = domain.FocusWorkspace
+			m.composeInspectViewport, _ = m.composeInspectViewport.Update(msg)
+		case m.currentSection == domain.SectionSystem && m.activeModal == domain.ModalNone:
 			// The System workspace scrolls as a whole (it is taller than the screen).
 			switch msg.Button {
 			case tea.MouseButtonWheelUp:
@@ -765,8 +767,10 @@ const wheelStep = 3
 			case tea.MouseButtonWheelDown:
 				m.scrollNetConn(wheelStep)
 			}
-		case m.activeModal == domain.ModalNone && m.currentFocus != domain.FocusSidebar && m.currentSection == domain.SectionCompose && m.composeTab != domain.ComposeTabDetails && m.composeTab != domain.ComposeTabConfig && m.composeTab != domain.ComposeTabLogs && m.composeTab != domain.ComposeTabServices:
+		case m.activeModal == domain.ModalNone && m.currentSection == domain.SectionCompose && m.composeTab != domain.ComposeTabDetails && m.composeTab != domain.ComposeTabConfig && m.composeTab != domain.ComposeTabLogs && m.composeTab != domain.ComposeTabServices:
 			// Compose tab-specific lists (Containers, Images, Volumes) - wheel moves selection
+			// even if focus is still on the sidebar (wheel over the list is unambiguous).
+			m.currentFocus = domain.FocusWorkspace
 			st := m.selectedCompose()
 			if st != nil {
 				switch m.composeTab {
@@ -823,29 +827,63 @@ const wheelStep = 3
 					}
 				}
 			}
-		case m.activeModal == domain.ModalNone && m.currentFocus != domain.FocusSidebar && m.sectionHasSelectableList():
-			// Plain list sections had no wheel handling at all: once a list
-			// began scrolling (long list, or an alert banner squeezing the
-			// workspace), rows below the fold were unreachable by mouse.
-			// The wheel now moves the selection exactly like the arrow keys,
-			// which also scrolls the visible window via the scroll offset.
+		case m.activeModal == domain.ModalNone && m.sectionHasSelectableList():
+			// Plain list sections: wheel moves the selection (and focuses the
+			// workspace) even when the sidebar still has keyboard focus.
+			// Previously required FocusWorkspace, so a leftover sidebar focus
+			// made the wheel do nothing while a decorative scrollbar was shown.
+			m.currentFocus = domain.FocusWorkspace
 			switch msg.Button {
 			case tea.MouseButtonWheelUp:
 				cmds = append(cmds, m.wheelMoveSelection(-wheelStep)...)
 			case tea.MouseButtonWheelDown:
 				cmds = append(cmds, m.wheelMoveSelection(wheelStep)...)
 			}
-		case m.activeModal == domain.ModalNone && m.currentFocus == domain.FocusWorkspace:
-			// General workspace scrolling via viewport (tabs + content).
-			m.workspaceViewport, _ = m.workspaceViewport.Update(msg)
 		case m.volumeFilesActive():
-			// The Files tab scrolls its own listing with the wheel.
+			// Volumes → Files tab: wheel navigates the volume file list.
+			m.currentFocus = domain.FocusWorkspace
 			switch msg.Button {
 			case tea.MouseButtonWheelUp:
 				cmds = append(cmds, m.handleVolumeFilesKeys("up"))
 			case tea.MouseButtonWheelDown:
 				cmds = append(cmds, m.handleVolumeFilesKeys("down"))
 			}
+		case m.activeModal == domain.ModalNone && m.currentSection == domain.SectionContainers && m.currentTab == domain.TabFiles:
+			// Containers → Files dual-pane: wheel moves the focused pane's cursor.
+			// Must run BEFORE the general workspaceViewport case, otherwise the
+			// outer viewport swallows the wheel and the file lists stay still.
+			switch msg.Button {
+			case tea.MouseButtonWheelUp:
+				if m.currentFocus == domain.FocusFilePaneContainer {
+					if m.selectedContIdx > 0 {
+						m.selectedContIdx--
+					}
+				} else {
+					// Local pane (or workspace focus defaults to local)
+					if m.currentFocus != domain.FocusFilePaneLocal {
+						m.currentFocus = domain.FocusFilePaneLocal
+					}
+					if m.selectedLocalIdx > 0 {
+						m.selectedLocalIdx--
+					}
+				}
+			case tea.MouseButtonWheelDown:
+				if m.currentFocus == domain.FocusFilePaneContainer {
+					if m.selectedContIdx < len(m.containerFiles)-1 {
+						m.selectedContIdx++
+					}
+				} else {
+					if m.currentFocus != domain.FocusFilePaneLocal {
+						m.currentFocus = domain.FocusFilePaneLocal
+					}
+					if m.selectedLocalIdx < len(m.localFiles)-1 {
+						m.selectedLocalIdx++
+					}
+				}
+			}
+		case m.activeModal == domain.ModalNone && m.currentFocus == domain.FocusWorkspace:
+			// General workspace scrolling via viewport (tabs + content).
+			m.workspaceViewport, _ = m.workspaceViewport.Update(msg)
 		}
 		return m, tea.Batch(cmds...)
 	}
@@ -1158,6 +1196,43 @@ func (m *Model) sectionHasSelectableList() bool {
 	default:
 		return false
 	}
+}
+
+// sectionManagesOwnScroll reports whether the current workspace body is already
+// windowed by the section itself (table scroll-offset, System systemScroll,
+// volume Files cursor, Diagnostics socket list, etc.). In that case the
+// workspaceViewport must stay at YOffset=0; any leftover offset from a previous
+// tall pane makes the content appear empty and blocks both keyboard and wheel.
+func (m *Model) sectionManagesOwnScroll() bool {
+	if m.sectionHasSelectableList() {
+		return true
+	}
+	switch m.currentSection {
+	case domain.SectionSystem:
+		return true
+	case domain.SectionDiagnostics:
+		return true
+	case domain.SectionEvents:
+		return true
+	case domain.SectionVolumes:
+		return m.volumeFilesActive()
+	case domain.SectionContainers:
+		// Details (list) already covered; Files / Top window themselves;
+		// Logs owns scroll via logsViewport (not the outer workspace viewport).
+		return m.currentTab == domain.TabFiles || m.currentTab == domain.TabTop || m.currentTab == domain.TabLogs
+	case domain.SectionImages:
+		return m.imageTab != domain.ImageTabDetails // History / Containers tabs
+	case domain.SectionCompose:
+		switch m.composeTab {
+		case domain.ComposeTabLogs:
+			return true // scroll owned by composeInspectViewport
+		case domain.ComposeTabDetails, domain.ComposeTabConfig:
+			return false // tall content uses outer workspace viewport
+		default:
+			return true // Containers/Images/Volumes/Services lists
+		}
+	}
+	return false
 }
 
 // wheelMoveSelection moves the list selection by delta positions, mirroring
@@ -3145,20 +3220,32 @@ func (m *Model) renderWorkspace() string {
 		return m.renderSplitWorkspace(layout, wsWidth, mainHeight)
 	}
 
-	// Set tableView dimensions so tables stretch to fill workspace width.
-	m.tableView.SetDimensions(wsWidth, mainHeight-2)
-
-	// The context menu is measured at the real content width before the body is
-	// rendered: sections that size themselves (System's scroll window, the
-	// Diagnostics socket list) need to know how many rows the chrome costs, and
-	// a wrapped hint line would otherwise push content off screen.
+	// Measure context menu first so table height matches the real viewport
+	// budget. Previously tableView used mainHeight-2 while the viewport was
+	// shorter (mainHeight-4-chrome), so the body overflowed, a decorative
+	// scrollbar appeared, and wheel/keys could not move it because list
+	// sections window their own rows instead of using YOffset.
 	contextMenu := m.workspaceContextMenu()
-	// Wrap the action hints to the workspace width so every action stays visible
-	// on narrow terminals instead of being clipped at the right edge. The wrapped
-	// height drives the chrome budget below, so the body viewport never crowds
-	// the menu out of the frame.
 	contextMenuView := lipgloss.NewStyle().Width(wsWidth).Render(contextMenu)
 	m.workspaceChromeRows = lipgloss.Height(contextMenuView) + 1
+
+	vpHeight := mainHeight - 4 - m.workspaceChromeRows
+	if vpHeight < 5 {
+		vpHeight = 5
+	}
+
+	// Leave room for the section tab bar (~2 rows) so the table window matches
+	// what is actually visible inside the viewport. Reserve 2 columns for the
+	// list scrollbar so rows + bar fit the workspace width.
+	tableH := vpHeight - 3
+	if tableH < 5 {
+		tableH = 5
+	}
+	tableW := wsWidth - 2
+	if tableW < 10 {
+		tableW = 10
+	}
+	m.tableView.SetDimensions(tableW, tableH)
 
 	body := m.workspaceBody()
 
@@ -3167,24 +3254,48 @@ func (m *Model) renderWorkspace() string {
 		style = m.styles.WorkspaceFocused
 	}
 
-	// Viewport height = outer-frame content area - context menu height.
-	// The outer Workspace style is rendered with Height(mainHeight-2) and a
-	// border, so its inner content area is mainHeight-4; the context menu sits
-	// below the viewport inside that area.
-	vpHeight := mainHeight - 4 - m.workspaceChromeRows
-	if vpHeight < 5 {
-		vpHeight = 5
+	selfScroll := m.sectionManagesOwnScroll()
+	// Reserve scrollbar columns only when the viewport itself scrolls.
+	sbCols := 0
+	if !selfScroll {
+		sbCols = 2
 	}
-	// Viewport width = workspace width - 2 (account for scrollbar column + gap)
-	m.workspaceViewport.Width = wsWidth - 2
+	m.workspaceViewport.Width = wsWidth - sbCols
+	if m.workspaceViewport.Width < 10 {
+		m.workspaceViewport.Width = 10
+	}
 	m.workspaceViewport.Height = vpHeight
 	m.workspaceViewport.SetContent(body)
 
-	// Render viewport content and context menu separately, then join vertically
-	// The viewport handles scrolling of the body (tabs + content), while the
-	// context menu stays fixed at the bottom of the workspace frame.
-	wsSb := NewScrollbar(&m.workspaceViewport, DefaultScrollbarStyles(m.styles))
-	vpView := wsSb.ScrollbarViewWithGap(" ")
+	// Self-windowed sections must stay at YOffset=0. A leftover offset from a
+	// previous tall pane makes the content appear empty/stuck.
+	if selfScroll {
+		m.workspaceViewport.GotoTop()
+	} else if m.workspaceViewport.TotalLineCount() <= m.workspaceViewport.Height {
+		m.workspaceViewport.GotoTop()
+	} else {
+		maxOff := m.workspaceViewport.TotalLineCount() - m.workspaceViewport.Height
+		if maxOff < 0 {
+			maxOff = 0
+		}
+		if m.workspaceViewport.YOffset > maxOff {
+			m.workspaceViewport.YOffset = maxOff
+		}
+		if m.workspaceViewport.YOffset < 0 {
+			m.workspaceViewport.YOffset = 0
+		}
+	}
+
+	// Only attach the custom scrollbar when the viewport is the scroll owner.
+	// For list/System/Diagnostics the selection/offset already windows content;
+	// showing a non-moving thumb was confusing and looked "broken".
+	var vpView string
+	if selfScroll {
+		vpView = m.workspaceViewport.View()
+	} else {
+		wsSb := NewScrollbar(&m.workspaceViewport, DefaultScrollbarStyles(m.styles))
+		vpView = wsSb.ScrollbarViewWithGap(" ")
+	}
 	fullWorkspace := lipgloss.JoinVertical(lipgloss.Left, vpView, "", contextMenuView)
 
 	return style.Width(wsWidth + 2).Height(mainHeight - 2).MaxHeight(mainHeight - 2).Render(fullWorkspace)
@@ -3351,10 +3462,25 @@ func (m *Model) renderContainersSection() string {
 				}
 				status = fmt.Sprintf("match %d/%d | /%s  (n/N to move)", cur, total, m.logSearchQuery)
 			}
-			// Render viewport content directly without custom scrollbar.
-			// The workspace viewport will handle scrolling if needed.
+			// Size the logs viewport to the real content area (tab bar + status
+			// line + scrollbar column) so TotalLineCount/Height/YOffset stay in
+			// sync with what is drawn — required for a correct thumb position.
+			layout := m.computeLayout()
+			logH := layout.MainHeight - 10
+			if logH < 5 {
+				logH = 5
+			}
+			logW := layout.WorkspaceWidth - 4 // gap + scrollbar column
+			if logW < 20 {
+				logW = 20
+			}
+			m.logsViewport.Width = logW
+			m.logsViewport.Height = logH
+			// Scrollbar tracks logsViewport (the real scroll owner), not the
+			// outer workspace viewport — otherwise the thumb never moves.
+			logSb := NewScrollbar(&m.logsViewport, DefaultScrollbarStyles(m.styles))
 			content = m.styles.LogsBox.Render(
-				lipgloss.JoinVertical(lipgloss.Left, m.logsViewport.View(), m.styles.MutedText.Render(status)),
+				lipgloss.JoinVertical(lipgloss.Left, logSb.ScrollbarViewWithGap(" "), m.styles.MutedText.Render(status)),
 			)
 		} else {
 			content = m.styles.MutedText.Render("Select a container to view logs...")

@@ -50,6 +50,14 @@ refactors live in commit history.
   stray fragments and shifting the remaining columns.
 
 ### Changed
+- List scrolling keeps the selected row with a comfortable context margin
+  (≈⅓ of the viewport above) instead of always pinning it to the bottom edge;
+  long tables feel more natural when navigating with arrows or the mouse.
+- Scrollbar rendering is more robust: exact line count, clamped thumb, and
+  no layout jump when content fits the viewport.
+- Visual polish: deeper selected-row background, bold active tabs/headers/
+  selected rows, slightly refined muted palette, rounded borders on modals
+  and toasts for clearer hierarchy.
 - Images and Volumes tabs are full workspaces now: History/Containers
   (Images) and Files (Volumes) replace the whole pane instead of rendering
   under the entity list; the list stays on Details only.

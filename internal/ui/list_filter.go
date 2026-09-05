@@ -164,25 +164,28 @@ func (m *Model) afterListSelectionChange() {
 // returns the command that reloads the selected entity's tab content, mirroring
 // the inline up/down handlers it replaces.
 func (m *Model) moveListSelection(delta int) tea.Cmd {
+	if delta == 0 {
+		return nil
+	}
+
 	if !m.listFilterActiveNow() {
 		maxLen := m.getCurrentSectionListLength()
 		if maxLen == 0 {
 			return nil
 		}
-		if delta < 0 {
-			if m.selectedIdx > 0 {
-				m.selectedIdx--
-				m.afterListSelectionChange()
-				return m.loadSectionEntityCmd()
-			}
-		} else {
-			if m.selectedIdx < maxLen-1 {
-				m.selectedIdx++
-				m.afterListSelectionChange()
-				return m.loadSectionEntityCmd()
-			}
+		prev := m.selectedIdx
+		m.selectedIdx += delta
+		if m.selectedIdx < 0 {
+			m.selectedIdx = 0
 		}
-		return nil
+		if m.selectedIdx >= maxLen {
+			m.selectedIdx = maxLen - 1
+		}
+		if m.selectedIdx == prev {
+			return nil
+		}
+		m.afterListSelectionChange()
+		return m.loadSectionEntityCmd()
 	}
 
 	idxs := m.currentListFilterIndices()
@@ -200,6 +203,9 @@ func (m *Model) moveListSelection(delta int) tea.Cmd {
 	}
 	if np >= len(idxs) {
 		np = len(idxs) - 1
+	}
+	if idxs[np] == m.selectedIdx {
+		return nil
 	}
 	m.selectedIdx = idxs[np]
 	m.afterListSelectionChange()
