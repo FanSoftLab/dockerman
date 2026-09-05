@@ -81,7 +81,7 @@ func (m *ModalView) RenderDiff(data docker.FileDiffData, termWidth, termHeight i
 	hint := "[ s ] Inline/Side-by-side  |  [ ↑/↓ ] Scroll  |  [ PgUp/PgDn ] Page  |  [ Q / Esc ] Close   (read-only)"
 	b.WriteString("\n\n" + m.renderKeyHints(hint))
 
-	box := m.styles.ModalBox.Width(termWidth - 2)
+	box := m.styles.ModalBox.Width(contentModalWidth(termWidth))
 	return centerModal(box.Render(b.String()), termWidth, termHeight)
 }
 
@@ -158,7 +158,7 @@ func (m *ModalView) RenderEnvManager(s EnvManagerState, termWidth, termHeight in
 	}
 	title := fmt.Sprintf("ENVIRONMENT MANAGER — %s  (%d variables, secrets %s)",
 		orNone(s.ContainerName), len(s.Vars), maskState)
-	b.WriteString(m.styles.TableHeader.Render(title))
+	b.WriteString(m.styles.ModalTitle.Render(title))
 	b.WriteString("\n")
 	if s.Dirty() {
 		b.WriteString(m.styles.StatusWarning.Render("  working set edited — [d] shows the restart diff, [E] exports, [r] resets") + "\n")
@@ -226,7 +226,7 @@ func (m *ModalView) RenderEnvManager(s EnvManagerState, termWidth, termHeight in
 		b.WriteString("\n" + m.renderKeyHints(hint))
 	}
 
-	box := m.styles.ModalBox.Width(termWidth - 2)
+	box := m.styles.ModalBox.Width(contentModalWidth(termWidth))
 	return centerModal(box.Render(b.String()), termWidth, termHeight)
 }
 

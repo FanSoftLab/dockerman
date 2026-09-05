@@ -341,9 +341,15 @@ func (m *Model) alertBanner() string {
 	}
 	var parts []string
 	for _, a := range m.activeAlerts {
-		parts = append(parts, fmt.Sprintf("%s:%s", a.Label, a.Message))
+		// Message already includes the subject; avoid "Build cache:Build cache …".
+		msg := a.Message
+		if msg == "" {
+			msg = a.Label
+		}
+		parts = append(parts, msg)
 	}
-	return m.styles.StatusStopped.Render(truncateString("ALERT: "+strings.Join(parts, "  |  "), m.termWidth-2))
+	text := "⚠ ALERT  " + strings.Join(parts, "  ·  ")
+	return m.styles.AlertBanner.Width(m.termWidth).Render(truncateString(text, m.termWidth-2))
 }
 
 func (m *Model) tickEvery() tea.Cmd {
@@ -634,8 +640,13 @@ func newModalTextArea(content string) textarea.Model {
 	ta.SetValue(content)
 	ta.SetWidth(70)
 	ta.SetHeight(18)
+	ta.CharLimit = 0 // unlimited
+	ta.ShowLineNumbers = true
 	ta.Focus()
-	ta.KeyMap.InsertNewline = key.NewBinding(key.WithKeys("ctrl+enter"), key.WithKeys("shift+enter"))
+	// Enter inserts a newline (default). Save is Ctrl+S / Ctrl+Enter.
+	ta.KeyMap.InsertNewline = key.NewBinding(
+		key.WithKeys("enter", "shift+enter"),
+	)
 	return ta
 }
 
@@ -2243,24 +2254,91 @@ func (m *Model) setStatus(msg string) tea.Cmd {
 }
 
 // isTextFile reports whether a file is likely to have a plain-text
-// representation that can be shown/edited in the editor. Binary types (images,
-// video, archives, executables, etc.) are rejected so the user gets a clear
-// "type not supported" message instead of garbage in the editor.
+// representation that can be shown/edited. Policy: allow everything except
+// known binary formats. Dotfiles without a conventional extension
+// (.profile, .bash_history, .viminfo, …) therefore open as text.
 func isTextFile(name string) bool {
-	ext := strings.ToLower(filepath.Ext(name))
+	base := strings.ToLower(filepath.Base(name))
+	// Compound archive / package suffixes checked before the simple ext.
+	for _, suffix := range []string{
+		".tar.gz", ".tar.bz2", ".tar.xz", ".tar.zst", ".tar.lz4",
+		".cpio.gz", ".cpio.bz2", ".cpio.xz",
+		".proto.bin",
+	} {
+		if strings.HasSuffix(base, suffix) {
+			return false
+		}
+	}
+
+	ext := strings.ToLower(filepath.Ext(base))
 	switch ext {
-	case ".txt", ".md", ".markdown", ".go", ".py", ".js", ".ts", ".tsx", ".jsx",
-		".json", ".yaml", ".yml", ".toml", ".ini", ".conf", ".cfg", ".env",
-		".log", ".csv", ".tsv", ".xml", ".html", ".htm", ".css", ".scss",
-		".sql", ".c", ".h", ".cpp", ".hpp", ".cc", ".rs", ".java", ".kt",
-		".rb", ".php", ".pl", ".lua", ".sh", ".bash", ".zsh", ".ps1", ".bat",
-		".gitignore", ".dockerignore", ".editorconfig", ".makefile", "":
-		return true
+	// Images (svg is text XML — allowed elsewhere; keep raster/binary out)
+	case ".png", ".jpg", ".jpeg", ".gif", ".webp", ".ico", ".bmp", ".tiff", ".tif",
+		".heic", ".heif", ".raw", ".psd", ".ai", ".eps":
+		return false
+	// Audio / video
+	case ".mp3", ".mp4", ".m4a", ".m4v", ".aac", ".ogg", ".oga", ".opus",
+		".wav", ".flac", ".wma", ".aiff", ".ape",
+		".avi", ".mkv", ".mov", ".webm", ".wmv", ".flv", ".mpeg", ".mpg", ".3gp":
+		return false
+	// Archives / compressed
+	case ".zip", ".tar", ".gz", ".tgz", ".bz2", ".xz", ".zst", ".lz", ".lz4", ".lzo",
+		".7z", ".rar", ".cab", ".iso", ".dmg", ".pkg", ".deb", ".rpm", ".apk",
+		".jar", ".war", ".ear":
+		return false
+	// Native binaries / objects
+	case ".exe", ".dll", ".so", ".dylib", ".o", ".a", ".lib", ".bin", ".elf",
+		".class", ".pyc", ".pyo", ".wasm", ".com", ".msi", ".sys", ".ko":
+		return false
+	// Fonts
+	case ".woff", ".woff2", ".ttf", ".otf", ".eot", ".fon", ".pfb":
+		return false
+	// Office / documents that are binary containers
+	case ".pdf", ".doc", ".docx", ".xls", ".xlsx", ".ppt", ".pptx",
+		".odt", ".ods", ".odp", ".rtf", ".pages", ".numbers", ".key":
+		return false
+	// Data / DB / serialized blobs
+	case ".sqlite", ".sqlite3", ".db", ".mdb", ".accdb",
+		".parquet", ".orc", ".avro", ".feather", ".arrow",
+		".pkl", ".pickle", ".joblib", ".npy", ".npz",
+		".msgpack", ".cbor", ".bson",
+		".fit", ".grib", ".hdf5", ".h5":
+		return false
+	// Disk / firmware images
+	case ".img", ".vmdk", ".qcow2", ".vdi", ".vhd", ".vhdx", ".ova", ".ovf":
+		return false
 	}
-	if base := filepath.Base(name); base == "Dockerfile" || strings.HasPrefix(base, "Dockerfile.") || base == "Makefile" || base == "LICENSE" || base == "README" || base == "COPYING" {
-		return true
+
+	// Everything else — including no-extension names, .profile, .bash_history,
+	// .bashrc, .viminfo, .env*, source code, configs, logs — is treated as text.
+	return true
+}
+
+// isBinaryContent reports whether a byte sample looks non-textual (NUL bytes
+// or a high ratio of non-printable control characters). Used as a safety net
+// after a file is loaded so a mis-named binary is not dumped into the editor.
+func isBinaryContent(sample string) bool {
+	if sample == "" {
+		return false
 	}
-	return false
+	// Cap the sample so huge files do not cost a full scan.
+	n := len(sample)
+	if n > 8192 {
+		n = 8192
+	}
+	nonPrint := 0
+	for i := 0; i < n; i++ {
+		c := sample[i]
+		if c == 0 {
+			return true // NUL is a strong binary signal
+		}
+		// Allow common text controls: tab, LF, CR, form-feed.
+		if c < 0x09 || (c > 0x0d && c < 0x20) {
+			nonPrint++
+		}
+	}
+	// More than ~30% awkward controls → treat as binary.
+	return nonPrint*10 > n*3
 }
 
 // clearFileSelections resets the multi-selection state for both panes.
@@ -2495,16 +2573,29 @@ type copyStepMsg struct {
 // operations using ASCII characters (no multi-byte glyphs) so it never distorts
 // the terminal layout when the footer truncates it to width.
 func (m *Model) renderStepBar() string {
-	const width = 16
+	const width = 20
 	total := m.opTotal
 	if total <= 0 {
 		total = 1
 	}
-	filled := width * m.opDone / total
+	done := m.opDone
+	if done < 0 {
+		done = 0
+	}
+	if done > total {
+		done = total
+	}
+	filled := width * done / total
 	if filled > width {
 		filled = width
 	}
-	return m.styles.Progress.Render("[" + strings.Repeat("#", filled) + strings.Repeat("-", width-filled) + "]")
+	pct := 0
+	if total > 0 {
+		pct = 100 * done / total
+	}
+	fill := m.styles.ProgressFill.Render(strings.Repeat("█", filled))
+	track := m.styles.ProgressTrack.Render(strings.Repeat("░", width-filled))
+	return fmt.Sprintf("%s%s %s", fill, track, m.styles.Progress.Render(fmt.Sprintf("%3d%%", pct)))
 }
 
 func (m *Model) renderLogLines() string {
@@ -3091,8 +3182,10 @@ func (m *Model) View() string {
 	mainContent := lipgloss.JoinHorizontal(lipgloss.Top, sidebarView, workspaceView)
 	layout := lipgloss.JoinVertical(lipgloss.Left, headerView, mainContent, footerView)
 
-	if view := m.renderActiveModal(); view != "" {
-		return m.composePalette(m.composeToasts(view))
+	// Modals composite over the live UI (like toasts/palette) so the
+	// underlying interface remains visible around the dialog.
+	if modal := m.renderActiveModal(); modal != "" {
+		layout = m.composeModal(layout, modal)
 	}
 
 	return m.composePalette(m.composeToasts(layout))
@@ -3321,19 +3414,19 @@ func (m *Model) workspaceContextMenu() string {
 	case domain.SectionContainers:
 		return m.renderContainerContextMenu()
 	case domain.SectionImages:
-		return m.styles.MutedText.Render(
+		return styleActionBar(m.styles, 
 			"Actions: [i] Inspect | [l] Layers | [u] Update | [t] Tag | [p] Pull | [P] Push | [S] Search\n" +
 				"         [s] Save | [d] Remove | [X] Dangling | [Z] Unused | [Enter] Run\n" +
 				"         Tabs: [D]/[alt+1] Details   [h]/[alt+2] History   [c]/[alt+3] Containers")
 	case domain.SectionNetworks:
-		return m.styles.MutedText.Render("Actions: [c] Create | [d] Remove | [i] Inspect | [t] Connectivity Test")
+		return styleActionBar(m.styles, "Actions: [c] Create | [d] Remove | [i] Inspect | [t] Connectivity Test")
 	case domain.SectionVolumes:
 		if m.volumeTab == domain.VolumeTabFiles {
-			return m.styles.MutedText.Render(
+			return styleActionBar(m.styles, 
 				"Files: [up/down PgUp/PgDn Home/End] navigate | [Enter/right] open dir or view file | [backspace/left] up\n" +
 					"       [v] View | [e] Edit | [c] Copy out | [d] Download | [ctrl+r] Refresh | [alt+1] back to Details")
 		}
-		return m.styles.MutedText.Render(
+		return styleActionBar(m.styles, 
 			"Actions: [c] Create | [d] Remove | [i] Inspect | [o] Orphan Volumes\n" +
 				"         [B] Backup | [Z] Restore | [X] Export | [b] Browse files\n" +
 				"         Tabs: [alt+1] Details  [alt+2] Files")
@@ -3342,10 +3435,10 @@ func (m *Model) workspaceContextMenu() string {
 	case domain.SectionSystem:
 		return m.systemContextMenu()
 	case domain.SectionDiagnostics:
-		return m.styles.MutedText.Render("Tabs: [alt+1] Alerts  [alt+2] History  [alt+3] Storage analyzer  [alt+4] Actions hub\n" +
-			"Actions: [up/down] Select | [Enter] Run | [r/g] Generate Report | [i] View Report")
+		return styleActionBar(m.styles, "Tabs: [alt+1] Alerts  [alt+2] History  [alt+3] Storage  [alt+4] Actions\n" +
+			"Actions: [↑/↓] Select  [Enter] Run  [r/g] Report  [i] View report")
 	case domain.SectionEvents:
-		return m.styles.MutedText.Render("Actions: [space] Pause/Resume | [c] Clear | [f] Filter")
+		return styleActionBar(m.styles, "Actions: [space] Pause/Resume | [c] Clear | [f] Filter")
 	}
 	return ""
 }
@@ -3385,23 +3478,23 @@ func (m *Model) workspaceBody() string {
 func (m *Model) renderContainerContextMenu() string {
 	switch m.currentTab {
 	case domain.TabDetails:
-		return m.styles.MutedText.Render(
+		return styleActionBar(m.styles, 
 			"Actions: [o] Select | [c] Run | [s] Start | [t] Stop | [R] Restart | [p] Pause | [u] Unpause | [e] Shell\n" +
 				"         [l] Limits/Policy | [m] Rename | [C] Commit | [y] Clone | [w] Recreate | [E] Export | [T] Connectivity | [d] Remove | [i] Inspect | [D] Dockerfile")
 	case domain.TabLogs:
-		return m.styles.MutedText.Render(
+		return styleActionBar(m.styles, 
 			"Actions: [o] Select | [f] Follow | [g] Goto | [/] Search | [n/N] Next/Prev | [d] Save | [F] Filter\n" +
 				"         [p] Pause | [C] Clear | [J] JSON | [T] Timestamps | [D] Dim non-match | [A] All containers")
 	case domain.TabTop:
-		return m.styles.MutedText.Render("Actions: [o] Select Container | [x] Kill Process | [↑/↓] Select Process")
+		return styleActionBar(m.styles, "Actions: [o] Select Container | [x] Kill Process | [↑/↓] Select Process")
 	case domain.TabFiles:
-		return m.styles.MutedText.Render(
+		return styleActionBar(m.styles, 
 			"Actions: [o] Select Container | [Tab] Switch Pane | [Enter] Open | [Space] Select | [c] Copy | [v] View | [e] Edit\n" +
 				"         [m] Move/Rename | [x] Delete | [D] Diff local ↔ container")
 	case domain.TabEnv:
-		return m.styles.MutedText.Render("Actions: [o] Select Container | [e] Env Manager | [h] Show/hide secrets | [s] Export .env")
+		return styleActionBar(m.styles, "Actions: [o] Select Container | [e] Env Manager | [h] Show/hide secrets | [s] Export .env")
 	case domain.TabDiagnostics:
-		return m.styles.MutedText.Render(
+		return styleActionBar(m.styles, 
 			"Actions: [o] Select Container | [ctrl+r] Refresh | [↑/↓ PgUp/PgDn Home/End] Sockets | [/] Search\n" +
 				"         [n/N] Jump | [f] Filter (state:listen port:5432 addr:172.17) | [s] State | [esc] Clear")
 	default:
@@ -3839,7 +3932,7 @@ func (m *Model) scrollSystemTo(offset int) {
 // and systemScrollRows measures it, so the scroll budget can never disagree
 // with what is actually drawn.
 func (m *Model) systemContextMenu() string {
-	return m.styles.MutedText.Render(
+	return styleActionBar(m.styles, 
 		"Actions:\n" +
 			"  [c] Disk Cleanup   [p] Prune Docker   [b]/[B] Clean build cache\n" +
 			"  Alerts, history, storage analyzer and the actions hub live in Diagnostics [8]",
@@ -3953,46 +4046,41 @@ func (m *Model) buildFooter(key footerCacheKey) string {
 		if key.opTotal > 1 {
 			indicator = m.renderStepBar()
 		} else {
-			indicator = key.spinnerView
+			indicator = m.styles.Progress.Render(key.spinnerView)
 		}
-		line := fmt.Sprintf("%s %s", indicator, key.opLabel)
+		label := m.styles.AccentText.Render(key.opLabel)
+		line := fmt.Sprintf("  %s  %s", indicator, label)
 		if key.opTotal > 1 {
-			line += fmt.Sprintf(" (step %d/%d)", key.opDone+1, key.opTotal)
+			line += m.styles.MutedText.Render(fmt.Sprintf("  ·  step %d/%d", key.opDone+1, key.opTotal))
 		}
-		return m.styles.Footer.Width(key.width - 2).Render(line)
+		return m.styles.Footer.Width(key.width).Render(line)
 	}
 
 	status := key.status
 	if status == "" {
 		status = "Ready"
 	}
-	shortcuts := "[Tab] Focus | [1-8] domain.Section | [Alt+1..6] Tabs | [q] Quit"
-	// A multi-line or tabbed status (e.g. raw CLI output embedded in an action
-	// message) would render as extra footer lines in the footer style and
-	// break the frame geometry — collapse it to one line sized to the real
-	// footer width so the wrap can never produce a second row. The Footer
-	// style carries horizontal padding that counts toward its Width, so the
-	// text budget is width minus the outer box (2) and the padding (2).
+	shortcuts := "[Tab] Focus  [1-8] Section  [Alt+1..6] Tabs  [q] Quit"
 	chip := ""
 	if key.filter != "" {
-		chip = fmt.Sprintf(" | Filter: /%s", key.filter)
+		chip = fmt.Sprintf("  ·  Filter: /%s", key.filter)
 	}
-	prefix := fmt.Sprintf("%s%s | Status: ", shortcuts, m.sortIndicator())
-	budget := key.width - 4 - lipgloss.Width(prefix) - lipgloss.Width(chip)
-	if budget < 20 {
-		budget = 20
+	sortInd := m.sortIndicator()
+	styledKeys := styleKeyHints(m.styles, shortcuts)
+	prefixW := lipgloss.Width(styledKeys) + lipgloss.Width(sortInd) + lipgloss.Width("  ·  Status: ")
+	budget := key.width - 4 - prefixW - lipgloss.Width(chip)
+	if budget < 12 {
+		budget = 12
 	}
 	status = truncateString(singleLineStatus(status)+chip, budget)
+	statusStyled := m.styles.MutedText.Render("  ·  Status: ") + m.styles.FieldValue.Render(status)
 
-	footer := m.styles.Footer.Width(key.width - 2).Render(fmt.Sprintf("%s%s | Status: %s", shortcuts, m.sortIndicator(), status))
+	footer := m.styles.Footer.Width(key.width).Render(styledKeys + sortInd + statusStyled)
 	if banner := m.alertBanner(); banner != "" {
 		return banner + "\n" + footer
 	}
 	return footer
 }
-
-// buildEventsOptions converts the current event filter selections into a
-// docker events filter set.
 func (m *Model) buildEventsOptions() docker.EventsOptions {
 	args := filters.NewArgs()
 	f := m.eventFilterOpts

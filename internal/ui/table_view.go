@@ -29,19 +29,35 @@ func (t *TableView) SetDimensions(width, height int) {
 }
 
 // row renders a data row padded to the full table width so both the selection
-// highlight and the row itself span the entire right-hand block instead of
-// stopping short of its edge. Content longer than the width is ellipsis-truncated.
+// highlight and the row itself span the entire right-hand block. A thin accent
+// mark on the left edge makes the active row obvious even on dim terminals.
 func (t *TableView) row(s string, selected bool) string {
-	padded := padLine(truncateString(s, t.width), t.width)
+	mark := " "
 	if selected {
-		return t.styles.TableRowSelected.Render(padded)
+		mark = "▌"
 	}
-	return t.styles.TableRow.Render(padded)
+	// Content area is width-1 for the mark; pad then prefix.
+	bodyW := t.width - 1
+	if bodyW < 1 {
+		bodyW = t.width
+		mark = ""
+	}
+	body := padLine(s, bodyW)
+	if selected {
+		return t.styles.TableRowSelected.Render(t.styles.AccentText.Render(mark) + body)
+	}
+	return t.styles.TableRow.Render(mark + body)
 }
 
-// header renders a column-header row padded to the full table width.
+// header renders a column-header row padded to the full table width, with a
+// leading spacer so columns line up under the selection mark of data rows.
 func (t *TableView) header(s string) string {
-	return t.styles.TableHeader.Render(padLine(truncateString(s, t.width), t.width))
+	bodyW := t.width - 1
+	if bodyW < 1 {
+		bodyW = t.width
+		return t.styles.TableHeader.Render(padLine(s, t.width))
+	}
+	return t.styles.TableHeader.Render(" " + padLine(s, bodyW))
 }
 
 // calculateScrollOffset keeps the selected row visible with a comfortable
@@ -115,64 +131,172 @@ func (t *TableView) RenderContainers(containers []domain.ContainerItem, selected
 	var b strings.Builder
 	b.Grow((visibleCount + 1) * (t.width + 1))
 
-	headers := fmt.Sprintf("%-14s %-20s %-22s %-12s %-20s %s", "CONTAINER ID", "NAME", "IMAGE", "STATE", "PORTS", "IP ADDRESS")
-	b.WriteString(t.header(headers))
+	bodyW := t.width - 1
+	if bodyW < 20 {
+		bodyW = t.width
+	}
+	cols := distributeCols(bodyW, []int{12, 16, 18, 10, 14}, 6)
+	idW, nameW, imgW, stateW, portsW, ipW := cols[0], cols[1], cols[2], cols[3], cols[4], cols[5]
+
+	var hdr strings.Builder
+	padWrite(&hdr, "CONTAINER ID", idW)
+	writeGap(&hdr)
+	padWrite(&hdr, "NAME", nameW)
+	writeGap(&hdr)
+	padWrite(&hdr, "IMAGE", imgW)
+	writeGap(&hdr)
+	padWrite(&hdr, "STATE", stateW)
+	writeGap(&hdr)
+	padWrite(&hdr, "PORTS", portsW)
+	writeGap(&hdr)
+	padWrite(&hdr, "IP ADDRESS", ipW)
+	b.WriteString(t.header(hdr.String()))
 	b.WriteByte('\n')
 
 	for i := startIdx; i < endIdx; i++ {
 		c := containers[i]
 		stateStyle := t.styles.StatusStopped
+		stateLabel := c.State
 		if c.State == "running" {
 			stateStyle = t.styles.StatusRunning
+			stateLabel = "● " + c.State
 		} else if c.State == "restarting" || c.State == "paused" {
 			stateStyle = t.styles.StatusWarning
+			stateLabel = "◐ " + c.State
+		} else if c.State != "" {
+			stateLabel = "○ " + c.State
 		}
 
-		// Pad the plain state text first, then colorize: padding the styled
-		// string would count ANSI escapes as width and truncate mid-sequence,
-		// corrupting the row ("exited" rendering as a stray "e").
-		state := stateStyle.Render(padLine(c.State, 12))
+		state := stateStyle.Render(padLine(stateLabel, stateW))
 
 		var row strings.Builder
 		row.Grow(t.width)
-		padWrite(&row, c.ID, 14)
-		row.WriteByte(' ')
-		padWrite(&row, c.Name, 18)
-		row.WriteByte(' ')
-		padWrite(&row, c.Image, 20)
-		row.WriteByte(' ')
-		row.WriteString(state) // already padded to the column width
-		row.WriteByte(' ')
-		padWrite(&row, c.Ports, 18)
-		row.WriteByte(' ')
-		row.WriteString(c.IPAddress)
+		padWrite(&row, c.ID, idW)
+		writeGap(&row)
+		padWrite(&row, c.Name, nameW)
+		writeGap(&row)
+		padWrite(&row, c.Image, imgW)
+		writeGap(&row)
+		row.WriteString(state)
+		writeGap(&row)
+		padWrite(&row, c.Ports, portsW)
+		writeGap(&row)
+		padWrite(&row, c.IPAddress, ipW)
 
-		rowStr := row.String()
-		if i == selectedIdx {
-			b.WriteString(t.row(rowStr, true))
-		} else {
-			b.WriteString(t.row(rowStr, false))
-		}
+		b.WriteString(t.row(row.String(), i == selectedIdx))
 		b.WriteByte('\n')
 	}
-
 	return t.withListScrollbar(b.String(), len(containers), maxLines, startIdx)
 }
 
-// padWrite appends s truncated to width runes, or right-padded with spaces to
-// exactly width runes. One helper serves both fixed-width cells and
-// truncate-to-fit cells: at len==width both former variants wrote identical
-// output, so the boundary condition never mattered.
+// padWrite appends s truncated (with ellipsis) to width runes, or right-padded
+// with spaces to exactly width runes.
 func padWrite(b *strings.Builder, s string, width int) {
+	if width <= 0 {
+		return
+	}
 	runes := []rune(s)
 	if len(runes) > width {
-		b.WriteString(string(runes[:width]))
+		if width == 1 {
+			b.WriteRune('…')
+			return
+		}
+		b.WriteString(string(runes[:width-1]))
+		b.WriteRune('…')
 		return
 	}
 	b.WriteString(s)
 	if n := width - len(runes); n > 0 {
 		b.WriteString(strings.Repeat(" ", n))
 	}
+}
+
+// padWriteRight is like padWrite but left-pads so numbers/sizes align on the right.
+func padWriteRight(b *strings.Builder, s string, width int) {
+	if width <= 0 {
+		return
+	}
+	runes := []rune(s)
+	if len(runes) > width {
+		if width == 1 {
+			b.WriteRune('…')
+			return
+		}
+		b.WriteString(string(runes[:width-1]))
+		b.WriteRune('…')
+		return
+	}
+	if n := width - len(runes); n > 0 {
+		b.WriteString(strings.Repeat(" ", n))
+	}
+	b.WriteString(s)
+}
+
+// colGap is the number of spaces between table columns.
+const colGap = 2
+
+// distributeCols allocates widths for a flexible last column. fixed is a list
+// of preferred widths for leading columns; the remainder of total goes to the
+// trailing flexible column (min 6). When the table is narrow, fixed columns
+// shrink proportionally but never below minFixed.
+func distributeCols(total int, fixed []int, minFixed int) []int {
+	if minFixed < 4 {
+		minFixed = 4
+	}
+	n := len(fixed)
+	out := make([]int, n+1)
+	need := 0
+	for i, w := range fixed {
+		if w < minFixed {
+			w = minFixed
+		}
+		out[i] = w
+		need += w
+	}
+	need += colGap * n // gaps between fixed cols and before flex
+	flex := total - need
+	if flex < 6 {
+		// Shrink fixed columns from the right until flex fits.
+		deficit := 6 - flex
+		for i := n - 1; i >= 0 && deficit > 0; i-- {
+			can := out[i] - minFixed
+			if can <= 0 {
+				continue
+			}
+			if can > deficit {
+				can = deficit
+			}
+			out[i] -= can
+			deficit -= can
+		}
+		flex = total - (sumInts(out[:n]) + colGap*n)
+		if flex < 4 {
+			flex = 4
+		}
+	}
+	out[n] = flex
+	return out
+}
+
+func sumInts(a []int) int {
+	s := 0
+	for _, v := range a {
+		s += v
+	}
+	return s
+}
+
+// writeGap appends the standard column gap.
+func writeGap(b *strings.Builder) {
+	b.WriteString(strings.Repeat(" ", colGap))
+}
+
+// selectionMark returns a left-edge indicator for the active row.
+func (t *TableView) selectionMark(selected bool) string {
+	if selected {
+		return t.styles.AccentText.Render("▌")
+	}
+	return " "
 }
 
 func (t *TableView) RenderImages(images []domain.ImageItem, selectedIdx int) string {
@@ -195,31 +319,38 @@ func (t *TableView) RenderImages(images []domain.ImageItem, selectedIdx int) str
 	var b strings.Builder
 	b.Grow((visibleCount + 1) * (t.width + 1))
 
-	headers := fmt.Sprintf("%-14s %-40s %-15s %s", "IMAGE ID", "TAG", "SIZE", "CREATED AT")
-	b.WriteString(t.header(headers))
+	bodyW := t.width - 1
+	if bodyW < 20 {
+		bodyW = t.width
+	}
+	cols := distributeCols(bodyW, []int{12, 28, 10}, 6)
+	idW, tagW, sizeW, createdW := cols[0], cols[1], cols[2], cols[3]
+
+	var hdr strings.Builder
+	padWrite(&hdr, "IMAGE ID", idW)
+	writeGap(&hdr)
+	padWrite(&hdr, "TAG", tagW)
+	writeGap(&hdr)
+	padWriteRight(&hdr, "SIZE", sizeW)
+	writeGap(&hdr)
+	padWrite(&hdr, "CREATED AT", createdW)
+	b.WriteString(t.header(hdr.String()))
 	b.WriteByte('\n')
 
 	for i := startIdx; i < endIdx; i++ {
 		img := images[i]
 		var row strings.Builder
 		row.Grow(t.width)
-		padWrite(&row, img.ID, 14)
-		row.WriteByte(' ')
-		padWrite(&row, img.Tag, 40)
-		row.WriteByte(' ')
-		padWrite(&row, img.Size, 15)
-		row.WriteByte(' ')
-		row.WriteString(img.CreatedAt)
-
-		rowStr := row.String()
-		if i == selectedIdx {
-			b.WriteString(t.row(rowStr, true))
-		} else {
-			b.WriteString(t.row(rowStr, false))
-		}
+		padWrite(&row, img.ID, idW)
+		writeGap(&row)
+		padWrite(&row, img.Tag, tagW)
+		writeGap(&row)
+		padWriteRight(&row, img.Size, sizeW)
+		writeGap(&row)
+		padWrite(&row, img.CreatedAt, createdW)
+		b.WriteString(t.row(row.String(), i == selectedIdx))
 		b.WriteByte('\n')
 	}
-
 	return t.withListScrollbar(b.String(), len(images), maxLines, startIdx)
 }
 
@@ -243,35 +374,46 @@ func (t *TableView) RenderNetworks(networks []domain.NetworkItem, selectedIdx in
 	var b strings.Builder
 	b.Grow((visibleCount + 1) * (t.width + 1))
 
-	headers := fmt.Sprintf("%-14s %-25s %-12s %-10s %-18s %s", "NETWORK ID", "NAME", "DRIVER", "SCOPE", "SUBNET", "GATEWAY")
-	b.WriteString(t.header(headers))
+	bodyW := t.width - 1
+	if bodyW < 20 {
+		bodyW = t.width
+	}
+	cols := distributeCols(bodyW, []int{12, 18, 10, 8, 16}, 5)
+	idW, nameW, drvW, scopeW, subnetW, gwW := cols[0], cols[1], cols[2], cols[3], cols[4], cols[5]
+
+	var hdr strings.Builder
+	padWrite(&hdr, "NETWORK ID", idW)
+	writeGap(&hdr)
+	padWrite(&hdr, "NAME", nameW)
+	writeGap(&hdr)
+	padWrite(&hdr, "DRIVER", drvW)
+	writeGap(&hdr)
+	padWrite(&hdr, "SCOPE", scopeW)
+	writeGap(&hdr)
+	padWrite(&hdr, "SUBNET", subnetW)
+	writeGap(&hdr)
+	padWrite(&hdr, "GATEWAY", gwW)
+	b.WriteString(t.header(hdr.String()))
 	b.WriteByte('\n')
 
 	for i := startIdx; i < endIdx; i++ {
 		n := networks[i]
 		var row strings.Builder
 		row.Grow(t.width)
-		padWrite(&row, n.ID, 14)
-		row.WriteByte(' ')
-		padWrite(&row, n.Name, 25)
-		row.WriteByte(' ')
-		padWrite(&row, n.Driver, 12)
-		row.WriteByte(' ')
-		padWrite(&row, n.Scope, 10)
-		row.WriteByte(' ')
-		padWrite(&row, n.Subnet, 18)
-		row.WriteByte(' ')
-		row.WriteString(n.Gateway)
-
-		rowStr := row.String()
-		if i == selectedIdx {
-			b.WriteString(t.row(rowStr, true))
-		} else {
-			b.WriteString(t.row(rowStr, false))
-		}
+		padWrite(&row, n.ID, idW)
+		writeGap(&row)
+		padWrite(&row, n.Name, nameW)
+		writeGap(&row)
+		padWrite(&row, n.Driver, drvW)
+		writeGap(&row)
+		padWrite(&row, n.Scope, scopeW)
+		writeGap(&row)
+		padWrite(&row, n.Subnet, subnetW)
+		writeGap(&row)
+		padWrite(&row, n.Gateway, gwW)
+		b.WriteString(t.row(row.String(), i == selectedIdx))
 		b.WriteByte('\n')
 	}
-
 	return t.withListScrollbar(b.String(), len(networks), maxLines, startIdx)
 }
 
@@ -295,33 +437,42 @@ func (t *TableView) RenderVolumes(volumes []domain.VolumeItem, selectedIdx int) 
 	var b strings.Builder
 	b.Grow((visibleCount + 1) * (t.width + 1))
 
-	headers := fmt.Sprintf("%-30s %-10s %-10s %-22s %s", "VOLUME NAME", "DRIVER", "SIZE", "USED BY", "MOUNT POINT")
-	b.WriteString(t.header(headers))
+	bodyW := t.width - 1
+	if bodyW < 20 {
+		bodyW = t.width
+	}
+	cols := distributeCols(bodyW, []int{22, 8, 8, 16}, 5)
+	nameW, drvW, sizeW, usedW, mountW := cols[0], cols[1], cols[2], cols[3], cols[4]
+
+	var hdr strings.Builder
+	padWrite(&hdr, "VOLUME NAME", nameW)
+	writeGap(&hdr)
+	padWrite(&hdr, "DRIVER", drvW)
+	writeGap(&hdr)
+	padWriteRight(&hdr, "SIZE", sizeW)
+	writeGap(&hdr)
+	padWrite(&hdr, "USED BY", usedW)
+	writeGap(&hdr)
+	padWrite(&hdr, "MOUNT POINT", mountW)
+	b.WriteString(t.header(hdr.String()))
 	b.WriteByte('\n')
 
 	for i := startIdx; i < endIdx; i++ {
 		v := volumes[i]
 		var row strings.Builder
 		row.Grow(t.width)
-		padWrite(&row, v.Name, 30)
-		row.WriteByte(' ')
-		padWrite(&row, v.Driver, 10)
-		row.WriteByte(' ')
-		padWrite(&row, formatVolumeSize(v.UsageBytes), 10)
-		row.WriteByte(' ')
-		padWrite(&row, volumeUsedByLabel(v), 22)
-		row.WriteByte(' ')
-		row.WriteString(truncateString(v.MountPoint, 36))
-
-		rowStr := row.String()
-		if i == selectedIdx {
-			b.WriteString(t.row(rowStr, true))
-		} else {
-			b.WriteString(t.row(rowStr, false))
-		}
+		padWrite(&row, v.Name, nameW)
+		writeGap(&row)
+		padWrite(&row, v.Driver, drvW)
+		writeGap(&row)
+		padWriteRight(&row, formatVolumeSize(v.UsageBytes), sizeW)
+		writeGap(&row)
+		padWrite(&row, volumeUsedByLabel(v), usedW)
+		writeGap(&row)
+		padWrite(&row, v.MountPoint, mountW)
+		b.WriteString(t.row(row.String(), i == selectedIdx))
 		b.WriteByte('\n')
 	}
-
 	return t.withListScrollbar(b.String(), len(volumes), maxLines, startIdx)
 }
 
@@ -345,8 +496,20 @@ func (t *TableView) RenderCompose(stacks []domain.ComposeStackItem, selectedIdx 
 	var b strings.Builder
 	b.Grow((visibleCount + 1) * (t.width + 1))
 
-	headers := fmt.Sprintf("%-25s %-18s %s", "STACK NAME", "RUNNING / TOTAL", "CONTAINERS")
-	b.WriteString(t.header(headers))
+	bodyW := t.width - 1
+	if bodyW < 20 {
+		bodyW = t.width
+	}
+	cols := distributeCols(bodyW, []int{20, 14}, 6)
+	nameW, countsW, contW := cols[0], cols[1], cols[2]
+
+	var hdr strings.Builder
+	padWrite(&hdr, "STACK NAME", nameW)
+	writeGap(&hdr)
+	padWrite(&hdr, "RUNNING/TOTAL", countsW)
+	writeGap(&hdr)
+	padWrite(&hdr, "CONTAINERS", contW)
+	b.WriteString(t.header(hdr.String()))
 	b.WriteByte('\n')
 
 	for i := startIdx; i < endIdx; i++ {
@@ -359,21 +522,14 @@ func (t *TableView) RenderCompose(stacks []domain.ComposeStackItem, selectedIdx 
 		countsStr := fmt.Sprintf("%d / %d", st.RunningCount, st.TotalContainers)
 		var row strings.Builder
 		row.Grow(t.width)
-		padWrite(&row, st.Name, 25)
-		row.WriteByte(' ')
-		padWrite(&row, countsStr, 18)
-		row.WriteByte(' ')
-		row.WriteString(strings.Join(cNames, ", "))
-
-		rowStr := row.String()
-		if i == selectedIdx {
-			b.WriteString(t.row(rowStr, true))
-		} else {
-			b.WriteString(t.row(rowStr, false))
-		}
+		padWrite(&row, st.Name, nameW)
+		writeGap(&row)
+		padWrite(&row, countsStr, countsW)
+		writeGap(&row)
+		padWrite(&row, strings.Join(cNames, ", "), contW)
+		b.WriteString(t.row(row.String(), i == selectedIdx))
 		b.WriteByte('\n')
 	}
-
 	return t.withListScrollbar(b.String(), len(stacks), maxLines, startIdx)
 }
 
@@ -397,8 +553,24 @@ func (t *TableView) RenderProcesses(procs []domain.ProcessItem, selectedIdx int)
 	var b strings.Builder
 	b.Grow((visibleCount + 1) * (t.width + 1))
 
-	headers := fmt.Sprintf("%-10s %-12s %-10s %-10s %s", "PID", "USER", "CPU %", "MEM", "COMMAND")
-	b.WriteString(t.header(headers))
+	bodyW := t.width - 1
+	if bodyW < 20 {
+		bodyW = t.width
+	}
+	cols := distributeCols(bodyW, []int{8, 10, 8, 8}, 5)
+	pidW, userW, cpuW, memW, cmdW := cols[0], cols[1], cols[2], cols[3], cols[4]
+
+	var hdr strings.Builder
+	padWrite(&hdr, "PID", pidW)
+	writeGap(&hdr)
+	padWrite(&hdr, "USER", userW)
+	writeGap(&hdr)
+	padWriteRight(&hdr, "CPU %", cpuW)
+	writeGap(&hdr)
+	padWriteRight(&hdr, "MEM", memW)
+	writeGap(&hdr)
+	padWrite(&hdr, "COMMAND", cmdW)
+	b.WriteString(t.header(hdr.String()))
 	b.WriteByte('\n')
 
 	for i := startIdx; i < endIdx; i++ {
@@ -411,22 +583,16 @@ func (t *TableView) RenderProcesses(procs []domain.ProcessItem, selectedIdx int)
 		}
 		var row strings.Builder
 		row.Grow(t.width)
-		padWrite(&row, p.PID, 10)
-		row.WriteByte(' ')
-		padWrite(&row, p.User, 12)
-		row.WriteByte(' ')
-		padWrite(&row, cpuDisplay, 10)
-		row.WriteByte(' ')
-		padWrite(&row, p.Mem, 10)
-		row.WriteByte(' ')
-		row.WriteString(p.Command)
-
-		rowStr := row.String()
-		if i == selectedIdx {
-			b.WriteString(t.row(rowStr, true))
-		} else {
-			b.WriteString(t.row(rowStr, false))
-		}
+		padWrite(&row, p.PID, pidW)
+		writeGap(&row)
+		padWrite(&row, p.User, userW)
+		writeGap(&row)
+		padWriteRight(&row, cpuDisplay, cpuW)
+		writeGap(&row)
+		padWriteRight(&row, p.Mem, memW)
+		writeGap(&row)
+		padWrite(&row, p.Command, cmdW)
+		b.WriteString(t.row(row.String(), i == selectedIdx))
 		b.WriteByte('\n')
 	}
 
@@ -442,20 +608,33 @@ func (t *TableView) RenderFiles(files []domain.FileItem, selectedIdx int, select
 		paneWidth = t.width / 2
 	}
 
-	// Stretch the columns to fill the whole pane width: the NAME column flexes
+	if maxLines < 1 {
+		maxLines = 8
+	}
+
+	// Reserve 2 columns for the list scrollbar (gap + bar) when the directory
+	// is longer than the window. Otherwise JoinHorizontal overflows the pane
+	// width, lipgloss wraps each row, and the track/thumb "jumps" into the
+	// middle of the file list (the bug visible in the dual-pane Files tab).
+	needBar := len(files) > maxLines
+	contentWidth := paneWidth
+	if needBar {
+		contentWidth = paneWidth - 2
+		if contentWidth < 16 {
+			contentWidth = 16
+		}
+	}
+
+	// Stretch the columns to fill the content width: the NAME column flexes
 	// to absorb the available space while SIZE/MODE/MODIFIED keep fixed widths.
 	// A 2-char marker column is reserved at the left for multi-selection ticks.
 	const sizeCol = 10
 	const modeCol = 10
 	const modCol = 16 // "2006-01-02 15:04"
 	const markCol = 2
-	nameCol := paneWidth - (markCol + sizeCol + 1 + modeCol + 1 + modCol)
+	nameCol := contentWidth - (markCol + sizeCol + 1 + modeCol + 1 + modCol)
 	if nameCol < 6 {
 		nameCol = 6
-	}
-
-	if maxLines < 1 {
-		maxLines = 8
 	}
 
 	startIdx := calculateScrollOffset(selectedIdx, len(files), maxLines)
@@ -480,7 +659,7 @@ func (t *TableView) RenderFiles(files []domain.FileItem, selectedIdx int, select
 	headerBuilder.WriteString("MODIFIED")
 
 	headerStr := headerBuilder.String()
-	b.WriteString(t.styles.TableHeader.Render(padLine(headerStr, paneWidth)))
+	b.WriteString(t.styles.TableHeader.Render(padLine(headerStr, contentWidth)))
 	b.WriteByte('\n')
 
 	for i := startIdx; i < endIdx; i++ {
@@ -523,7 +702,7 @@ func (t *TableView) RenderFiles(files []domain.FileItem, selectedIdx int, select
 		rowBuilder.WriteString(modStr)
 
 		rowStr := rowBuilder.String()
-		paddedRow := padLine(rowStr, paneWidth)
+		paddedRow := padLine(rowStr, contentWidth)
 
 		var rowStyle lipgloss.Style
 		if f.IsDir {
@@ -541,7 +720,7 @@ func (t *TableView) RenderFiles(files []domain.FileItem, selectedIdx int, select
 	}
 
 	// Pad with empty lines to ensure consistent height
-	emptyLine := strings.Repeat(" ", paneWidth)
+	emptyLine := strings.Repeat(" ", contentWidth)
 	for i := visibleCount + 1; i < maxLines+1; i++ {
 		b.WriteString(emptyLine)
 		b.WriteByte('\n')

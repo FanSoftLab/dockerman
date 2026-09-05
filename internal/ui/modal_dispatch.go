@@ -1,14 +1,17 @@
-// modal_dispatch.go — full-screen rendering for every open modal type.
+// modal_dispatch.go — modal rendering for every open modal type.
 
 package ui
 
 import (
+	"strings"
+
+	"github.com/charmbracelet/lipgloss"
+
 	"dockerman/internal/domain"
 )
 
-// renderActiveModal renders the full-screen replacement for the currently
-// open modal, or "" when none is open so the caller falls through to the main
-// layout.
+// renderActiveModal returns the modal box content (not full-screen) for the
+// currently open modal, or "" when none is open.
 func (m *Model) renderActiveModal() string {
 	switch m.activeModal {
 	case domain.ModalConfirm:
@@ -81,3 +84,86 @@ func (m *Model) renderActiveModal() string {
 	}
 	return ""
 }
+
+
+// composeModal overlays a centered modal box onto base (the already-rendered
+// main layout) without wiping the underlying interface. The area around the
+// dialog keeps showing the live UI so the modal reads as a floating panel.
+func (m *Model) composeModal(base, modal string) string {
+	if modal == "" || m.termWidth <= 0 || m.termHeight <= 0 {
+		return base
+	}
+
+	baseLines := strings.Split(base, "\n")
+	for len(baseLines) < m.termHeight {
+		baseLines = append(baseLines, "")
+	}
+	if len(baseLines) > m.termHeight {
+		baseLines = baseLines[:m.termHeight]
+	}
+
+	// Soft-dim the backdrop so the modal stands out while the UI remains visible.
+	// Pad every line to termWidth so replaceDisplayRange can address any column.
+	dim := lipgloss.NewStyle().Foreground(ColorMuted).Faint(true)
+	for i, line := range baseLines {
+		plain := plainVisible(line)
+		runes := []rune(plain)
+		if len(runes) > m.termWidth {
+			runes = runes[:m.termWidth]
+		}
+		for len(runes) < m.termWidth {
+			runes = append(runes, ' ')
+		}
+		baseLines[i] = dim.Render(string(runes))
+	}
+
+	mw := lipgloss.Width(modal)
+	mh := lipgloss.Height(modal)
+	if mw > m.termWidth {
+		mw = m.termWidth
+	}
+	if mh > m.termHeight {
+		mh = m.termHeight
+	}
+	left := (m.termWidth - mw) / 2
+	top := (m.termHeight - mh) / 2
+	if left < 0 {
+		left = 0
+	}
+	if top < 0 {
+		top = 0
+	}
+
+	modalLines := strings.Split(modal, "\n")
+	for i := 0; i < len(modalLines) && top+i < len(baseLines); i++ {
+		ml := modalLines[i]
+		w := lipgloss.Width(ml)
+		if w <= 0 {
+			w = mw
+			ml = strings.Repeat(" ", w)
+		}
+		end := left + w
+		if end > m.termWidth {
+			end = m.termWidth
+		}
+		baseLines[top+i] = replaceDisplayRange(baseLines[top+i], left, end, ml)
+	}
+	return strings.Join(baseLines, "\n")
+}
+
+// plainVisible strips ANSI escapes, returning only the visible characters.
+func plainVisible(s string) string {
+	runes := []rune(s)
+	var b strings.Builder
+	b.Grow(len(s))
+	for i := 0; i < len(runes); {
+		if n := isANSIEscape(runes, i); n > 0 {
+			i += n
+			continue
+		}
+		b.WriteRune(runes[i])
+		i++
+	}
+	return b.String()
+}
+

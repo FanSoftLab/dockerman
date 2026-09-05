@@ -56,9 +56,15 @@ func (m *Model) handleFormModalKeys(msg tea.KeyMsg) tea.Cmd {
 func (m *Model) handleTextAreaModalKeys(msg tea.KeyMsg) tea.Cmd {
 	key := msg.String()
 	switch key {
-	case "enter", "ctrl+enter":
+	case "ctrl+s":
+		// Save: Enter must remain a newline inside the editor.
+		return m.submitTextArea()
+	case "ctrl+enter":
+		// Optional alternate save binding for muscle memory.
 		return m.submitTextArea()
 	}
+	// All other keys (including Enter) go to the textarea so newlines,
+	// movement, delete, etc. work as expected.
 	var cmd tea.Cmd
 	m.modalTextArea, cmd = m.modalTextArea.Update(msg)
 	return cmd

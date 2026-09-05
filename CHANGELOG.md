@@ -25,6 +25,28 @@ refactors live in commit history.
   a modal, and Esc leaves the tab back to Details.
 
 ### Fixed
+- Modal dialogs composite over the live UI instead of replacing the whole
+  screen with a blank backdrop; the interface stays visible around the dialog
+  with a soft dim.
+- List and System/Diagnostics panes could appear empty or refuse keyboard and
+  mouse-wheel scrolling after visiting a tall viewport (Logs, Inspect, System):
+  a leftover workspaceViewport.YOffset was applied on top of the section's own
+  windowing. Self-scrolled sections now always pin the viewport to the top.
+- Mouse wheel on plain lists only moved the selection by one row regardless of
+  wheel step; moveListSelection now honours the full delta (and still clamps).
+- Mouse wheel over a list did nothing while the sidebar still had focus (common
+  after switching section with the number keys). Wheel now moves the list and
+  focuses the workspace.
+- List sections showed a non-moving decorative scrollbar because the table was
+  sized taller than the viewport; table height now matches the real content
+  budget and the scrollbar is only drawn when the viewport itself scrolls.
+- Scrollbar thumb now tracks the real scroll owner: logs/inspect use their own
+  viewport bar (with correct YOffset mapping), lists show a selection-position
+  bar; outer workspace bar is suppressed when it would lie about the position.
+- Thumb position uses rounded mapping so it reaches the top/bottom of the track
+  when the viewport is at the first/last line.
+
+
 - Images tab shortcuts ([h]/[c]/[D], Alt+2/3) respond instantly even while
   the image list is still loading; previously the keys were silently ignored
   until the image fetch completed (~2s), so pressing them right after entering

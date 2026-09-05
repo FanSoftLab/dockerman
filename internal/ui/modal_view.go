@@ -29,6 +29,39 @@ func (m *ModalView) formatField(key, val string) string {
 	return fmt.Sprintf("%s %s", m.styles.FieldKey.Render(key), m.styles.FieldValue.Render(val))
 }
 
+// formModalWidth is the target outer width for compact form/confirm dialogs.
+// Caps at 72 columns so dialogs stay readable on wide terminals instead of
+// stretching edge-to-edge.
+func formModalWidth(termWidth int) int {
+	w := 72
+	if termWidth-4 < w {
+		w = termWidth - 4
+	}
+	if w < 36 {
+		w = termWidth - 2
+	}
+	if w < 20 {
+		w = 20
+	}
+	return w
+}
+
+// contentModalWidth is for inspect / view-file / list dialogs that need more
+// horizontal room but still leave a margin so the UI shows around them.
+func contentModalWidth(termWidth int) int {
+	w := termWidth - 8
+	if w > 100 {
+		w = 100
+	}
+	if w < 40 {
+		w = termWidth - 2
+	}
+	if w < 20 {
+		w = 20
+	}
+	return w
+}
+
 // textFormContent renders the inner body of a single-line form modal. When
 // inputs is nil (e.g. in tests) it builds display inputs from the values;
 // otherwise the live textinput.Model slice is rendered so the real cursor is
@@ -45,14 +78,15 @@ func (m *ModalView) textFormContent(title string, labels, values []string, input
 		}
 	}
 
-	// Make each input's field width fit the terminal so long forms never
-	// overflow the modal box and wrap awkwardly.
-	avail := termWidth - 36 // 2 box padding + 2 mark + 28 label + 4 spacing
-	if avail < 20 {
-		avail = 20
+	// Size inputs against the compact form modal width, not the full terminal.
+	boxW := formModalWidth(termWidth)
+	inner := boxW - 4 // ModalBox Padding(1, 2)
+	avail := inner - 31 // 2 mark + 28 label + 1 space
+	if avail < 16 {
+		avail = 16
 	}
-	if avail > 50 {
-		avail = 50
+	if avail > 40 {
+		avail = 40
 	}
 	for i := range inputs {
 		inputs[i].Width = avail
@@ -77,13 +111,23 @@ func (m *ModalView) textFormContent(title string, labels, values []string, input
 
 		line := fmt.Sprintf("%s%-28s %s", mark, m.styles.FieldKey.Render(label), val)
 		if isFocused {
-			line = m.styles.TableRowSelected.Render(line)
+			// Bound highlight width so it does not stretch across the dialog.
+			line = m.styles.TableRowSelected.Width(inner).Render(line)
 		}
 		lines = append(lines, line)
 	}
 
-	return fmt.Sprintf("%s\n\n%s\n\n%s",
-		m.styles.TableHeader.Render(title),
+	sepW := formModalWidth(termWidth) - 6
+	if sepW < 12 {
+		sepW = 12
+	}
+	if sepW > 48 {
+		sepW = 48
+	}
+	sep := m.styles.ModalSeparator.Render(strings.Repeat("─", sepW))
+	return fmt.Sprintf("%s\n%s\n\n%s\n\n%s",
+		m.styles.ModalTitle.Render(title),
+		sep,
 		strings.Join(lines, "\n"),
 		m.renderKeyHints(hint),
 	)
@@ -94,17 +138,27 @@ func (m *ModalView) centerBox(content string, termWidth, termHeight int) string 
 }
 
 func (m *ModalView) RenderConfirm(data domain.ConfirmModalData, termWidth, termHeight int) string {
+	danger := data.IsDangerous || data.Risk == domain.RiskAggressive
 	style := m.modalBox(termWidth)
-	if data.IsDangerous || data.Risk == domain.RiskAggressive {
+	if danger {
 		style = m.dangerBox(termWidth)
 	}
 
-	title := m.styles.TableHeader.Render(data.Title)
+	titleText := data.Title
+	if danger {
+		titleText = "⚠  " + data.Title
+		title := m.styles.ModalDangerTitle.Render(titleText)
+		if data.ShowRisk {
+			title = fmt.Sprintf("%s  %s", title, m.renderRiskBadge(data.Risk))
+		}
+		return m.renderDangerConfirm(style, title, data, termWidth, termHeight)
+	}
+
+	title := m.styles.ModalTitle.Render(titleText)
 	if data.ShowRisk {
 		title = fmt.Sprintf("%s  %s", title, m.renderRiskBadge(data.Risk))
 	}
 
-	// Prefer the user-facing Frees/Keeps summary over raw command text.
 	body := data.Message
 	if data.WhatFrees != "" || data.WhatKeeps != "" {
 		body = ""
@@ -115,29 +169,77 @@ func (m *ModalView) RenderConfirm(data domain.ConfirmModalData, termWidth, termH
 			body += m.styles.FieldKey.Render("Keeps: ") + data.WhatKeeps
 		}
 	}
-
-	// Add "Apply to all" checkbox for batch overwrite
 	if data.Action == domain.ActionOverwriteBatch {
-		checked := data.ApplyToAll
 		checkbox := "  [ ] Apply to all"
-		if checked {
+		if data.ApplyToAll {
 			checkbox = "  [x] Apply to all"
 		}
 		body += "\n" + m.styles.FieldKey.Render(checkbox)
 	}
 
-	buttons := m.renderButtonRow([]string{"Confirm", "Cancel"}, data.ActiveButton)
-	content := fmt.Sprintf("%s\n\n%s\n\nTarget: %s\n\n%s",
-		title,
-		body,
-		m.styles.AccentText.Render(data.TargetName),
-		buttons,
-	)
-
+	buttons := m.renderButtonRow([]string{"Confirm", "Cancel"}, data.ActiveButton, false)
+	sep := m.styles.ModalSeparator.Render(strings.Repeat("─", 40))
+	target := ""
+	if data.TargetName != "" {
+		target = m.styles.FieldKey.Render("Target: ") + m.styles.AccentText.Render(data.TargetName)
+	}
+	var parts []string
+	parts = append(parts, title)
+	if body != "" {
+		parts = append(parts, "", body)
+	}
+	if target != "" {
+		parts = append(parts, "", target)
+	}
+	parts = append(parts, "", sep, "", buttons)
+	content := strings.Join(parts, "\n")
 	return centerModal(style.Render(content), termWidth, termHeight)
 }
 
-// riskColor maps a risk level to its display color (matches the app palette).
+// renderDangerConfirm lays out a destructive confirmation like Midnight
+// Commander: double red border, warning title, emphasized target, red Confirm.
+func (m *ModalView) renderDangerConfirm(style lipgloss.Style, title string, data domain.ConfirmModalData, termWidth, termHeight int) string {
+	warn := m.styles.ModalDangerTitle.Render("This action cannot be undone.")
+	body := data.Message
+	if data.WhatFrees != "" || data.WhatKeeps != "" {
+		body = ""
+		if data.WhatFrees != "" {
+			body += m.styles.FieldKey.Render("Frees: ") + data.WhatFrees + "\n"
+		}
+		if data.WhatKeeps != "" {
+			body += m.styles.FieldKey.Render("Keeps: ") + data.WhatKeeps
+		}
+	}
+	if data.Action == domain.ActionOverwriteBatch {
+		checkbox := "  [ ] Apply to all"
+		if data.ApplyToAll {
+			checkbox = "  [x] Apply to all"
+		}
+		body += "\n" + m.styles.FieldKey.Render(checkbox)
+	}
+
+	target := ""
+	if data.TargetName != "" {
+		target = m.styles.FieldKey.Render("Target: ") +
+			lipgloss.NewStyle().Foreground(ColorDanger).Bold(true).Render(data.TargetName)
+	}
+	sep := lipgloss.NewStyle().Foreground(ColorDanger).Render(strings.Repeat("═", 40))
+	buttons := m.renderButtonRow([]string{"Confirm", "Cancel"}, data.ActiveButton, true)
+	hints := m.renderKeyHints("[ Enter ] Confirm  |  [ Esc ] Cancel  |  [ ←/→ ] Switch")
+
+	var parts []string
+	parts = append(parts, title, "", warn)
+	if body != "" {
+		parts = append(parts, "", body)
+	}
+	if target != "" {
+		parts = append(parts, "", target)
+	}
+	parts = append(parts, "", sep, "", buttons, "", hints)
+	content := strings.Join(parts, "\n")
+	return centerModal(style.Render(content), termWidth, termHeight)
+}
+
 func riskColor(risk domain.RiskLevel) lipgloss.Color {
 	switch risk {
 	case domain.RiskSafe:
@@ -157,29 +259,97 @@ func (m *ModalView) renderRiskBadge(risk domain.RiskLevel) string {
 }
 
 // renderButton draws a single modal action button, highlighted when active.
-func (m *ModalView) renderButton(label string, active bool) string {
-	if active {
-		return m.styles.ButtonActive.Render(" " + label + " ")
+// danger=true uses the red danger style (Confirm on destructive dialogs).
+func (m *ModalView) renderButton(label string, active, danger bool) string {
+	text := " " + label + " "
+	switch {
+	case active && danger:
+		return m.styles.ButtonDanger.Render(text)
+	case active:
+		return m.styles.ButtonActive.Render(text)
+	default:
+		return m.styles.Button.Render(text)
 	}
-	return m.styles.Button.Render(" " + label + " ")
 }
 
-// renderButtonRow joins labeled buttons with the given index marked active.
-func (m *ModalView) renderButtonRow(labels []string, active int) string {
-	btns := make([]string, len(labels))
+// renderButtonRow joins labeled buttons with spacing; active index is highlighted.
+// When dangerConfirm is true the first button uses the danger style while active.
+func (m *ModalView) renderButtonRow(labels []string, active int, dangerConfirm bool) string {
+	parts := make([]string, 0, len(labels)*2)
 	for i, l := range labels {
-		btns[i] = m.renderButton(l, i == active)
+		danger := dangerConfirm && i == 0
+		parts = append(parts, m.renderButton(l, i == active, danger))
+		if i < len(labels)-1 {
+			parts = append(parts, "  ")
+		}
 	}
-	return lipgloss.JoinHorizontal(lipgloss.Center, btns...)
+	return lipgloss.JoinHorizontal(lipgloss.Center, parts...)
 }
 
-// renderKeyHints wraps every [ ... ] key token in the hint as a styled chip.
+// keyHintRe matches bracketed key tokens like [ Enter ], [ctrl+s], [↑/↓].
 var keyHintRe = regexp.MustCompile(`\[[^\]]+\]`)
 
+// renderKeyHints styles every [key] token as a chip and keeps the surrounding
+// labels muted, so action bars and modal footers read as a keyboard legend.
 func (m *ModalView) renderKeyHints(hint string) string {
-	return keyHintRe.ReplaceAllStringFunc(hint, func(s string) string {
-		return m.styles.KeyHint.Render(s)
-	})
+	return styleKeyHints(m.styles, hint)
+}
+
+// styleKeyHints is the shared implementation used by modals and workspace
+// action bars so key chips look identical everywhere.
+func styleKeyHints(styles Styles, hint string) string {
+	if hint == "" {
+		return ""
+	}
+	muted := styles.KeyHint
+	chip := styles.KeyChip
+	label := styles.ActionsLabel
+
+	// Walk the string, emitting muted text and key chips alternately.
+	var b strings.Builder
+	last := 0
+	for _, loc := range keyHintRe.FindAllStringIndex(hint, -1) {
+		if loc[0] > last {
+			seg := hint[last:loc[0]]
+			// Promote a leading Actions:/Tabs: label.
+			styled := false
+			for _, prefix := range []string{"Actions:", "Tabs:", "Keys:"} {
+				if strings.HasPrefix(seg, prefix) {
+					b.WriteString(label.Render(prefix))
+					rest := seg[len(prefix):]
+					if rest != "" {
+						b.WriteString(muted.Render(rest))
+					}
+					styled = true
+					break
+				}
+			}
+			if !styled {
+				b.WriteString(muted.Render(seg))
+			}
+		}
+		token := hint[loc[0]:loc[1]]
+		inner := strings.TrimSpace(strings.TrimSuffix(strings.TrimPrefix(token, "["), "]"))
+		if inner == "" {
+			b.WriteString(muted.Render(token))
+		} else {
+			b.WriteString(chip.Render(inner))
+		}
+		last = loc[1]
+	}
+	if last < len(hint) {
+		b.WriteString(muted.Render(hint[last:]))
+	}
+	return b.String()
+}
+
+// styleActionBar styles a multi-line workspace action block (Actions: / Tabs:).
+func styleActionBar(styles Styles, text string) string {
+	lines := strings.Split(text, "\n")
+	for i, line := range lines {
+		lines[i] = styleKeyHints(styles, line)
+	}
+	return strings.Join(lines, "\n")
 }
 
 func (m *ModalView) RenderRunContainer(form domain.RunContainerForm, inputs []textinput.Model, termWidth, termHeight int) string {
@@ -264,58 +434,96 @@ func ensureTextarea(ta textarea.Model, value string) textarea.Model {
 
 func (m *ModalView) RenderEditFile(form domain.EditFileForm, ta textarea.Model, termWidth, termHeight int) string {
 	ta = ensureTextarea(ta, form.Content)
-	if termWidth > 8 {
-		ta.SetWidth(termWidth - 6)
+	// Floating editor panel — not a full-screen takeover — so the underlying
+	// UI stays visible around the dialog.
+	boxW := contentModalWidth(termWidth)
+	editorW := boxW - 4
+	editorH := termHeight - 14
+	if editorH > 22 {
+		editorH = 22
 	}
-	if termHeight > 10 {
-		ta.SetHeight(termHeight - 10)
+	if editorW < 20 {
+		editorW = 20
 	}
+	if editorH < 5 {
+		editorH = 5
+	}
+	ta.SetWidth(editorW)
+	ta.SetHeight(editorH)
 	content := ta.View()
-	if ta.Value() == "" {
-		content = form.Content
-	}
-	hint := "[ Enter ] Save  |  [ Ctrl+Enter ] New Line  |  [ Esc ] Cancel"
+	hint := "[ Ctrl+S ] Save  |  [ Enter ] New Line  |  [ Esc ] Cancel"
 	body := fmt.Sprintf("%s\n\n%s\n\n%s",
-		m.styles.TableHeader.Render("Edit File: "+form.FilePath),
+		m.styles.ModalTitle.Render("Edit File: "+form.FilePath),
 		content,
 		m.renderKeyHints(hint),
 	)
-	box := m.styles.ModalBox.Width(termWidth - 2).Height(termHeight - 2)
+	box := m.styles.ModalBox.Width(boxW)
 	return centerModal(box.Render(body), termWidth, termHeight)
 }
 
 func (m *ModalView) RenderEditEnv(form domain.EditEnvForm, ta textarea.Model, termWidth, termHeight int) string {
-	content := ensureTextarea(ta, form.EnvContent).View()
-	if ta.Value() == "" {
-		content = form.EnvContent
+	ta = ensureTextarea(ta, form.EnvContent)
+	boxW := contentModalWidth(termWidth)
+	editorW := boxW - 4
+	editorH := termHeight - 14
+	if editorH > 22 {
+		editorH = 22
 	}
-	hint := "[ Enter ] Save  |  [ Ctrl+Enter ] New Line  |  [ Esc ] Cancel"
+	if editorW < 20 {
+		editorW = 20
+	}
+	if editorH < 5 {
+		editorH = 5
+	}
+	ta.SetWidth(editorW)
+	ta.SetHeight(editorH)
+	content := ta.View()
+	hint := "[ Ctrl+S ] Save  |  [ Enter ] New Line  |  [ Esc ] Cancel"
 	body := fmt.Sprintf("%s\n\n%s\n\n%s",
-		m.styles.TableHeader.Render("Edit Environment Variables"),
+		m.styles.ModalTitle.Render("Edit Environment Variables"),
 		content,
 		m.renderKeyHints(hint),
 	)
-	return centerModal(m.modalBox(termWidth).Render(body), termWidth, termHeight)
+	box := m.styles.ModalBox.Width(boxW)
+	return centerModal(box.Render(body), termWidth, termHeight)
 }
 
 func (m *ModalView) RenderViewFile(modal domain.ViewFileModal, vp *viewport.Model, termWidth, termHeight int) string {
-	vp.Width = termWidth - 12
-	vp.Height = termHeight - 10
+	boxW := contentModalWidth(termWidth)
+	vp.Width = boxW - 8
+	if vp.Width < 20 {
+		vp.Width = 20
+	}
+	vp.Height = termHeight - 12
+	if vp.Height < 5 {
+		vp.Height = 5
+	}
+	// Preserve YOffset across redraws: SetContent keeps offset when possible.
+	prev := vp.YOffset
 	vp.SetContent(modal.Content)
-	vp.GotoTop()
+	if prev > 0 {
+		vp.SetYOffset(prev)
+	}
 	sb := NewScrollbar(vp, DefaultScrollbarStyles(m.styles))
 	content := fmt.Sprintf("%s\n\n%s\n\n%s",
-		m.styles.TableHeader.Render("View File: "+modal.FilePath),
+		m.styles.ModalTitle.Render("View File: "+modal.FilePath),
 		sb.ScrollbarViewWithGap(" "),
 		m.renderKeyHints("[ Q / Esc ] Close  |  [ ↑/↓ ] Scroll"),
 	)
-	box := m.styles.ModalBox.Width(termWidth - 2).Height(termHeight - 2)
+	box := m.styles.ModalBox.Width(boxW)
 	return centerModal(box.Render(content), termWidth, termHeight)
 }
 
 func (m *ModalView) RenderInspect(title string, vp *viewport.Model, termWidth, termHeight int) string {
-	vp.Width = termWidth - 12
-	vp.Height = termHeight - 10
+	boxW := contentModalWidth(termWidth)
+	vp.Width = boxW - 8
+	if vp.Width < 20 {
+		vp.Width = 20
+	}
+	vp.Height = termHeight - 12
+	if vp.Height < 5 {
+		vp.Height = 5
+	}
 	sb := NewScrollbar(vp, DefaultScrollbarStyles(m.styles))
 	// Show save hint for Dockerfile/Compose file views
 	saveHint := ""
@@ -323,11 +531,11 @@ func (m *ModalView) RenderInspect(title string, vp *viewport.Model, termWidth, t
 		saveHint = "  |  [ S ] Save to file"
 	}
 	content := fmt.Sprintf("%s\n\n%s\n\n%s",
-		m.styles.TableHeader.Render(title),
+		m.styles.ModalTitle.Render(title),
 		sb.ScrollbarViewWithGap(" "),
 		m.renderKeyHints("[ Q / Esc ] Close  |  [ ↑/↓ ] Scroll"+saveHint),
 	)
-	return centerModal(m.modalBox(termWidth).Render(content), termWidth, termHeight)
+	return centerModal(m.contentBox(termWidth).Render(content), termWidth, termHeight)
 }
 
 func (m *ModalView) RenderSelectContainer(containers []domain.ContainerItem, selected, termWidth, termHeight int) string {
@@ -342,7 +550,7 @@ func (m *ModalView) RenderSelectContainer(containers []domain.ContainerItem, sel
 		lines = append(lines, style.Render(fmt.Sprintf("%s%s  %s  %s", mark, c.Name, c.ID, c.State)))
 	}
 	content := fmt.Sprintf("%s\n\n%s\n\n%s",
-		m.styles.TableHeader.Render("Select Container"),
+		m.styles.ModalTitle.Render("Select Container"),
 		strings.Join(lines, "\n"),
 		m.renderKeyHints("[ ↑/↓ ] Navigate  |  [ Enter ] Select  |  [ Esc ] Cancel"),
 	)
@@ -405,18 +613,23 @@ func (m *ModalView) RenderCleanup(form domain.CleanupForm, inputs []textinput.Mo
 }
 
 func (m *ModalView) modalBox(termWidth int) lipgloss.Style {
-	return m.styles.ModalBox
+	return m.styles.ModalBox.Width(formModalWidth(termWidth))
 }
 
 func (m *ModalView) dangerBox(termWidth int) lipgloss.Style {
-	return m.styles.ModalDangerBox
+	return m.styles.ModalDangerBox.Width(formModalWidth(termWidth))
 }
 
+// contentBox is a wider modal frame for inspect / file view / long lists.
+func (m *ModalView) contentBox(termWidth int) lipgloss.Style {
+	return m.styles.ModalBox.Width(contentModalWidth(termWidth))
+}
+
+// centerModal returns the modal box content as-is. Centering and compositing
+// onto the underlying UI is done by Model.composeModal so the interface stays
+// visible around the dialog instead of being replaced by a blank screen.
 func centerModal(content string, termWidth, termHeight int) string {
-	if termWidth == 0 || termHeight == 0 {
-		return content
-	}
-	return lipgloss.Place(termWidth, termHeight, lipgloss.Center, lipgloss.Center, content)
+	return content
 }
 
 // RenderContexts lists the available Docker contexts and highlights the
@@ -440,7 +653,7 @@ func (m *ModalView) RenderContexts(contexts []docker.ContextInfo, sel int, termW
 		lines = append(lines, style.Render(fmt.Sprintf("%s%s  [%s]  %s%s", mark, c.Name, c.Type, c.Endpoint, cur)))
 	}
 	content := fmt.Sprintf("%s\n\n%s\n\n%s",
-		m.styles.TableHeader.Render("Docker Contexts"),
+		m.styles.ModalTitle.Render("Docker Contexts"),
 		strings.Join(lines, "\n"),
 		m.renderKeyHints("[ ↑/↓ ] Navigate  |  [ Enter ] Switch context  |  [ r ] Refresh  |  [ Esc ] Close"),
 	)
@@ -473,7 +686,7 @@ func (m *ModalView) RenderCleanupPolicy(policies []domain.CleanupPolicy, sel int
 		lines = append(lines, style.Render(fmt.Sprintf("%s%s%s  ~%s reclaimable", mark, p.Name, flags, humanBytes(est))))
 	}
 	content := fmt.Sprintf("%s\n\n%s\n\n%s",
-		m.styles.TableHeader.Render("Cleanup Policies"),
+		m.styles.ModalTitle.Render("Cleanup Policies"),
 		strings.Join(lines, "\n"),
 		m.renderKeyHints("[ ↑/↓ ] Navigate  |  [ Space ] Enable/Disable  |  [ r ] Run now (dry-run + confirm)  |  [ s ] Toggle schedule  |  [ Esc ] Close"),
 	)

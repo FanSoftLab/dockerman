@@ -23,10 +23,18 @@ const (
 	ColorSelectedBg       = lipgloss.Color("#252038")
 	ColorModalBg          = lipgloss.Color("#14151C")
 	ColorModalDangerBg    = lipgloss.Color("#1F1516")
-	ColorButtonBg         = lipgloss.Color("#1C1D25")
+	ColorButtonBg         = lipgloss.Color("#1A1C26")
 	ColorButtonActiveBg   = lipgloss.Color("#8B6DF0")
 	ColorButtonText       = lipgloss.Color("#C9CEDC")
 	ColorButtonActiveText = lipgloss.Color("#0E0B14")
+	ColorKeyChipBg        = lipgloss.Color("#1F1A2E")
+	ColorKeyChipFg        = lipgloss.Color("#C4B5FD")
+	ColorModalTitle       = lipgloss.Color("#C4B5FD")
+	ColorAlertBg          = lipgloss.Color("#2A1515")
+	ColorAlertFg          = lipgloss.Color("#F0A0A0")
+	ColorProgressTrack    = lipgloss.Color("#2A2E38")
+	ColorProgressFill     = lipgloss.Color("#8B6DF0")
+	ColorDangerTitle      = lipgloss.Color("#F07178")
 
 	// Semantic status colors — restrained and desaturated (functional, not decorative).
 	ColorRunning = lipgloss.Color("#4FAE86")
@@ -77,7 +85,16 @@ type Styles struct {
 	FieldValue       lipgloss.Style
 	Button           lipgloss.Style
 	ButtonActive     lipgloss.Style
+	ButtonDanger     lipgloss.Style
 	KeyHint          lipgloss.Style
+	KeyChip          lipgloss.Style
+	ModalTitle       lipgloss.Style
+	ModalSeparator   lipgloss.Style
+	ActionsLabel     lipgloss.Style
+	AlertBanner      lipgloss.Style
+	ProgressTrack    lipgloss.Style
+	ProgressFill     lipgloss.Style
+	ModalDangerTitle lipgloss.Style
 	FileDir          lipgloss.Style
 	FileRegular      lipgloss.Style
 	LogTime          lipgloss.Style
@@ -110,7 +127,24 @@ func DefaultStyles() Styles {
 			Padding(0, 1),
 
 		Progress: lipgloss.NewStyle().
-			Foreground(ColorAccent),
+			Foreground(ColorProgressFill).
+			Bold(true),
+		ProgressTrack: lipgloss.NewStyle().
+			Foreground(ColorProgressTrack),
+		ProgressFill: lipgloss.NewStyle().
+			Foreground(ColorProgressFill).
+			Bold(true),
+
+		AlertBanner: lipgloss.NewStyle().
+			Foreground(ColorAlertFg).
+			Background(ColorAlertBg).
+			Bold(true).
+			Padding(0, 1),
+
+		ModalDangerTitle: lipgloss.NewStyle().
+			Foreground(ColorDangerTitle).
+			Bold(true).
+			MarginBottom(1),
 
 		Sidebar: lipgloss.NewStyle().
 			Border(lipgloss.NormalBorder()).
@@ -154,7 +188,7 @@ func DefaultStyles() Styles {
 			Padding(0, 1),
 
 		TableHeader: lipgloss.NewStyle().
-			Foreground(ColorMuted).
+			Foreground(ColorFieldKey).
 			Border(lipgloss.NormalBorder(), false, false, true, false).
 			BorderForeground(ColorBorder).
 			Bold(true),
@@ -174,10 +208,18 @@ func DefaultStyles() Styles {
 			Padding(1, 2),
 
 		ModalDangerBox: lipgloss.NewStyle().
-			Border(lipgloss.RoundedBorder()).
+			Border(lipgloss.DoubleBorder()).
 			BorderForeground(ColorDanger).
 			Background(ColorModalDangerBg).
 			Padding(1, 2),
+
+		ModalTitle: lipgloss.NewStyle().
+			Foreground(ColorModalTitle).
+			Bold(true).
+			MarginBottom(1),
+
+		ModalSeparator: lipgloss.NewStyle().
+			Foreground(ColorBorder),
 
 		LogsBox: lipgloss.NewStyle().
 			Foreground(ColorText),
@@ -194,19 +236,34 @@ func DefaultStyles() Styles {
 		Button: lipgloss.NewStyle().
 			Foreground(ColorButtonText).
 			Background(ColorButtonBg).
-			Padding(0, 1).
-			Border(lipgloss.NormalBorder()).
+			Padding(0, 2).
+			Border(lipgloss.RoundedBorder()).
 			BorderForeground(ColorBorder),
 		ButtonActive: lipgloss.NewStyle().
 			Bold(true).
 			Foreground(ColorButtonActiveText).
 			Background(ColorButtonActiveBg).
-			Padding(0, 1).
-			Border(lipgloss.NormalBorder()).
+			Padding(0, 2).
+			Border(lipgloss.RoundedBorder()).
 			BorderForeground(ColorButtonActiveBg),
+		ButtonDanger: lipgloss.NewStyle().
+			Bold(true).
+			Foreground(lipgloss.Color("#0E0B14")).
+			Background(ColorDanger).
+			Padding(0, 2).
+			Border(lipgloss.RoundedBorder()).
+			BorderForeground(ColorDanger),
 
 		KeyHint: lipgloss.NewStyle().
 			Foreground(ColorMuted),
+		KeyChip: lipgloss.NewStyle().
+			Foreground(ColorKeyChipFg).
+			Background(ColorKeyChipBg).
+			Bold(true).
+			Padding(0, 1),
+		ActionsLabel: lipgloss.NewStyle().
+			Foreground(ColorFieldKey).
+			Bold(true),
 
 		FileDir: lipgloss.NewStyle().
 			Foreground(ColorDir).

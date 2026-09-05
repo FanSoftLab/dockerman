@@ -622,8 +622,20 @@ func TestModelView_DispatchesWave2Modals(t *testing.T) {
 		if strings.TrimSpace(out) == "" {
 			t.Errorf("modal %d rendered nothing", mt)
 		}
-		if strings.Contains(out, "Status: Ready") {
-			t.Errorf("modal %d fell through to the section layout", mt)
+		// Modals overlay the live layout, so the footer may still appear in the
+		// dimmed backdrop. Assert the modal itself is present in the composite.
+		modalOnly := m.renderActiveModal()
+		if strings.TrimSpace(modalOnly) == "" {
+			t.Errorf("modal %d produced empty box content", mt)
+			continue
+		}
+		for _, line := range strings.Split(modalOnly, "\n") {
+			if s := strings.TrimSpace(plainVisible(line)); s != "" {
+				if !strings.Contains(plainVisible(out), s) {
+					t.Errorf("modal %d not composited onto layout; missing %q", mt, s)
+				}
+				break
+			}
 		}
 	}
 }

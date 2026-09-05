@@ -55,7 +55,7 @@ func (m *ModalView) listBody(title string, rows []string, selected int, hint str
 		suffix = m.styles.MutedText.Render(fmt.Sprintf("\n(%d-%d of %d)", start+1, end, len(rows)))
 	}
 	return fmt.Sprintf("%s\n\n%s%s\n\n%s",
-		m.styles.TableHeader.Render(title),
+		m.styles.ModalTitle.Render(title),
 		strings.Join(visible, "\n"),
 		suffix,
 		m.renderKeyHints(hint),
@@ -331,11 +331,11 @@ func (m *ModalView) RenderDiagnosticReport(report domain.DiagnosticReport, vp *v
 	}
 	sb := NewScrollbar(vp, DefaultScrollbarStyles(m.styles))
 	content := fmt.Sprintf("%s\n\n%s\n\n%s",
-		m.styles.TableHeader.Render(title),
+		m.styles.ModalTitle.Render(title),
 		sb.ScrollbarViewWithGap(" "),
 		m.renderKeyHints("[ s ] Save to file…  |  [ S ] Quick save to home  |  [ Q / Esc ] Close  |  [ ↑/↓ ] Scroll"),
 	)
-	box := m.styles.ModalBox.Width(termWidth - 2).Height(termHeight - 2)
+	box := m.styles.ModalBox.Width(contentModalWidth(termWidth))
 	return centerModal(box.Render(content), termWidth, termHeight)
 }
 

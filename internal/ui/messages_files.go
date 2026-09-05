@@ -59,6 +59,13 @@ func (m *Model) handleFileBrowserMessages(msg tea.Msg) []tea.Cmd {
 		if msg.Err != nil {
 			m.statusNotification = "Error reading file: " + msg.Err.Error()
 			m.volumeBrowseReturn = false
+		} else if isBinaryContent(msg.Content) {
+			// Safety net: extension looked text-like but content is binary.
+			m.statusNotification = "File looks binary, cannot open as text: " + msg.FilePath
+			m.volumeBrowseReturn = false
+			if m.activeModal == domain.ModalEditFile || m.activeModal == domain.ModalViewFile {
+				m.activeModal = domain.ModalNone
+			}
 		} else {
 			if m.activeModal == domain.ModalEditFile {
 				m.editFileForm.Content = msg.Content

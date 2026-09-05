@@ -419,7 +419,7 @@ func TestSidebarIncludesPhase1Sections(t *testing.T) {
 
 func TestFooterAdvertisesEightSections(t *testing.T) {
 	m := newTestModel()
-	if got := m.renderFooter(); !strings.Contains(got, "[1-8]") {
+	if got := m.renderFooter(); !strings.Contains(got, "1-8") {
 		t.Errorf("footer should advertise 8 sections: %q", got)
 	}
 }
