@@ -152,6 +152,8 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if m.opRunning {
 			var cmd tea.Cmd
 			m.opSpinner, cmd = m.opSpinner.Update(msg)
+			// Force footer rebuild so the new spinner frame is painted.
+			m.footerCache = ""
 			cmds = append(cmds, cmd)
 		}
 

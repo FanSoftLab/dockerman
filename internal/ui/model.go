@@ -145,7 +145,7 @@ func NewModel() *Model {
 			runForm:       domain.RunContainerForm{ImageName: "", ContainerName: "", PortBindings: "8080:80"},
 			createNetForm: domain.CreateNetworkForm{Name: "my_network", Driver: "bridge"},
 			createVolForm: domain.CreateVolumeForm{Name: "my_volume", Driver: "local"},
-			opSpinner:     spinner.New(spinner.WithSpinner(spinner.Dot)),
+			opSpinner:     newOpSpinner(),
 		},
 		ComposeState: ComposeState{
 			composeLogFollow:  true,
@@ -369,15 +369,37 @@ func (m *Model) listTickEvery() tea.Cmd {
 	})
 }
 
+// newOpSpinner builds the shared indeterminate progress spinner with the app
+// accent colour so the footer animation is visible on the dark background.
+func newOpSpinner() spinner.Model {
+	s := spinner.New(spinner.WithSpinner(spinner.Points))
+	s.Style = lipgloss.NewStyle().Foreground(ColorAccent)
+	return s
+}
+
 // startOp marks a file operation as running, records its label, and returns the
-// command that drives the progress indicator (a spinner tick for indeterminate
-// single-step operations).
+// command that drives the progress indicator (a spinner tick). Always starts
+// the spinner so both single-step and multi-step ops animate continuously.
 func (m *Model) startOp(label string) tea.Cmd {
 	m.opRunning = true
 	m.opLabel = label
 	m.opTotal = 1
 	m.opDone = 0
+	// Reset spinner so a fresh sequence begins for each operation.
+	m.opSpinner = newOpSpinner()
 	return m.opSpinner.Tick
+}
+
+// startOpSteps is like startOp but for multi-step batches (copy, cleanup, …).
+// total is the number of steps; the footer shows a determinate bar plus spinner.
+func (m *Model) startOpSteps(label string, total int) tea.Cmd {
+	cmd := m.startOp(label)
+	if total < 1 {
+		total = 1
+	}
+	m.opTotal = total
+	m.opDone = 0
+	return cmd
 }
 
 // startOperation runs a long-running operation behind the inline progress
@@ -2585,7 +2607,16 @@ func (m *Model) renderStepBar() string {
 	if done > total {
 		done = total
 	}
+	// Progress reflects completed steps; the in-flight step is shown as a
+	// half-filled cell so the bar advances as work starts, not only when it ends.
 	filled := width * done / total
+	partial := false
+	if done < total {
+		next := width * (done + 1) / total
+		if next > filled {
+			partial = true
+		}
+	}
 	if filled > width {
 		filled = width
 	}
@@ -2594,8 +2625,14 @@ func (m *Model) renderStepBar() string {
 		pct = 100 * done / total
 	}
 	fill := m.styles.ProgressFill.Render(strings.Repeat("█", filled))
-	track := m.styles.ProgressTrack.Render(strings.Repeat("░", width-filled))
-	return fmt.Sprintf("%s%s %s", fill, track, m.styles.Progress.Render(fmt.Sprintf("%3d%%", pct)))
+	rest := width - filled
+	var mid string
+	if partial && rest > 0 {
+		mid = m.styles.Progress.Render("▓")
+		rest--
+	}
+	track := m.styles.ProgressTrack.Render(strings.Repeat("░", rest))
+	return fmt.Sprintf("%s%s%s %s", fill, mid, track, m.styles.Progress.Render(fmt.Sprintf("%3d%%", pct)))
 }
 
 func (m *Model) renderLogLines() string {
@@ -4042,16 +4079,22 @@ func singleLineStatus(s string) string {
 
 func (m *Model) buildFooter(key footerCacheKey) string {
 	if key.opRunning {
+		spin := m.styles.Progress.Render(key.spinnerView)
 		var indicator string
 		if key.opTotal > 1 {
-			indicator = m.renderStepBar()
+			// Determinate bar + spinner so the footer keeps animating between steps.
+			indicator = m.renderStepBar() + "  " + spin
 		} else {
-			indicator = m.styles.Progress.Render(key.spinnerView)
+			indicator = spin
 		}
 		label := m.styles.AccentText.Render(key.opLabel)
 		line := fmt.Sprintf("  %s  %s", indicator, label)
 		if key.opTotal > 1 {
-			line += m.styles.MutedText.Render(fmt.Sprintf("  ·  step %d/%d", key.opDone+1, key.opTotal))
+			step := key.opDone + 1
+			if step > key.opTotal {
+				step = key.opTotal
+			}
+			line += m.styles.MutedText.Render(fmt.Sprintf("  ·  step %d/%d", step, key.opTotal))
 		}
 		return m.styles.Footer.Width(key.width).Render(line)
 	}
