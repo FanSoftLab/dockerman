@@ -237,6 +237,20 @@ func (m *Model) handleModalKeys(msg tea.KeyMsg) tea.Cmd {
 		m.inspectViewport, vpCmd = m.inspectViewport.Update(msg)
 		return vpCmd
 
+	case domain.ModalHelp:
+		if key == "q" || key == "esc" || key == "?" {
+			m.activeModal = domain.ModalNone
+			return nil
+		}
+		if key == "ctrl+k" {
+			m.activeModal = domain.ModalNone
+			m.togglePalette()
+			return nil
+		}
+		var vpCmd tea.Cmd
+		m.inspectViewport, vpCmd = m.inspectViewport.Update(msg)
+		return vpCmd
+
 	case domain.ModalConnectivity:
 		if key == "q" || key == "esc" {
 			m.activeModal = domain.ModalNone

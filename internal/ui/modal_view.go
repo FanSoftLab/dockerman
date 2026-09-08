@@ -30,12 +30,11 @@ func (m *ModalView) formatField(key, val string) string {
 }
 
 // formModalWidth is the target outer width for compact form/confirm dialogs.
-// Caps at 72 columns so dialogs stay readable on wide terminals instead of
-// stretching edge-to-edge.
+// Caps at 64 columns for a tighter, more modern card-like feel.
 func formModalWidth(termWidth int) int {
-	w := 72
-	if termWidth-4 < w {
-		w = termWidth - 4
+	w := 64
+	if termWidth-6 < w {
+		w = termWidth - 6
 	}
 	if w < 36 {
 		w = termWidth - 2
@@ -178,7 +177,11 @@ func (m *ModalView) RenderConfirm(data domain.ConfirmModalData, termWidth, termH
 	}
 
 	buttons := m.renderButtonRow([]string{"Confirm", "Cancel"}, data.ActiveButton, false)
-	sep := m.styles.ModalSeparator.Render(strings.Repeat("─", 40))
+	sepW := formModalWidth(termWidth) - 8
+	if sepW < 12 {
+		sepW = 12
+	}
+	sep := m.styles.ModalSeparator.Render(strings.Repeat("─", sepW))
 	target := ""
 	if data.TargetName != "" {
 		target = m.styles.FieldKey.Render("Target: ") + m.styles.AccentText.Render(data.TargetName)

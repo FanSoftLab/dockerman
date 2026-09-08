@@ -20,8 +20,8 @@ A terminal-based Docker management application (TUI) built with Bubble Tea. Mana
 │   [2]            ││  ████████████████████ 2.3 MB/s  avg: 1.1 MB/s            │
 │ Images (12)      ││                                                                 │
 │                  ││                                                                 │
-│   [3]            ││ Actions: [i] Inspect | [l] Logs | [s] Shell | [r] Restart  │
-│ Volumes (5)      ││          [d] Remove  | [p] Pause  | [u] Unpause           │
+│   [3]            ││ Actions: [i] Inspect | [e] Shell | [s] Start | [t] Stop   │
+│ Volumes (5)      ││          [R] Restart | [p] Pause | [u] Unpause | [d] Remove│
 │                  ││                                                                 │
 │   [4]            ││                                                                 │
 │ Networks (3)     ││                                                                 │
@@ -38,7 +38,7 @@ A terminal-based Docker management application (TUI) built with Bubble Tea. Mana
 │   [8]            ││                                                                 │
 │ Events           ││                                                                 │
 └──────────────────┴─────────────────────────────────────────────────────────────┘
- [Tab] Focus | [1-8] Section | [Alt+1..6] Tabs | [q] Quit | Status: Ready
+ [s] Start  [t] Stop  [e] Shell  [d] Remove  ·  [?] Help  [Ctrl+K] Palette  [q] Quit  ·  Status: Ready
 ```
 
 ## Getting Started
@@ -68,11 +68,14 @@ docker run -it --rm \
 
 ### First Run
 
-1. Run `dockerman` - it will connect to the local Docker daemon
+1. Run `dockerman` — it will connect to the local Docker daemon
 2. Use `Tab` to switch focus between sidebar and workspace
-2. Use `1-8` or `Alt+1..8` to jump to sections
-3. Use `↑/↓` to navigate lists, `Enter` to select
-3. Press `q` to quit, `?` for context-sensitive help
+3. Use `1-8` (or `Alt+1..8`) to jump to sections
+4. Use `↑/↓` to navigate lists, `Enter` to select
+5. Press `?` for a context-sensitive help cheatsheet (current section/tab)
+6. Press `Ctrl+K` for the command palette (fuzzy search of all actions)
+7. Press `.` to expand/collapse the action bar; the footer shows primary keys for the current tab
+8. Press `q` to quit
 
 ## Features
 
@@ -142,12 +145,15 @@ docker run -it --rm \
 | `Tab` | Toggle focus (Sidebar ↔ Workspace) |
 | `1-8` | Jump to section |
 | `Alt+1..8` | Jump to section (Alt+1 = Containers) |
-| `Alt+1..7` | Switch tabs (Containers/Images/Volumes use 1–6; Compose has 7) |
-| `Tab` | Switch tabs (in workspace) |
-| `↑/↓` | Navigate lists |
+| `Alt+1..7` | Switch tabs within a section (Containers 1–6, Images 1–3, Volumes 1–2, Compose 1–7) |
+| `↑/↓` / `j/k` | Navigate lists |
 | `Enter` | Select / Run action |
+| `?` | Context-sensitive help cheatsheet (section/tab) |
+| `Ctrl+K` | Command palette (fuzzy search of all actions + key hints) |
+| `.` | Expand / collapse workspace action bar |
+| `/` | Quick-find / filter on list sections |
+| `z` | Toggle master-detail split |
 | `q` / `Esc` | Quit / Close modal / Go back |
-| `?` | Context-sensitive help |
 
 ### Container Tabs (Alt+1..6)
 
@@ -160,21 +166,27 @@ docker run -it --rm \
 | `Alt+5` | Files |
 | `Alt+6` | Diagnostics |
 
-### Common Actions
+### Common Container Actions (Details tab)
 
 | Key | Action |
 |-----|--------|
-| `Enter` | Run / Select / Inspect |
-| `i` | Inspect (modal) |
-| `l` | Logs |
-| `s` | Shell / Start |
-| `r` / `R` | Restart |
-| `p` / `P` | Pause / Unpause |
-| `d` / `d` | Remove / Stop |
-| `u` | Up (compose) |
-| `d` | Down (compose) |
-| `R` | Restart (compose) |
-| `l` | Logs (compose) |
+| `Enter` / `i` | Inspect |
+| `s` | Start |
+| `t` | Stop |
+| `R` | Restart |
+| `p` / `u` | Pause / Unpause |
+| `e` | Shell (exec) |
+| `d` | Remove |
+| `c` | Run new container |
+| `m` | Rename |
+| `C` | Commit |
+| `w` | Recreate |
+| `l` | Limits / restart policy |
+
+Context-specific keys are shown in a compact action bar (primary keys + `[.] more`);
+press `.` to expand the full list. The footer also surfaces 2–4 primary keys for
+the current tab. Everything remains searchable in the command palette (`Ctrl+K`).
+Press `?` for a full section/tab cheatsheet.
 
 ## Configuration
 

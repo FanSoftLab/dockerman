@@ -32,6 +32,9 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				// The palette is pure UI, so it still works without a daemon.
 				m.togglePalette()
 				return m, nil
+			case "?":
+				m.openHelp()
+				return m, nil
 			}
 		}
 		return m, nil
@@ -249,6 +252,13 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if msg.String() == "ctrl+k" {
 			if m.activeModal == domain.ModalNone {
 				m.togglePalette()
+			}
+			return m, nil
+		}
+		if msg.String() == "?" {
+			// Context-sensitive cheatsheet for the current section/tab.
+			if m.activeModal == domain.ModalNone {
+				m.openHelp()
 			}
 			return m, nil
 		}
@@ -530,6 +540,17 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					m.notifyInfo("Split detail panes on")
 				} else {
 					m.notifyInfo("Split detail panes off")
+				}
+			}
+
+		case ".":
+			// Expand / collapse the workspace action bar (primary vs full).
+			if m.activeModal == domain.ModalNone {
+				m.actionBarExpanded = !m.actionBarExpanded
+				if m.actionBarExpanded {
+					m.notifyInfo("Action bar expanded")
+				} else {
+					m.notifyInfo("Action bar compact")
 				}
 			}
 

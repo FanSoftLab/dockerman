@@ -81,6 +81,8 @@ func (m *Model) renderActiveModal() string {
 		return m.modalView.RenderContexts(m.contexts, m.contextSel, m.termWidth, m.termHeight)
 	case domain.ModalCleanupPolicy:
 		return m.modalView.RenderCleanupPolicy(m.cleanupPolicies, m.cleanupPolicySel, m.diskUsage, m.termWidth, m.termHeight)
+	case domain.ModalHelp:
+		return m.modalView.RenderHelp(m.inspectTitle, &m.inspectViewport, m.termWidth, m.termHeight)
 	}
 	return ""
 }

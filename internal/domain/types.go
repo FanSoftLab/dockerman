@@ -306,6 +306,7 @@ const (
 	ModalAlerts
 	ModalCleanupPolicy
 	ModalContexts
+	ModalHelp
 )
 
 type ActionType int

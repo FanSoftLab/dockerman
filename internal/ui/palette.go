@@ -31,7 +31,7 @@ func (m *Model) togglePalette() {
 		return
 	}
 	ti := textinput.New()
-	ti.Placeholder = "Type a command…"
+	ti.Placeholder = "Type a command or key hint… (Esc/? to close)"
 	ti.Focus()
 	ti.Width = paletteBoxWidth - 6
 	m.palette.input = ti
@@ -44,7 +44,7 @@ func (m *Model) togglePalette() {
 // handlePaletteKey routes a key while the palette is open.
 func (m *Model) handlePaletteKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	switch msg.String() {
-	case "esc", "ctrl+k":
+	case "esc", "ctrl+k", "?":
 		m.palette.open = false
 		return m, nil
 	case "up", "k":

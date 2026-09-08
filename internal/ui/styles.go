@@ -21,20 +21,26 @@ const (
 	ColorBorder           = lipgloss.Color("#2A2E38")
 	ColorAccentSoft       = lipgloss.Color("#1F1A2E")
 	ColorSelectedBg       = lipgloss.Color("#252038")
-	ColorModalBg          = lipgloss.Color("#14151C")
-	ColorModalDangerBg    = lipgloss.Color("#1F1516")
+	// Modal surface sits slightly above the canvas — elevated, not a heavy panel.
+	ColorModalBg          = lipgloss.Color("#161822")
+	ColorModalDangerBg    = lipgloss.Color("#1C1416")
+	ColorModalBorder      = lipgloss.Color("#3A3F52")
 	ColorButtonBg         = lipgloss.Color("#1A1C26")
 	ColorButtonActiveBg   = lipgloss.Color("#8B6DF0")
 	ColorButtonText       = lipgloss.Color("#C9CEDC")
 	ColorButtonActiveText = lipgloss.Color("#0E0B14")
-	ColorKeyChipBg        = lipgloss.Color("#1F1A2E")
-	ColorKeyChipFg        = lipgloss.Color("#C4B5FD")
-	ColorModalTitle       = lipgloss.Color("#C4B5FD")
+	ColorKeyChipBg        = lipgloss.Color("#1A1830")
+	ColorKeyChipFg        = lipgloss.Color("#B8A9F0")
+	ColorModalTitle       = lipgloss.Color("#D4CCF7")
 	ColorAlertBg          = lipgloss.Color("#2A1515")
 	ColorAlertFg          = lipgloss.Color("#F0A0A0")
 	ColorProgressTrack    = lipgloss.Color("#2A2E38")
 	ColorProgressFill     = lipgloss.Color("#8B6DF0")
 	ColorDangerTitle      = lipgloss.Color("#F07178")
+
+	// Scrollbar — track almost invisible, thumb readable but not loud.
+	ColorScrollbarTrack = lipgloss.Color("#2A2E3A")
+	ColorScrollbarThumb = lipgloss.Color("#6B63A8")
 
 	// Semantic status colors — restrained and desaturated (functional, not decorative).
 	ColorRunning = lipgloss.Color("#4FAE86")
@@ -48,6 +54,10 @@ const (
 	ColorLogWarn  = lipgloss.Color("#D6A241")
 	ColorLogInfo  = lipgloss.Color("#969CAE")
 	ColorLogDebug = lipgloss.Color("#6E7488")
+	// Line numbers: quieter than body text, slight surface so they read as gutter.
+	ColorLogGutterFg = lipgloss.Color("#4E5466")
+	ColorLogGutterBg = lipgloss.Color("#12131A")
+	ColorLogGutterSep = lipgloss.Color("#2A2E3A")
 	ColorSearchBg = lipgloss.Color("#3A2F12")
 	ColorSearchFg = lipgloss.Color("#E6C982")
 	ColorCursorBg = lipgloss.Color("#22323F")
@@ -103,6 +113,7 @@ type Styles struct {
 	LogInfo          lipgloss.Style
 	LogDebug         lipgloss.Style
 	LogGutter        lipgloss.Style
+	LogGutterSep     lipgloss.Style
 	LogSearchHit     lipgloss.Style
 	LogCursor        lipgloss.Style
 
@@ -201,25 +212,26 @@ func DefaultStyles() Styles {
 			Background(ColorSelectedBg).
 			Bold(true),
 
+		// Modals: soft rounded frame, muted border (not loud accent), airy padding.
 		ModalBox: lipgloss.NewStyle().
 			Border(lipgloss.RoundedBorder()).
-			BorderForeground(ColorActiveBorder).
+			BorderForeground(ColorModalBorder).
 			Background(ColorModalBg).
-			Padding(1, 2),
+			Padding(1, 3),
 
 		ModalDangerBox: lipgloss.NewStyle().
-			Border(lipgloss.DoubleBorder()).
+			Border(lipgloss.RoundedBorder()).
 			BorderForeground(ColorDanger).
 			Background(ColorModalDangerBg).
-			Padding(1, 2),
+			Padding(1, 3),
 
 		ModalTitle: lipgloss.NewStyle().
 			Foreground(ColorModalTitle).
 			Bold(true).
-			MarginBottom(1),
+			MarginBottom(0),
 
 		ModalSeparator: lipgloss.NewStyle().
-			Foreground(ColorBorder),
+			Foreground(ColorModalBorder),
 
 		LogsBox: lipgloss.NewStyle().
 			Foreground(ColorText),
@@ -237,29 +249,25 @@ func DefaultStyles() Styles {
 			Foreground(ColorButtonText).
 			Background(ColorButtonBg).
 			Padding(0, 2).
-			Border(lipgloss.RoundedBorder()).
-			BorderForeground(ColorBorder),
+			Border(lipgloss.HiddenBorder()),
 		ButtonActive: lipgloss.NewStyle().
 			Bold(true).
 			Foreground(ColorButtonActiveText).
 			Background(ColorButtonActiveBg).
 			Padding(0, 2).
-			Border(lipgloss.RoundedBorder()).
-			BorderForeground(ColorButtonActiveBg),
+			Border(lipgloss.HiddenBorder()),
 		ButtonDanger: lipgloss.NewStyle().
 			Bold(true).
 			Foreground(lipgloss.Color("#0E0B14")).
 			Background(ColorDanger).
 			Padding(0, 2).
-			Border(lipgloss.RoundedBorder()).
-			BorderForeground(ColorDanger),
+			Border(lipgloss.HiddenBorder()),
 
 		KeyHint: lipgloss.NewStyle().
 			Foreground(ColorMuted),
 		KeyChip: lipgloss.NewStyle().
 			Foreground(ColorKeyChipFg).
 			Background(ColorKeyChipBg).
-			Bold(true).
 			Padding(0, 1),
 		ActionsLabel: lipgloss.NewStyle().
 			Foreground(ColorFieldKey).
@@ -271,12 +279,20 @@ func DefaultStyles() Styles {
 		FileRegular: lipgloss.NewStyle().
 			Foreground(ColorText),
 
-		LogTime:      lipgloss.NewStyle().Foreground(ColorLogTime),
-		LogError:     lipgloss.NewStyle().Foreground(ColorLogError),
-		LogWarn:      lipgloss.NewStyle().Foreground(ColorLogWarn),
-		LogInfo:      lipgloss.NewStyle().Foreground(ColorLogInfo),
-		LogDebug:     lipgloss.NewStyle().Foreground(ColorLogDebug),
-		LogGutter:    lipgloss.NewStyle().Foreground(ColorMuted).Width(6).Align(lipgloss.Right),
+		LogTime:  lipgloss.NewStyle().Foreground(ColorLogTime),
+		LogError: lipgloss.NewStyle().Foreground(ColorLogError),
+		LogWarn:  lipgloss.NewStyle().Foreground(ColorLogWarn),
+		LogInfo:  lipgloss.NewStyle().Foreground(ColorLogInfo),
+		LogDebug: lipgloss.NewStyle().Foreground(ColorLogDebug),
+		// Quiet gutter: dim numbers on a slightly darker strip, right-aligned.
+		LogGutter: lipgloss.NewStyle().
+			Foreground(ColorLogGutterFg).
+			Background(ColorLogGutterBg).
+			Width(6).
+			Align(lipgloss.Right),
+		LogGutterSep: lipgloss.NewStyle().
+			Foreground(ColorLogGutterSep).
+			Background(ColorLogGutterBg),
 		LogSearchHit: lipgloss.NewStyle().Foreground(ColorSearchFg).Background(ColorSearchBg),
 		LogCursor:    lipgloss.NewStyle().Foreground(ColorCursorFg).Background(ColorCursorBg),
 

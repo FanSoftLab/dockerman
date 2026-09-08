@@ -228,6 +228,9 @@ type ModalState struct {
 	opTotal              int
 	opDone               int
 	opSpinner            spinner.Model
+	// actionBarExpanded shows the full action bar instead of the compact
+	// primary-keys row. Toggled with '.' while the workspace has focus.
+	actionBarExpanded bool
 	// Pending view operation type for Dockerfile/Compose file
 	pendingViewOp        string // "dockerfile" or "compose"
 	runForm              domain.RunContainerForm

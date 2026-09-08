@@ -16,16 +16,15 @@ type ScrollbarStyles struct {
 }
 
 // DefaultScrollbarStyles returns default scrollbar styles using theme colors.
-// Track is a subtle muted vertical line; thumb is a solid accent block that
-// stands out without dominating the content.
+// Track is a faint hairline; thumb is a solid block that reads clearly without
+// painting a background (background + block glyph often doubles cell width).
 func DefaultScrollbarStyles(s Styles) ScrollbarStyles {
 	return ScrollbarStyles{
 		Track: lipgloss.NewStyle().
-			Foreground(s.MutedText.GetForeground()).
+			Foreground(ColorScrollbarTrack).
 			Width(1),
 		Thumb: lipgloss.NewStyle().
-			Foreground(ColorActiveBorder).
-			Background(ColorActiveBorder).
+			Foreground(ColorScrollbarThumb).
 			Width(1),
 	}
 }
@@ -89,8 +88,10 @@ func renderBar(styles ScrollbarStyles, total, visible, offset int) string {
 			sb.WriteByte('\n')
 		}
 		if i >= thumbPos && i < thumbPos+thumbSize {
+			// Solid block — foreground only (no background) to keep width = 1.
 			sb.WriteString(styles.Thumb.Render("█"))
 		} else {
+			// Light track so the bar is visible without competing with content.
 			sb.WriteString(styles.Track.Render("│"))
 		}
 	}
@@ -116,12 +117,29 @@ func (s *Scrollbar) ScrollbarView() string {
 // ScrollbarViewWithGap returns viewport + scrollbar with customizable gap.
 // When the scrollbar is not needed the viewport is returned unchanged so the
 // layout never jumps when content becomes short enough to fit.
+//
+// Heights are equalized: if the viewport view has fewer visual lines than the
+// scrollbar track (or vice versa after style expansion), empty rows are padded
+// so JoinHorizontal does not stretch or clip unevenly — a common source of
+// "broken" scrollbars next to log panes.
 func (s *Scrollbar) ScrollbarViewWithGap(gap string) string {
 	vpView := s.vp.View()
 	sbView := s.View()
 	if sbView == "" {
 		return vpView
 	}
+	vpLines := strings.Split(vpView, "\n")
+	sbLines := strings.Split(sbView, "\n")
+	// Prefer scrollbar height (matches vp.Height); pad viewport if short.
+	for len(vpLines) < len(sbLines) {
+		vpLines = append(vpLines, "")
+	}
+	// If viewport somehow grew taller, extend the track with empty track cells.
+	for len(sbLines) < len(vpLines) {
+		sbLines = append(sbLines, s.styles.Track.Render("│"))
+	}
+	vpView = strings.Join(vpLines, "\n")
+	sbView = strings.Join(sbLines, "\n")
 	return lipgloss.JoinHorizontal(lipgloss.Top, vpView, gap, sbView)
 }
 
@@ -138,7 +156,15 @@ func JoinWithScrollbar(content, bar, gap string) string {
 	if bar == "" {
 		return content
 	}
-	return lipgloss.JoinHorizontal(lipgloss.Top, content, gap, bar)
+	cLines := strings.Split(content, "\n")
+	bLines := strings.Split(bar, "\n")
+	for len(cLines) < len(bLines) {
+		cLines = append(cLines, "")
+	}
+	for len(bLines) < len(cLines) {
+		bLines = append(bLines, " ")
+	}
+	return lipgloss.JoinHorizontal(lipgloss.Top, strings.Join(cLines, "\n"), gap, strings.Join(bLines, "\n"))
 }
 
 // max returns the larger of two integers.

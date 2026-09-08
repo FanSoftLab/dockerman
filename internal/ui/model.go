@@ -142,10 +142,11 @@ func NewModel() *Model {
 			orphanSelected: make(map[int]bool),
 		},
 		ModalState: ModalState{
-			runForm:       domain.RunContainerForm{ImageName: "", ContainerName: "", PortBindings: "8080:80"},
-			createNetForm: domain.CreateNetworkForm{Name: "my_network", Driver: "bridge"},
-			createVolForm: domain.CreateVolumeForm{Name: "my_volume", Driver: "local"},
-			opSpinner:     newOpSpinner(),
+			runForm:           domain.RunContainerForm{ImageName: "", ContainerName: "", PortBindings: "8080:80"},
+			createNetForm:     domain.CreateNetworkForm{Name: "my_network", Driver: "bridge"},
+			createVolForm:     domain.CreateVolumeForm{Name: "my_volume", Driver: "local"},
+			opSpinner:         newOpSpinner(),
+			actionBarExpanded: true, // full action bar by default; '.' collapses
 		},
 		ComposeState: ComposeState{
 			composeLogFollow:  true,
@@ -777,7 +778,7 @@ func (m *Model) handleMouseMsg(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 	if msg.Button != tea.MouseButtonLeft {
 		const wheelStep = 3
 		switch {
-		case m.activeModal == domain.ModalInspect || m.activeModal == domain.ModalViewFile:
+		case m.activeModal == domain.ModalInspect || m.activeModal == domain.ModalViewFile || m.activeModal == domain.ModalHelp:
 			m.inspectViewport, _ = m.inspectViewport.Update(msg)
 		case m.currentSection == domain.SectionContainers && m.currentTab == domain.TabLogs:
 			m.currentFocus = domain.FocusWorkspace
@@ -2648,25 +2649,25 @@ func (m *Model) renderLogLines() string {
 		curMatch = m.logSearchMatches[m.logSearchIdx]
 	}
 	for i, line := range m.logView {
-		gutter := fmt.Sprintf("%5d ", i+1)
+		// Quiet gutter: right-aligned number + thin separator so it reads as a
+		// line index, not as part of the log payload.
+		num := fmt.Sprintf("%5d", i+1)
+		gutterPlain := num + "│"
 		if i < len(m.logViewDim) && m.logViewDim[i] {
 			// Non-matching context line: dim the whole row so matches pop.
-			b.WriteString(m.styles.MutedText.Render(gutter + line))
+			b.WriteString(m.styles.MutedText.Render(gutterPlain + " " + line))
 			b.WriteString("\n")
 			continue
 		}
-		full := gutter + colorizeLogLine(line, m.styles)
+		styledGutter := m.styles.LogGutter.Render(num) + m.styles.LogGutterSep.Render("│") + " "
 		switch {
-		case i == curMatch:
-			// Active match: brightest highlight.
-			b.WriteString(m.styles.LogSearchHit.Render(full))
-		case matched[i]:
-			// Any other search match: whole-line highlight so it stands out.
-			b.WriteString(m.styles.LogSearchHit.Render(full))
+		case i == curMatch || matched[i]:
+			// Search hit: highlight number + text together so the match is clear.
+			b.WriteString(m.styles.LogSearchHit.Render(gutterPlain + " " + line))
 		case i == m.logCursorLine:
-			b.WriteString(m.styles.LogCursor.Render(full))
+			b.WriteString(m.styles.LogCursor.Render(gutterPlain + " " + line))
 		default:
-			b.WriteString(m.styles.LogGutter.Render(gutter))
+			b.WriteString(styledGutter)
 			if m.logSearchQuery != "" {
 				b.WriteString(m.renderLogLineWithSearch(line, m.logSearchQuery))
 			} else {
@@ -3446,38 +3447,16 @@ func (m *Model) workspaceContentRows() int {
 }
 
 // workspaceContextMenu returns the action hints for the current section/tab.
+// By default a compact primary-keys row is shown; press '.' to expand the full
+// bar. Compose/System keep their specialized menus when expanded.
 func (m *Model) workspaceContextMenu() string {
-	switch m.currentSection {
-	case domain.SectionContainers:
-		return m.renderContainerContextMenu()
-	case domain.SectionImages:
-		return styleActionBar(m.styles, 
-			"Actions: [i] Inspect | [l] Layers | [u] Update | [t] Tag | [p] Pull | [P] Push | [S] Search\n" +
-				"         [s] Save | [d] Remove | [X] Dangling | [Z] Unused | [Enter] Run\n" +
-				"         Tabs: [D]/[alt+1] Details   [h]/[alt+2] History   [c]/[alt+3] Containers")
-	case domain.SectionNetworks:
-		return styleActionBar(m.styles, "Actions: [c] Create | [d] Remove | [i] Inspect | [t] Connectivity Test")
-	case domain.SectionVolumes:
-		if m.volumeTab == domain.VolumeTabFiles {
-			return styleActionBar(m.styles, 
-				"Files: [up/down PgUp/PgDn Home/End] navigate | [Enter/right] open dir or view file | [backspace/left] up\n" +
-					"       [v] View | [e] Edit | [c] Copy out | [d] Download | [ctrl+r] Refresh | [alt+1] back to Details")
-		}
-		return styleActionBar(m.styles, 
-			"Actions: [c] Create | [d] Remove | [i] Inspect | [o] Orphan Volumes\n" +
-				"         [B] Backup | [Z] Restore | [X] Export | [b] Browse files\n" +
-				"         Tabs: [alt+1] Details  [alt+2] Files")
-	case domain.SectionCompose:
+	if m.currentSection == domain.SectionCompose && m.actionBarExpanded {
 		return m.composeContextMenu()
-	case domain.SectionSystem:
-		return m.systemContextMenu()
-	case domain.SectionDiagnostics:
-		return styleActionBar(m.styles, "Tabs: [alt+1] Alerts  [alt+2] History  [alt+3] Storage  [alt+4] Actions\n" +
-			"Actions: [↑/↓] Select  [Enter] Run  [r/g] Report  [i] View report")
-	case domain.SectionEvents:
-		return styleActionBar(m.styles, "Actions: [space] Pause/Resume | [c] Clear | [f] Filter")
 	}
-	return ""
+	if m.currentSection == domain.SectionSystem {
+		return m.systemContextMenu()
+	}
+	return m.renderWorkspaceActionBar()
 }
 
 // workspaceBody renders the body of the current section.
@@ -3604,8 +3583,20 @@ func (m *Model) renderContainersSection() string {
 			if logW < 20 {
 				logW = 20
 			}
+			// Apply size first, then re-bind content so TotalLineCount matches
+			// the current width (viewport wrapping depends on Width). Preserve
+			// YOffset so resizing does not jump the user's place in the log.
+			prevOff := m.logsViewport.YOffset
 			m.logsViewport.Width = logW
 			m.logsViewport.Height = logH
+			if m.activeLogs != "" || len(m.logView) > 0 {
+				m.logsViewport.SetContent(m.renderLogLines())
+				if m.logFollow && !m.logInitialLoad {
+					m.logsViewport.GotoBottom()
+				} else {
+					m.logsViewport.SetYOffset(prevOff)
+				}
+			}
 			// Scrollbar tracks logsViewport (the real scroll owner), not the
 			// outer workspace viewport — otherwise the thumb never moves.
 			logSb := NewScrollbar(&m.logsViewport, DefaultScrollbarStyles(m.styles))
@@ -4040,17 +4031,20 @@ type footerCacheKey struct {
 	// filter carries the active quick-find query ("" when none) so the footer
 	// chip repaints when filtering starts/stops/updates.
 	filter string
+	// contextKeys is the dynamic primary-key strip for the current section/tab.
+	contextKeys string
 }
 
 func (m *Model) renderFooter() string {
 	key := footerCacheKey{
-		status:    m.statusNotification,
-		opRunning: m.opRunning,
-		opLabel:   m.opLabel,
-		opTotal:   m.opTotal,
-		opDone:    m.opDone,
-		width:     m.termWidth,
-		filter:    m.listFilterLabel(),
+		status:      m.statusNotification,
+		opRunning:   m.opRunning,
+		opLabel:     m.opLabel,
+		opTotal:     m.opTotal,
+		opDone:      m.opDone,
+		width:       m.termWidth,
+		filter:      m.listFilterLabel(),
+		contextKeys: m.primaryFooterKeys(),
 	}
 	key.alertsGen = m.alertsGen
 	if m.opRunning {
@@ -4103,7 +4097,11 @@ func (m *Model) buildFooter(key footerCacheKey) string {
 	if status == "" {
 		status = "Ready"
 	}
-	shortcuts := "[Tab] Focus  [1-8] Section  [Alt+1..6] Tabs  [q] Quit"
+	// Global chrome + dynamic primary keys for the current section/tab.
+	shortcuts := "[?] Help  [Ctrl+K] Palette  [q] Quit"
+	if key.contextKeys != "" {
+		shortcuts = key.contextKeys + "  ·  " + shortcuts
+	}
 	chip := ""
 	if key.filter != "" {
 		chip = fmt.Sprintf("  ·  Filter: /%s", key.filter)

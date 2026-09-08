@@ -214,15 +214,26 @@ func (m *Model) renderComposeLogs(wsWidth, mainHeight int) string {
 	}
 
 	vp := &m.composeInspectViewport
-	vp.Width = wsWidth
+	prevOff := vp.YOffset
+	// Reserve 2 cols for gap + scrollbar so the bar does not push content.
+	logW := wsWidth - 2
+	if logW < 20 {
+		logW = 20
+	}
+	vp.Width = logW
 	vp.Height = mainHeight - 8 // Leave room for status line
 	if vp.Height < 3 {
 		vp.Height = 3
 	}
 
-	// Render log lines with gutter and colors
+	// Render log lines with gutter and colors (width-aware wrapping).
 	content := m.renderComposeLogLines()
 	vp.SetContent(content)
+	if m.composeLogFollow {
+		vp.GotoBottom()
+	} else {
+		vp.SetYOffset(prevOff)
+	}
 
 	follow := m.styles.MutedText.Render("follow:off")
 	if m.composeLogFollow {

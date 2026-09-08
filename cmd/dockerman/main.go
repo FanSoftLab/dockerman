@@ -1,6 +1,6 @@
 // Command dockerman is a terminal UI for managing Docker containers, images,
 // volumes, networks and compose stacks on the local daemon. Run it inside a
-// TTY; press q to quit, ? for context help.
+// TTY; press q to quit, ? for context help, Ctrl+K for the command palette.
 package main
 
 import (
