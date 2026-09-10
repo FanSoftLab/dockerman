@@ -129,12 +129,10 @@ func DefaultStyles() Styles {
 	return Styles{
 		Header: lipgloss.NewStyle().
 			Foreground(ColorText).
-			Background(ColorBgDark).
 			Padding(0, 1),
 
 		Footer: lipgloss.NewStyle().
 			Foreground(ColorMuted).
-			Background(ColorBgDark).
 			Padding(0, 1),
 
 		Progress: lipgloss.NewStyle().
@@ -199,7 +197,7 @@ func DefaultStyles() Styles {
 			Padding(0, 1),
 
 		TableHeader: lipgloss.NewStyle().
-			Foreground(ColorFieldKey).
+			Foreground(ColorAccent).
 			Border(lipgloss.NormalBorder(), false, false, true, false).
 			BorderForeground(ColorBorder).
 			Bold(true),

@@ -60,6 +60,11 @@ func (m *Model) renderSplitWorkspace(layout Layout, wsWidth, mainHeight int) str
 	}
 
 	m.tableView.SetDimensions(listContentW, panesHeight)
+	if st := m.sortStateFor(m.currentSection); st != nil {
+		m.tableView.SetSort(st.Column, st.Asc)
+	} else {
+		m.tableView.SetSort(-1, true)
+	}
 
 	listContent := m.renderSplitListTable(listContentW)
 	detailContent := m.renderSplitDetail(detailContentW)

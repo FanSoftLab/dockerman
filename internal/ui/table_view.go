@@ -17,15 +17,26 @@ type TableView struct {
 	width  int
 	height int
 	styles Styles
+	// sortCol is the zero-based column currently sorted; -1 means none.
+	// sortAsc controls the direction glyph shown in the header.
+	sortCol int
+	sortAsc bool
 }
 
 func NewTableView(styles Styles) *TableView {
-	return &TableView{styles: styles}
+	return &TableView{styles: styles, sortCol: -1, sortAsc: true}
 }
 
 func (t *TableView) SetDimensions(width, height int) {
 	t.width = width
 	t.height = height
+}
+
+// SetSort configures the active sort column and direction so table headers
+// can show a clear ↑/↓ glyph next to the sorted field.
+func (t *TableView) SetSort(col int, asc bool) {
+	t.sortCol = col
+	t.sortAsc = asc
 }
 
 // row renders a data row padded to the full table width so both the selection
@@ -58,6 +69,18 @@ func (t *TableView) header(s string) string {
 		return t.styles.TableHeader.Render(padLine(s, t.width))
 	}
 	return t.styles.TableHeader.Render(" " + padLine(s, bodyW))
+}
+
+// colHeader returns the display label for a column, appending a sort glyph
+// when this column is the active sort key.
+func (t *TableView) colHeader(label string, colIdx int) string {
+	if t.sortCol != colIdx {
+		return label
+	}
+	if t.sortAsc {
+		return label + " ↑"
+	}
+	return label + " ↓"
 }
 
 // calculateScrollOffset keeps the selected row visible with a comfortable
@@ -139,17 +162,17 @@ func (t *TableView) RenderContainers(containers []domain.ContainerItem, selected
 	idW, nameW, imgW, stateW, portsW, ipW := cols[0], cols[1], cols[2], cols[3], cols[4], cols[5]
 
 	var hdr strings.Builder
-	padWrite(&hdr, "CONTAINER ID", idW)
+	padWrite(&hdr, t.colHeader("CONTAINER ID", 0), idW)
 	writeGap(&hdr)
-	padWrite(&hdr, "NAME", nameW)
+	padWrite(&hdr, t.colHeader("NAME", 1), nameW)
 	writeGap(&hdr)
-	padWrite(&hdr, "IMAGE", imgW)
+	padWrite(&hdr, t.colHeader("IMAGE", 2), imgW)
 	writeGap(&hdr)
-	padWrite(&hdr, "STATE", stateW)
+	padWrite(&hdr, t.colHeader("STATE", 3), stateW)
 	writeGap(&hdr)
-	padWrite(&hdr, "PORTS", portsW)
+	padWrite(&hdr, t.colHeader("PORTS", 4), portsW)
 	writeGap(&hdr)
-	padWrite(&hdr, "IP ADDRESS", ipW)
+	padWrite(&hdr, t.colHeader("IP ADDRESS", 5), ipW)
 	b.WriteString(t.header(hdr.String()))
 	b.WriteByte('\n')
 
@@ -327,13 +350,13 @@ func (t *TableView) RenderImages(images []domain.ImageItem, selectedIdx int) str
 	idW, tagW, sizeW, createdW := cols[0], cols[1], cols[2], cols[3]
 
 	var hdr strings.Builder
-	padWrite(&hdr, "IMAGE ID", idW)
+	padWrite(&hdr, t.colHeader("IMAGE ID", 0), idW)
 	writeGap(&hdr)
-	padWrite(&hdr, "TAG", tagW)
+	padWrite(&hdr, t.colHeader("TAG", 1), tagW)
 	writeGap(&hdr)
-	padWriteRight(&hdr, "SIZE", sizeW)
+	padWriteRight(&hdr, t.colHeader("SIZE", 2), sizeW)
 	writeGap(&hdr)
-	padWrite(&hdr, "CREATED AT", createdW)
+	padWrite(&hdr, t.colHeader("CREATED AT", 3), createdW)
 	b.WriteString(t.header(hdr.String()))
 	b.WriteByte('\n')
 
@@ -382,17 +405,17 @@ func (t *TableView) RenderNetworks(networks []domain.NetworkItem, selectedIdx in
 	idW, nameW, drvW, scopeW, subnetW, gwW := cols[0], cols[1], cols[2], cols[3], cols[4], cols[5]
 
 	var hdr strings.Builder
-	padWrite(&hdr, "NETWORK ID", idW)
+	padWrite(&hdr, t.colHeader("NETWORK ID", 0), idW)
 	writeGap(&hdr)
-	padWrite(&hdr, "NAME", nameW)
+	padWrite(&hdr, t.colHeader("NAME", 1), nameW)
 	writeGap(&hdr)
-	padWrite(&hdr, "DRIVER", drvW)
+	padWrite(&hdr, t.colHeader("DRIVER", 2), drvW)
 	writeGap(&hdr)
-	padWrite(&hdr, "SCOPE", scopeW)
+	padWrite(&hdr, t.colHeader("SCOPE", 3), scopeW)
 	writeGap(&hdr)
-	padWrite(&hdr, "SUBNET", subnetW)
+	padWrite(&hdr, t.colHeader("SUBNET", 4), subnetW)
 	writeGap(&hdr)
-	padWrite(&hdr, "GATEWAY", gwW)
+	padWrite(&hdr, t.colHeader("GATEWAY", 5), gwW)
 	b.WriteString(t.header(hdr.String()))
 	b.WriteByte('\n')
 
@@ -445,15 +468,15 @@ func (t *TableView) RenderVolumes(volumes []domain.VolumeItem, selectedIdx int) 
 	nameW, drvW, sizeW, usedW, mountW := cols[0], cols[1], cols[2], cols[3], cols[4]
 
 	var hdr strings.Builder
-	padWrite(&hdr, "VOLUME NAME", nameW)
+	padWrite(&hdr, t.colHeader("VOLUME NAME", 0), nameW)
 	writeGap(&hdr)
-	padWrite(&hdr, "DRIVER", drvW)
+	padWrite(&hdr, t.colHeader("DRIVER", 1), drvW)
 	writeGap(&hdr)
-	padWriteRight(&hdr, "SIZE", sizeW)
+	padWriteRight(&hdr, t.colHeader("SIZE", 2), sizeW)
 	writeGap(&hdr)
-	padWrite(&hdr, "USED BY", usedW)
+	padWrite(&hdr, t.colHeader("USED BY", 3), usedW)
 	writeGap(&hdr)
-	padWrite(&hdr, "MOUNT POINT", mountW)
+	padWrite(&hdr, t.colHeader("MOUNT POINT", 4), mountW)
 	b.WriteString(t.header(hdr.String()))
 	b.WriteByte('\n')
 
@@ -504,11 +527,11 @@ func (t *TableView) RenderCompose(stacks []domain.ComposeStackItem, selectedIdx 
 	nameW, countsW, contW := cols[0], cols[1], cols[2]
 
 	var hdr strings.Builder
-	padWrite(&hdr, "STACK NAME", nameW)
+	padWrite(&hdr, t.colHeader("STACK NAME", 0), nameW)
 	writeGap(&hdr)
-	padWrite(&hdr, "RUNNING/TOTAL", countsW)
+	padWrite(&hdr, t.colHeader("RUNNING/TOTAL", 1), countsW)
 	writeGap(&hdr)
-	padWrite(&hdr, "CONTAINERS", contW)
+	padWrite(&hdr, t.colHeader("CONTAINERS", 2), contW)
 	b.WriteString(t.header(hdr.String()))
 	b.WriteByte('\n')
 

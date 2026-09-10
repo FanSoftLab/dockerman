@@ -2975,6 +2975,43 @@ func (m *Model) toggleSortDir(sec domain.Section) {
 	}
 }
 
+// cycleSortColumn advances the active sort column for the current section
+// (wrapping around). Direction stays the same; use [r] to flip Asc/Desc.
+func (m *Model) cycleSortColumn(sec domain.Section) {
+	names := tableColumnNames[sec]
+	if len(names) == 0 {
+		return
+	}
+	st := m.sortStateFor(sec)
+	if st == nil {
+		return
+	}
+	st.Column = (st.Column + 1) % len(names)
+	m.applySort(sec)
+	m.statusNotification = fmt.Sprintf("Sort by %s %s", names[st.Column], map[bool]string{true: "↑", false: "↓"}[st.Asc])
+}
+
+// setSortColumn sets the sort column for a section. Clicking the same column
+// again toggles direction (standard table UX).
+func (m *Model) setSortColumn(sec domain.Section, col int) {
+	names := tableColumnNames[sec]
+	if col < 0 || col >= len(names) {
+		return
+	}
+	st := m.sortStateFor(sec)
+	if st == nil {
+		return
+	}
+	if st.Column == col {
+		st.Asc = !st.Asc
+	} else {
+		st.Column = col
+		st.Asc = true
+	}
+	m.applySort(sec)
+	m.statusNotification = fmt.Sprintf("Sort by %s %s", names[st.Column], map[bool]string{true: "↑", false: "↓"}[st.Asc])
+}
+
 // tableColumnNames provides human-readable names for each sort column, aligned
 // by index with the table renderers.
 var tableColumnNames = map[domain.Section][]string{
@@ -3284,9 +3321,15 @@ func (m *Model) renderHeader() string {
 		}
 	}
 
-	title := m.styles.Header.Width(m.termWidth - 2).Render(fmt.Sprintf("%s%s%s%s%s%s%s",
-		headLabel, host, midLabel, engine, tailLabel, connStatus,
-		m.styles.AccentText.Render(actPrefix+activeName)))
+	// Subtle separators keep the chrome readable without a solid background bar.
+	sep := m.styles.MutedText.Render(" | ")
+	title := m.styles.Header.Width(m.termWidth - 2).Render(
+		m.styles.AccentText.Render("DOCKERMAN "+domain.AppVersion) +
+			sep + m.styles.MutedText.Render("Host: ") + host +
+			sep + m.styles.MutedText.Render("Engine: ") + engine +
+			sep + connStatus +
+			m.styles.AccentText.Render(actPrefix+activeName),
+	)
 
 	return title
 }
@@ -3377,6 +3420,11 @@ func (m *Model) renderWorkspace() string {
 		tableW = 10
 	}
 	m.tableView.SetDimensions(tableW, tableH)
+	if st := m.sortStateFor(m.currentSection); st != nil {
+		m.tableView.SetSort(st.Column, st.Asc)
+	} else {
+		m.tableView.SetSort(-1, true)
+	}
 
 	body := m.workspaceBody()
 
@@ -4012,7 +4060,8 @@ func (m *Model) sortIndicator() string {
 	if st.Asc {
 		dir = "↑"
 	}
-	return fmt.Sprintf(" | Sort: %s %s", colName, dir)
+	// Compact, high-contrast chip so sort state is glanceable without clutter.
+	return m.styles.KeyChip.Render(fmt.Sprintf("Sort:%s %s", colName, dir))
 }
 
 // footerCacheKey captures every input renderFooter depends on.
@@ -4102,21 +4151,24 @@ func (m *Model) buildFooter(key footerCacheKey) string {
 	if key.contextKeys != "" {
 		shortcuts = key.contextKeys + "  ·  " + shortcuts
 	}
-	chip := ""
+	filterChip := ""
 	if key.filter != "" {
-		chip = fmt.Sprintf("  ·  Filter: /%s", key.filter)
+		filterChip = "  " + m.styles.KeyChip.Render("Filter:/"+key.filter)
 	}
 	sortInd := m.sortIndicator()
+	if sortInd != "" {
+		sortInd = "  " + sortInd
+	}
 	styledKeys := styleKeyHints(m.styles, shortcuts)
-	prefixW := lipgloss.Width(styledKeys) + lipgloss.Width(sortInd) + lipgloss.Width("  ·  Status: ")
-	budget := key.width - 4 - prefixW - lipgloss.Width(chip)
+	prefixW := lipgloss.Width(styledKeys) + lipgloss.Width(sortInd) + lipgloss.Width(filterChip) + lipgloss.Width("  ·  Status: ")
+	budget := key.width - 4 - prefixW
 	if budget < 12 {
 		budget = 12
 	}
-	status = truncateString(singleLineStatus(status)+chip, budget)
+	status = truncateString(singleLineStatus(status), budget)
 	statusStyled := m.styles.MutedText.Render("  ·  Status: ") + m.styles.FieldValue.Render(status)
 
-	footer := m.styles.Footer.Width(key.width).Render(styledKeys + sortInd + statusStyled)
+	footer := m.styles.Footer.Width(key.width).Render(styledKeys + sortInd + filterChip + statusStyled)
 	if banner := m.alertBanner(); banner != "" {
 		return banner + "\n" + footer
 	}

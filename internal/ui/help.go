@@ -55,6 +55,12 @@ func (m *Model) helpContent() string {
 	b.WriteString("  [.]            Expand / collapse action bar\n")
 	b.WriteString("  [q] / [Esc]    Quit / close modal\n")
 	b.WriteString("\n")
+	b.WriteString("SORTING & FILTERING (list tables)\n")
+	b.WriteString("  [S]            Cycle sort column (ID → Name → Image → …)\n")
+	b.WriteString("  [r]            Toggle sort direction (↑ ascending / ↓ descending)\n")
+	b.WriteString("  [/]            Fuzzy filter; type to narrow the list, Esc to clear\n")
+	b.WriteString("  Active column shows ↑/↓ in the table header and a chip in the footer.\n")
+	b.WriteString("\n")
 
 	switch m.currentSection {
 	case domain.SectionContainers:
@@ -67,6 +73,7 @@ func (m *Model) helpContent() string {
 		b.WriteString("NETWORKS\n")
 		b.WriteString("  [c]  Create   [d]  Remove   [i]  Inspect   [t]  Connectivity test\n")
 		b.WriteString("  [Enter] Inspect selected network\n")
+		b.WriteString("  [S] Sort column   [r] Sort direction   [/] Filter\n")
 	case domain.SectionCompose:
 		b.WriteString(m.helpCompose())
 	case domain.SectionSystem:
@@ -98,6 +105,7 @@ func (m *Model) helpContainers() string {
 		b.WriteString("  [e] Shell     [d] Remove    [i] Inspect   [c] Run new\n")
 		b.WriteString("  [o] Select    [m] Rename    [C] Commit    [w] Recreate\n")
 		b.WriteString("  [l] Limits    [y] Clone     [E] Export    [T] Connectivity  [D] Dockerfile\n")
+		b.WriteString("  [S] Sort col  [r] Sort dir  [/] Filter\n")
 	case domain.TabLogs:
 		b.WriteString("LOGS\n")
 		b.WriteString("  [f] Follow    [g] Goto line  [/] Search   [n]/[N] Next/Prev match\n")
@@ -125,8 +133,9 @@ func (m *Model) helpImages() string {
 	var b strings.Builder
 	b.WriteString("IMAGES — tabs: Details History Containers (Alt+1..3)\n\n")
 	b.WriteString("  [i] Inspect   [l] Layers    [u] Update   [t] Tag    [p] Pull\n")
-	b.WriteString("  [P] Push      [S] Search    [s] Save     [d] Remove [Enter] Run\n")
+	b.WriteString("  [P] Push      [s] Save      [d] Remove   [Enter] Run\n")
 	b.WriteString("  [X] Dangling  [Z] Unused    [h] History tab  [c] Containers tab\n")
+	b.WriteString("  [S] Sort col  [r] Sort dir  [/] Filter   (Search via Ctrl+K palette)\n")
 	return b.String()
 }
 
@@ -141,6 +150,7 @@ func (m *Model) helpVolumes() string {
 		b.WriteString("DETAILS\n")
 		b.WriteString("  [c] Create  [d] Remove  [i] Inspect  [o] Orphans\n")
 		b.WriteString("  [B] Backup  [Z] Restore  [X] Export   [b] Browse files\n")
+		b.WriteString("  [S] Sort column  [r] Sort direction  [/] Filter\n")
 	}
 	return b.String()
 }
@@ -151,6 +161,7 @@ func (m *Model) helpCompose() string {
 	b.WriteString("  [u] Up     [d] Down    [R] Restart   [s] Scale   [l] Logs\n")
 	b.WriteString("  [v] Services modal   [p] Pull   [b] Build   [w] Recreate   [U] Update\n")
 	b.WriteString("  [W] Watch  [Enter] Inspect stack\n")
+	b.WriteString("  [S] Sort column  [r] Sort direction  [/] Filter\n")
 	return b.String()
 }
 
@@ -201,13 +212,15 @@ func (m *Model) actionBarLines() (compact, full string) {
 	case domain.SectionContainers:
 		return m.containerActionBars()
 	case domain.SectionImages:
-		full = "Actions: [i] Inspect | [l] Layers | [u] Update | [t] Tag | [p] Pull | [P] Push | [S] Search\n" +
+		full = "Actions: [i] Inspect | [l] Layers | [u] Update | [t] Tag | [p] Pull | [P] Push\n" +
 			"         [s] Save | [d] Remove | [X] Dangling | [Z] Unused | [Enter] Run\n" +
+			"         Sort: [S] column | [r] direction | [/] filter   Search: Ctrl+K palette\n" +
 			"         Tabs: [D]/[alt+1] Details   [h]/[alt+2] History   [c]/[alt+3] Containers"
-		compact = "Actions: [p] Pull | [d] Remove | [i] Inspect | [Enter] Run | [.] more"
+		compact = "Actions: [p] Pull | [d] Remove | [i] Inspect | [S] Sort | [.] more"
 		return compact, full
 	case domain.SectionNetworks:
-		full = "Actions: [c] Create | [d] Remove | [i] Inspect | [t] Connectivity Test"
+		full = "Actions: [c] Create | [d] Remove | [i] Inspect | [t] Connectivity Test\n" +
+			"         Sort: [S] column | [r] direction | [/] filter"
 		return full, full
 	case domain.SectionVolumes:
 		if m.volumeTab == domain.VolumeTabFiles {
@@ -218,8 +231,9 @@ func (m *Model) actionBarLines() (compact, full string) {
 		}
 		full = "Actions: [c] Create | [d] Remove | [i] Inspect | [o] Orphan Volumes\n" +
 			"         [B] Backup | [Z] Restore | [X] Export | [b] Browse files\n" +
+			"         Sort: [S] column | [r] direction | [/] filter\n" +
 			"         Tabs: [alt+1] Details  [alt+2] Files"
-		compact = "Actions: [c] Create | [d] Remove | [b] Browse | [.] more"
+		compact = "Actions: [c] Create | [d] Remove | [b] Browse | [S] Sort | [.] more"
 		return compact, full
 	case domain.SectionCompose:
 		return m.composeActionBars()
@@ -241,8 +255,9 @@ func (m *Model) containerActionBars() (compact, full string) {
 	switch m.currentTab {
 	case domain.TabDetails:
 		full = "Actions: [o] Select | [c] Run | [s] Start | [t] Stop | [R] Restart | [p] Pause | [u] Unpause | [e] Shell\n" +
-			"         [l] Limits/Policy | [m] Rename | [C] Commit | [y] Clone | [w] Recreate | [E] Export | [T] Connectivity | [d] Remove | [i] Inspect | [D] Dockerfile"
-		compact = "Actions: [s] Start | [t] Stop | [e] Shell | [d] Remove | [i] Inspect | [.] more"
+			"         [l] Limits/Policy | [m] Rename | [C] Commit | [y] Clone | [w] Recreate | [E] Export | [T] Connectivity | [d] Remove | [i] Inspect | [D] Dockerfile\n" +
+			"         Sort: [S] column | [r] direction | [/] filter"
+		compact = "Actions: [s] Start | [t] Stop | [e] Shell | [d] Remove | [S] Sort | [.] more"
 	case domain.TabLogs:
 		full = "Actions: [o] Select | [f] Follow | [g] Goto | [/] Search | [n/N] Next/Prev | [d] Save | [F] Filter\n" +
 			"         [p] Pause | [C] Clear | [J] JSON | [T] Timestamps | [D] Dim non-match | [A] All containers"
@@ -269,8 +284,9 @@ func (m *Model) containerActionBars() (compact, full string) {
 
 func (m *Model) composeActionBars() (compact, full string) {
 	full = "Actions: [Enter] Inspect | [v] Services | [u] Up | [d] Down | [R] Restart | [s] Scale | [l] Logs\n" +
-		"         [p] Pull | [b] Build | [w] Recreate | [U] Update | [W] Watch"
-	compact = "Actions: [u] Up | [d] Down | [R] Restart | [l] Logs | [.] more"
+		"         [p] Pull | [b] Build | [w] Recreate | [U] Update | [W] Watch\n" +
+		"         Sort: [S] column | [r] direction | [/] filter"
+	compact = "Actions: [u] Up | [d] Down | [R] Restart | [l] Logs | [S] Sort | [.] more"
 	return compact, full
 }
 

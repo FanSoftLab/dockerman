@@ -1589,14 +1589,21 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 
 		case "r":
-			// Reverse the sort direction of the current list (or toggle via a
-			// column header click with the mouse — see hitTest).
+			// Reverse the sort direction of the current list.
 			if m.currentSection == domain.SectionDiagnostics {
 				// Diagnostics has no sortable list; [r] generates the report.
 				cmds = append(cmds, m.startOp("Generating diagnostic report"))
 				cmds = append(cmds, m.generateDiagnosticReportCmd())
 			} else if m.sortStateFor(m.currentSection) != nil {
 				m.toggleSortDir(m.currentSection)
+				m.clampSelection(m.getCurrentSectionListLength())
+			}
+
+		case "S":
+			// Cycle the sort column on list sections (Containers, Images, …).
+			// Direction is unchanged; press [r] to flip Asc/Desc.
+			if m.sortStateFor(m.currentSection) != nil {
+				m.cycleSortColumn(m.currentSection)
 				m.clampSelection(m.getCurrentSectionListLength())
 			}
 
