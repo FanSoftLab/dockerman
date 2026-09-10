@@ -124,12 +124,17 @@ var (
 	modifiedContainers     = make(map[string]bool)
 )
 
+// TrackModifiedContainer records a container ID so its resource limits can be
+// reset on shutdown. Thread-safe.
 func TrackModifiedContainer(id string) {
 	modifiedContainersLock.Lock()
 	defer modifiedContainersLock.Unlock()
 	modifiedContainers[id] = true
 }
 
+// ResetAllContainerLimits resets CPU and memory limits on all containers that
+// were modified during the session. It is a best-effort operation; individual
+// failures are ignored so one stuck container cannot block the rest.
 func ResetAllContainerLimits(cli DockerClient) {
 	modifiedContainersLock.Lock()
 	defer modifiedContainersLock.Unlock()

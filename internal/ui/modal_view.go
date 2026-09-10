@@ -21,6 +21,7 @@ type ModalView struct {
 	styles Styles
 }
 
+// NewModalView creates a new modal view renderer with the given styles.
 func NewModalView(styles Styles) *ModalView {
 	return &ModalView{styles: styles}
 }

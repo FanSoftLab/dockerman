@@ -176,6 +176,8 @@ func composeContainerItems(list []types.Container) []domain.ContainerItem {
 	return items
 }
 
+// ComposeHealth derives a one-word health summary for a compose stack based on
+// the running/total container counts.
 func ComposeHealth(st *domain.ComposeStackItem) string {
 	if st.TotalContainers == 0 {
 		return "no containers"
@@ -311,6 +313,9 @@ func ComposeProjectName(dir string) string {
 	return strings.ToLower(filepath.Base(abs))
 }
 
+// ParseComposeFile parses a docker-compose.yml into a structured summary of
+// services, images, ports, dependencies, env, volumes, and networks. It
+// returns the parsed info and any YAML error.
 func ParseComposeFile(path string) (composeFileInfo, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {

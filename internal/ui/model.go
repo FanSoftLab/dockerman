@@ -92,6 +92,10 @@ type Model struct {
 	alertsGen    int
 }
 
+// NewModel constructs the root application model. It initializes all embedded
+// state structs, creates the Docker service, and sets up viewports for logs
+// and inspect. If the Docker daemon is unreachable, it returns a degraded
+// model that still renders and handles keys safely (q/Ctrl+C/Esc quit).
 func NewModel() *Model {
 	styles := DefaultStyles()
 	ds, err := docker.DefaultDockerService()
@@ -4146,8 +4150,14 @@ func (m *Model) buildFooter(key footerCacheKey) string {
 	if status == "" {
 		status = "Ready"
 	}
+	// Use only the first line of the status (summary) to avoid raw CLI tables
+	// in the footer. Multi-line messages from ActionResultMsg embed full output
+	// after a newline; we only want the summary line here.
+	if idx := strings.Index(status, "\n"); idx >= 0 {
+		status = status[:idx]
+	}
 	// Global chrome + dynamic primary keys for the current section/tab.
-	shortcuts := "[?] Help  [Ctrl+K] Palette  [q] Quit"
+	shortcuts := "[1-8] Section  [?] Help  [Ctrl+K] Palette  [q] Quit"
 	if key.contextKeys != "" {
 		shortcuts = key.contextKeys + "  ·  " + shortcuts
 	}
@@ -4162,13 +4172,15 @@ func (m *Model) buildFooter(key footerCacheKey) string {
 	styledKeys := styleKeyHints(m.styles, shortcuts)
 	prefixW := lipgloss.Width(styledKeys) + lipgloss.Width(sortInd) + lipgloss.Width(filterChip) + lipgloss.Width("  ·  Status: ")
 	budget := key.width - 4 - prefixW
-	if budget < 12 {
-		budget = 12
+	if budget < 35 {
+		budget = 35
 	}
 	status = truncateString(singleLineStatus(status), budget)
 	statusStyled := m.styles.MutedText.Render("  ·  Status: ") + m.styles.FieldValue.Render(status)
 
-	footer := m.styles.Footer.Width(key.width).Render(styledKeys + sortInd + filterChip + statusStyled)
+	content := styledKeys + sortInd + filterChip + statusStyled
+	// Use PlaceHorizontal to prevent wrapping; Footer has Padding(0,1) so inner width = key.width - 2
+	footer := m.styles.Footer.Render(lipgloss.PlaceHorizontal(key.width-2, lipgloss.Left, content))
 	if banner := m.alertBanner(); banner != "" {
 		return banner + "\n" + footer
 	}

@@ -125,6 +125,9 @@ type Styles struct {
 	ToastSuccess lipgloss.Style
 }
 
+// DefaultStyles returns the complete theme for the application: colors,
+// borders, padding, and component styles. All components receive this via
+// embedding or parameter so the theme is a single source of truth.
 func DefaultStyles() Styles {
 	return Styles{
 		Header: lipgloss.NewStyle().

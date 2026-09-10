@@ -419,6 +419,8 @@ func WriteEnvFileCmd(path string, vars []EnvVar) tea.Cmd {
 	}
 }
 
+// EnvEditFormFromVars builds an EditEnvForm from a raw environment string for
+// the modal editor.
 func EnvEditFormFromVars(containerID string, vars string) domain.EditEnvForm {
 	return domain.EditEnvForm{
 		ContainerID: containerID,

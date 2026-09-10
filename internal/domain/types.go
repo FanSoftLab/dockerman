@@ -169,6 +169,7 @@ func (t ImageTab) String() string {
 	}
 }
 
+// ImageTabs returns the ordered tabs for the Images workspace.
 func ImageTabs() []ImageTab {
 	return []ImageTab{ImageTabDetails, ImageTabHistory, ImageTabContainers}
 }
@@ -192,6 +193,7 @@ func (t VolumeTab) String() string {
 	}
 }
 
+// VolumeTabs returns the ordered tabs for the Volumes workspace.
 func VolumeTabs() []VolumeTab {
 	return []VolumeTab{VolumeTabDetails, VolumeTabFiles}
 }
@@ -222,6 +224,7 @@ func (t DiagnosticTab) String() string {
 	}
 }
 
+// DiagnosticTabs returns the ordered tabs for the Diagnostics workspace.
 func DiagnosticTabs() []DiagnosticTab {
 	return []DiagnosticTab{DiagTabAlerts, DiagTabHistory, DiagTabStorage, DiagTabHub}
 }
@@ -262,6 +265,7 @@ func (t ComposeTab) String() string {
 	}
 }
 
+// ComposeTabs returns the ordered tabs for the Compose workspace.
 func ComposeTabs() []ComposeTab {
 	return []ComposeTab{ComposeTabDetails, ComposeTabConfig, ComposeTabLogs, ComposeTabServices, ComposeTabContainers, ComposeTabImages, ComposeTabVolumes}
 }

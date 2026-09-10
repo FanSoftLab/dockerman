@@ -115,6 +115,9 @@ func normalizeUserPath(p string) string {
 	return p
 }
 
+// ParseMemoryBytes parses a memory specification (e.g., "512m", "2g", "50%") into
+// bytes. Percentage values are resolved against totalRAM. Returns 0 for empty
+// input.
 func ParseMemoryBytes(input string, totalRAM uint64) (int64, error) {
 	input = strings.TrimSpace(input)
 	if input == "" {
@@ -141,6 +144,9 @@ func ParseMemoryBytes(input string, totalRAM uint64) (int64, error) {
 	return bytes, nil
 }
 
+// ParseNanoCPUs parses a CPU specification (e.g., "1.5", "2", "50%") into
+// nanocpus (1e9 = 1 core). Percentage values are resolved against a single
+// core. Returns 0 for empty input.
 func ParseNanoCPUs(input string) (int64, error) {
 	input = strings.TrimSpace(input)
 	if input == "" {

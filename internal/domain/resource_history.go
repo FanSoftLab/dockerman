@@ -217,6 +217,8 @@ func DockerCPUSeries(samples []ResourceSample) []float64 {
 	return out
 }
 
+// DockerMemSeries extracts the DockerMem field from each sample for the
+// aggregate container memory sparkline.
 func DockerMemSeries(samples []ResourceSample) []float64 {
 	out := make([]float64, len(samples))
 	for i, s := range samples {

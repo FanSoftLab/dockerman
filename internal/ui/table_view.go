@@ -23,6 +23,8 @@ type TableView struct {
 	sortAsc bool
 }
 
+// NewTableView creates a new table renderer with the given styles. The zero
+// value has no sort column; call SetSort to enable header glyphs.
 func NewTableView(styles Styles) *TableView {
 	return &TableView{styles: styles, sortCol: -1, sortAsc: true}
 }

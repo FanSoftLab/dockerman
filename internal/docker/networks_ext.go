@@ -217,6 +217,10 @@ func validProbeHost(host string) bool {
 	return true
 }
 
+// TcpProbeScript returns a portable shell snippet that attempts a TCP connect
+// to ip:port using netcat, bash /dev/tcp, or wget. Returns "false" with a
+// comment if the IP is invalid. The caller embeds this into a helper container
+// exec so the probe runs inside the Docker network namespace.
 func TcpProbeScript(ip string, port int) string {
 	if !validProbeHost(ip) {
 		return "false # invalid probe target"
