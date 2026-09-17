@@ -351,6 +351,7 @@ const (
 	ActionComposeBuild
 	ActionComposePull
 	ActionComposeWatch
+	ActionComposeDown
 	ActionUpdateImage
 
 	// Diagnostics Actions Hub

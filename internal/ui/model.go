@@ -1552,6 +1552,9 @@ func (m *Model) executeConfirmAction() tea.Cmd {
 	case domain.ActionComposeWatch:
 		cmds = append(cmds, m.startOp("Starting compose watch for "+m.confirmData.TargetName))
 		cmds = append(cmds, m.dockerService.ComposeWatchCmd(m.confirmData.TargetID, m.confirmData.ConfigPath))
+	case domain.ActionComposeDown:
+		cmds = append(cmds, m.startOp("Stopping compose stack "+m.confirmData.TargetName))
+		cmds = append(cmds, m.dockerService.ComposeDownCmd(m.confirmData.TargetID, m.confirmData.ConfigPath))
 	case domain.ActionRunCleanupPolicy:
 		cmds = append(cmds, m.runCleanupPolicyCmd(m.confirmData.TargetID)...)
 	}

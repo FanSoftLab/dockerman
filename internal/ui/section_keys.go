@@ -58,13 +58,26 @@ func (m *Model) composeKeys(key string) (tea.Cmd, bool) {
 				return tea.Batch(m.startOp(fmt.Sprintf("Rebuilding service '%s'", svcName)), m.dockerService.ComposeServiceRebuildCmd(st.Name, st.ConfigPath, svcName)), true
 			}
 		case "R":
-			// Rebuild selected container's service
+			// Rebuild selected container's service (force)
 			if m.composeTab == domain.ComposeTabContainers && m.composeContainerSelIdx >= 0 && m.composeContainerSelIdx < len(st.Containers) {
 				svc := st.Containers[m.composeContainerSelIdx]
 				svcName := svc.Labels["com.docker.compose.service"]
 				if svcName != "" {
 					return tea.Batch(m.startOp(fmt.Sprintf("Rebuilding container '%s' (service '%s')", svc.Name, svcName)), m.dockerService.ComposeContainerRebuildCmd(st.Name, st.ConfigPath, svcName)), true
 				}
+			}
+		case "r":
+			// Restart the selected container (Containers tab: [r] Restart)
+			if m.composeTab == domain.ComposeTabContainers && m.composeContainerSelIdx >= 0 && m.composeContainerSelIdx < len(st.Containers) {
+				c := st.Containers[m.composeContainerSelIdx]
+				return tea.Batch(m.startOp(fmt.Sprintf("Restarting container '%s'", c.Name)), m.dockerService.RestartContainerCmd(c.ID)), true
+			}
+		case "s":
+			// Stop the selected container (Containers tab: [s] Stop).
+			// On other compose tabs [s] remains Scale (handled by the main switch).
+			if m.composeTab == domain.ComposeTabContainers && m.composeContainerSelIdx >= 0 && m.composeContainerSelIdx < len(st.Containers) {
+				c := st.Containers[m.composeContainerSelIdx]
+				return tea.Batch(m.startOp(fmt.Sprintf("Stopping container '%s'", c.Name)), m.dockerService.StopContainerCmd(c.ID)), true
 			}
 		}
 	}
@@ -76,6 +89,19 @@ func (m *Model) composeKeys(key string) (tea.Cmd, bool) {
 		m.composeServiceSel = 0
 		m.activeModal = domain.ModalComposeService
 		return nil, true
+	case "d":
+		// [d] Down is stack-level (Details/Config/Logs/Services). On Containers/
+		// Images/Volumes tabs the same key means Remove and is handled later
+		// by the main key switch — leave those unhandled here.
+		if m.composeTab == domain.ComposeTabContainers ||
+			m.composeTab == domain.ComposeTabImages ||
+			m.composeTab == domain.ComposeTabVolumes {
+			return nil, false
+		}
+		return confirm("Stop Compose Stack", "Run `compose down` for this stack (containers removed, volumes kept).",
+			domain.ActionComposeDown, domain.RiskAggressive,
+			"Running containers of this stack are stopped and removed.",
+			"Named volumes and images defined by the stack.")
 	case "w":
 		return confirm("Recreate Compose Stack", "Run `compose down` followed by `compose up -d`.",
 			domain.ActionComposeRecreate, domain.RiskAggressive,
