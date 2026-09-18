@@ -11,8 +11,8 @@ import (
 	"strconv"
 	"strings"
 
-	"dockerman/internal/domain"
 	"dockerman/internal/docker"
+	"dockerman/internal/domain"
 
 	tea "github.com/charmbracelet/bubbletea"
 
@@ -261,6 +261,14 @@ func (m *Model) renderComposeLogs(wsWidth, mainHeight int) string {
 	)
 }
 
+func (m *Model) composeListMaxLines() int {
+	n := m.tableView.height - 3
+	if n < 5 {
+		n = 10
+	}
+	return n
+}
+
 func (m *Model) renderComposeServices(wsWidth int) string {
 	st := m.selectedCompose()
 	if st == nil {
@@ -269,23 +277,24 @@ func (m *Model) renderComposeServices(wsWidth int) string {
 	if len(st.Services) == 0 {
 		return m.styles.MutedText.Render("No services found in this stack.")
 	}
-	rows := make([]string, 0, len(st.Services)+1)
-	rows = append(rows, m.styles.TableHeader.Render(
-		padLine(fmt.Sprintf("%-20s %-10s %-10s %s", "SERVICE", "STATE", "HEALTH", "IMAGE"), wsWidth)))
-	for i, s := range st.Services {
+	maxLines := m.composeListMaxLines()
+	total := len(st.Services)
+	start, end := WindowedRows(total, m.composeServiceSel, maxLines)
+	header := m.styles.TableHeader.Render(
+		padLine(fmt.Sprintf("%-20s %-10s %-10s %s", "SERVICE", "STATE", "HEALTH", "IMAGE"), wsWidth-2))
+	hint := m.styles.MutedText.Render("  services defined in this stack")
+	var data []string
+	for i := start; i < end; i++ {
+		s := st.Services[i]
 		row := fmt.Sprintf("%-20s %-10s %-10s %s",
-			truncateString(s.Name, 18),
-			s.State,
-			s.Health,
-			truncateString(s.Image, 40),
-		)
+			truncateString(s.Name, 18), s.State, s.Health, truncateString(s.Image, 40))
 		style := m.styles.TableRow
 		if i == m.composeServiceSel {
 			style = m.styles.TableRowSelected
 		}
-		rows = append(rows, style.Render(padLine(truncateString(row, wsWidth), wsWidth)))
+		data = append(data, style.Render(padLine(truncateString(row, wsWidth-2), wsWidth-2)))
 	}
-	return strings.Join(rows, "\n")
+	return WithAutoScrollbar(DefaultScrollbarStyles(m.styles), header+"\n"+hint+"\n"+strings.Join(data, "\n"), total, maxLines, start, 2)
 }
 
 func (m *Model) renderComposeContainers(wsWidth int) string {
@@ -296,22 +305,24 @@ func (m *Model) renderComposeContainers(wsWidth int) string {
 	if len(st.Containers) == 0 {
 		return m.styles.MutedText.Render("No containers in this stack.")
 	}
-	rows := make([]string, 0, len(st.Containers)+1)
-	rows = append(rows, m.styles.TableHeader.Render(
-		padLine(fmt.Sprintf("%-24s %-12s %s", "CONTAINER", "STATE", "IMAGE"), wsWidth)))
-	for i, c := range st.Containers {
+	maxLines := m.composeListMaxLines()
+	total := len(st.Containers)
+	start, end := WindowedRows(total, m.composeContainerSelIdx, maxLines)
+	header := m.styles.TableHeader.Render(
+		padLine(fmt.Sprintf("%-24s %-12s %s", "CONTAINER", "STATE", "IMAGE"), wsWidth-2))
+	hint := m.styles.MutedText.Render("  containers created by this stack")
+	var data []string
+	for i := start; i < end; i++ {
+		c := st.Containers[i]
 		row := fmt.Sprintf("%-24s %-12s %s",
-			truncateString(c.Name, 22),
-			c.State,
-			truncateString(c.Image, 40),
-		)
+			truncateString(c.Name, 22), c.State, truncateString(c.Image, 40))
 		style := m.styles.TableRow
 		if i == m.composeContainerSelIdx {
 			style = m.styles.TableRowSelected
 		}
-		rows = append(rows, style.Render(padLine(truncateString(row, wsWidth), wsWidth)))
+		data = append(data, style.Render(padLine(truncateString(row, wsWidth-2), wsWidth-2)))
 	}
-	return strings.Join(rows, "\n")
+	return WithAutoScrollbar(DefaultScrollbarStyles(m.styles), header+"\n"+hint+"\n"+strings.Join(data, "\n"), total, maxLines, start, 2)
 }
 
 func (m *Model) renderComposeImages(wsWidth int) string {
@@ -331,16 +342,20 @@ func (m *Model) renderComposeImages(wsWidth int) string {
 		return m.styles.MutedText.Render("No images declared in this stack.")
 	}
 	sort.Strings(imgs)
-	rows := make([]string, 0, len(imgs)+1)
-	rows = append(rows, m.styles.TableHeader.Render(padLine("IMAGES USED BY STACK", wsWidth)))
-	for i, img := range imgs {
+	maxLines := m.composeListMaxLines()
+	total := len(imgs)
+	start, end := WindowedRows(total, m.composeImageSelIdx, maxLines)
+	header := m.styles.TableHeader.Render(padLine("IMAGES USED BY STACK", wsWidth-2))
+	hint := m.styles.MutedText.Render("  image refs declared by services")
+	var data []string
+	for i := start; i < end; i++ {
 		style := m.styles.TableRow
 		if i == m.composeImageSelIdx {
 			style = m.styles.TableRowSelected
 		}
-		rows = append(rows, style.Render(padLine(truncateString(img, wsWidth), wsWidth)))
+		data = append(data, style.Render(padLine(truncateString(imgs[i], wsWidth-2), wsWidth-2)))
 	}
-	return strings.Join(rows, "\n")
+	return WithAutoScrollbar(DefaultScrollbarStyles(m.styles), header+"\n"+hint+"\n"+strings.Join(data, "\n"), total, maxLines, start, 2)
 }
 
 func (m *Model) renderComposeVolumes(wsWidth int) string {
@@ -362,16 +377,20 @@ func (m *Model) renderComposeVolumes(wsWidth int) string {
 		return m.styles.MutedText.Render("No volumes declared in this stack.")
 	}
 	sort.Strings(vols)
-	rows := make([]string, 0, len(vols)+1)
-	rows = append(rows, m.styles.TableHeader.Render(padLine("VOLUMES USED BY STACK", wsWidth)))
-	for i, v := range vols {
+	maxLines := m.composeListMaxLines()
+	total := len(vols)
+	start, end := WindowedRows(total, m.composeVolumeSelIdx, maxLines)
+	header := m.styles.TableHeader.Render(padLine("VOLUMES USED BY STACK", wsWidth-2))
+	hint := m.styles.MutedText.Render("  volume mounts declared by services")
+	var data []string
+	for i := start; i < end; i++ {
 		style := m.styles.TableRow
 		if i == m.composeVolumeSelIdx {
 			style = m.styles.TableRowSelected
 		}
-		rows = append(rows, style.Render(padLine(truncateString(v, wsWidth), wsWidth)))
+		data = append(data, style.Render(padLine(truncateString(vols[i], wsWidth-2), wsWidth-2)))
 	}
-	return strings.Join(rows, "\n")
+	return WithAutoScrollbar(DefaultScrollbarStyles(m.styles), header+"\n"+hint+"\n"+strings.Join(data, "\n"), total, maxLines, start, 2)
 }
 
 // loadComposeTabContentCmd fetches the data needed for the selected stack's
@@ -806,25 +825,25 @@ func (m *Model) nextComposeLogSearch(delta int) {
 func (m *Model) composeContextMenu() string {
 	switch m.composeTab {
 	case domain.ComposeTabContainers:
-		return styleActionBar(m.styles, 
-			"Actions: [Enter] Inspect | [l] Limits | [r] Restart | [R] Rebuild | [s] Stop | [d] Remove | [C] Compose file\n" +
+		return styleActionBar(m.styles,
+			"Actions: [Enter] Inspect | [l] Limits | [r] Restart | [R] Rebuild | [s] Stop | [d] Remove | [C] Compose file\n"+
 				"         Tabs: [alt+1] Details  [alt+2] Config  [alt+3] Logs  [alt+4] Services  [alt+5] Containers  [alt+6] Images  [alt+7] Volumes")
 	case domain.ComposeTabServices:
-		return styleActionBar(m.styles, 
-			"Actions: [Enter] Inspect | [b] Build | [B] Rebuild | [i] Inspect\n" +
+		return styleActionBar(m.styles,
+			"Actions: [Enter] Inspect | [b] Build | [B] Rebuild | [i] Inspect\n"+
 				"         Tabs: [alt+1] Details  [alt+2] Config  [alt+3] Logs  [alt+4] Services  [alt+5] Containers  [alt+6] Images  [alt+7] Volumes")
 	case domain.ComposeTabImages:
-		return styleActionBar(m.styles, 
-			"Actions: [Enter] Inspect | [i] Inspect | [p] Pull | [d] Remove | [S] Search\n" +
+		return styleActionBar(m.styles,
+			"Actions: [Enter] Inspect | [i] Inspect | [p] Pull | [d] Remove | [S] Search\n"+
 				"         Tabs: [alt+1] Details  [alt+2] Config  [alt+3] Logs  [alt+4] Services  [alt+5] Containers  [alt+6] Images  [alt+7] Volumes")
 	case domain.ComposeTabVolumes:
-		return styleActionBar(m.styles, 
-			"Actions: [Enter] Inspect | [i] Inspect | [d] Remove | [o] Orphan Volumes\n" +
+		return styleActionBar(m.styles,
+			"Actions: [Enter] Inspect | [i] Inspect | [d] Remove | [o] Orphan Volumes\n"+
 				"         Tabs: [alt+1] Details  [alt+2] Config  [alt+3] Logs  [alt+4] Services  [alt+5] Containers  [alt+6] Images  [alt+7] Volumes")
 	default:
-		return styleActionBar(m.styles, 
-			"Actions: [Enter] Inspect | [v] Services | [u] Up | [d] Down | [R] Restart | [s] Scale | [l] Logs\n" +
-				"         [w] Recreate | [p] Pull | [b] Build | [U] Update | [W] Watch | [C] Compose file\n" +
+		return styleActionBar(m.styles,
+			"Actions: [Enter] Inspect | [v] Services | [u] Up | [d] Down | [R] Restart | [s] Scale | [l] Logs\n"+
+				"         [w] Recreate | [p] Pull | [b] Build | [U] Update | [W] Watch | [C] Compose file\n"+
 				"         Tabs: [alt+1..7] Details Config Logs Services Containers Images Volumes")
 	}
 }

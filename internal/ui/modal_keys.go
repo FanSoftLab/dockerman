@@ -176,27 +176,28 @@ func (m *Model) handleModalKeys(msg tea.KeyMsg) tea.Cmd {
 		}
 
 	case domain.ModalCleanup:
-		// Handle ALL navigation for cleanup modal (text fields 0-3 + checkboxes 4-8)
-		// This avoids the issue where handleFormModalKeys only cycles through modalInputs (4 fields)
+		// Text fields 0..4, checkboxes 5..13 (14 fields total).
+		const textN = 5
+		const totalN = 14
 		switch key {
 		case "tab", "down":
-			if m.formActiveField < 4 && len(m.modalInputs) > 0 {
+			if m.formActiveField < textN && len(m.modalInputs) > 0 {
 				m.modalInputs[m.formActiveField].Blur()
 			}
-			m.formActiveField = (m.formActiveField + 1) % 9
-			if m.formActiveField <= 3 {
+			m.formActiveField = (m.formActiveField + 1) % totalN
+			if m.formActiveField < textN {
 				m.focusModalField(m.formActiveField)
 			}
 		case "up":
-			if m.formActiveField < 4 && len(m.modalInputs) > 0 {
+			if m.formActiveField < textN && len(m.modalInputs) > 0 {
 				m.modalInputs[m.formActiveField].Blur()
 			}
-			m.formActiveField = (m.formActiveField + 8) % 9
-			if m.formActiveField <= 3 {
+			m.formActiveField = (m.formActiveField + totalN - 1) % totalN
+			if m.formActiveField < textN {
 				m.focusModalField(m.formActiveField)
 			}
 		case "enter":
-			if m.formActiveField <= 3 {
+			if m.formActiveField < textN {
 				m.syncInputsToForm()
 			}
 			return m.executeCleanup()
@@ -206,13 +207,13 @@ func (m *Model) handleModalKeys(msg tea.KeyMsg) tea.Cmd {
 			m.lastModalInit = domain.ModalNone
 			return nil
 		case " ":
-			if m.formActiveField >= 4 {
+			if m.formActiveField >= textN {
 				m.toggleCleanupField()
 			} else if len(m.modalInputs) > 0 {
-				m.updateFormField(&m.cleanupForm.ProjectName, &m.cleanupForm.ReservedSpace, &m.cleanupForm.BuildCacheMaxAge, &m.cleanupForm.Until, nil, " ", false)
+				m.updateFormField(&m.cleanupForm.Until, &m.cleanupForm.BuildCacheMaxAge, &m.cleanupForm.LabelFilter, &m.cleanupForm.ReservedSpace, &m.cleanupForm.ProjectName, " ", false)
 			}
 		default:
-			if len([]rune(key)) == 1 && m.formActiveField <= 3 {
+			if len([]rune(key)) == 1 && m.formActiveField < textN {
 				if len(m.modalInputs) > 0 {
 					var cmd tea.Cmd
 					m.modalInputs[m.formActiveField], cmd = m.modalInputs[m.formActiveField].Update(msg)

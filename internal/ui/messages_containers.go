@@ -18,6 +18,9 @@ func (m *Model) handleContainerMessages(msg tea.Msg) []tea.Cmd {
 	var cmds []tea.Cmd
 	switch msg := msg.(type) {
 	case docker.ContainerActionMsg:
+		m.opRunning = false
+		m.opTotal = 0
+		m.opDone = 0
 		if msg.Err != nil {
 			m.statusNotification = fmt.Sprintf("%s failed: %s", msg.Action, msg.Err.Error())
 		} else {

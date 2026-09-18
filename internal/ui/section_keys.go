@@ -215,9 +215,16 @@ func (m *Model) containerKeys(key string) (tea.Cmd, bool) {
 }
 
 func (m *Model) diagnosticsKeys(key string) (tea.Cmd, bool) {
+	// Enter = default (no filters). Alt+Enter / ctrl+o = options form.
 	if key == "enter" {
 		if m.selectedIdx >= 0 && m.selectedIdx < len(m.diagnosticActions) {
 			return m.runDiagnosticAction(m.diagnosticActions[m.selectedIdx]), true
+		}
+		return nil, true
+	}
+	if key == "alt+enter" || key == "ctrl+o" {
+		if m.selectedIdx >= 0 && m.selectedIdx < len(m.diagnosticActions) {
+			return m.runDiagnosticActionOptions(m.diagnosticActions[m.selectedIdx]), true
 		}
 		return nil, true
 	}
@@ -225,10 +232,13 @@ func (m *Model) diagnosticsKeys(key string) (tea.Cmd, bool) {
 		m.activeModal = domain.ModalDiagnosticReport
 		return nil, true
 	}
-	// Every hub entry keeps its own letter as a quick-access shortcut.
+	// Plain letter = defaults. Alt+letter = optional filters form.
 	for _, a := range m.diagnosticActions {
 		if a.Key == key {
 			return m.runDiagnosticAction(a), true
+		}
+		if key == "alt+"+a.Key {
+			return m.runDiagnosticActionOptions(a), true
 		}
 	}
 	return nil, false

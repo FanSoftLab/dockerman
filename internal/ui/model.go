@@ -153,11 +153,11 @@ func NewModel() *Model {
 			actionBarExpanded: true, // full action bar by default; '.' collapses
 		},
 		ComposeState: ComposeState{
-			composeLogFollow:  true,
-			composeLogFilter:  domain.DefaultLogFilterState(),
+			composeLogFollow:       true,
+			composeLogFilter:       domain.DefaultLogFilterState(),
 			composeContainerSelIdx: -1,
-			composeImageSelIdx: -1,
-			composeVolumeSelIdx: -1,
+			composeImageSelIdx:     -1,
+			composeVolumeSelIdx:    -1,
 		},
 		SystemState: SystemState{
 			resourceHistory:   domain.NewResourceRing(resourceHistoryCap),
@@ -589,10 +589,11 @@ func (m *Model) formFields() []formField {
 		}
 	case domain.ModalCleanup:
 		return []formField{
-			{"Project Name (compose):", "my-project", &m.cleanupForm.ProjectName},
-			{"Reserved Space (buildx):", "5g", &m.cleanupForm.ReservedSpace},
-			{"Build Cache Max Age:", "168h", &m.cleanupForm.BuildCacheMaxAge},
-			{"Prune Until Filter:", "24h", &m.cleanupForm.Until},
+			{"Until filter (optional, e.g. 24h):", "leave empty = all ages", &m.cleanupForm.Until},
+			{"Build cache max age (optional):", "leave empty = all ages", &m.cleanupForm.BuildCacheMaxAge},
+			{"Label filter (optional, key=value):", "e.g. project=api", &m.cleanupForm.LabelFilter},
+			{"Reserved space (buildx):", "5g", &m.cleanupForm.ReservedSpace},
+			{"Compose project name:", "my-project", &m.cleanupForm.ProjectName},
 		}
 	case domain.ModalRenameContainer:
 		return []formField{
@@ -790,6 +791,14 @@ func (m *Model) handleMouseMsg(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 		case m.currentSection == domain.SectionCompose && m.composeTab == domain.ComposeTabLogs:
 			m.currentFocus = domain.FocusWorkspace
 			m.composeInspectViewport, _ = m.composeInspectViewport.Update(msg)
+		case m.currentSection == domain.SectionDiagnostics && m.activeModal == domain.ModalNone:
+			m.currentFocus = domain.FocusWorkspace
+			switch msg.Button {
+			case tea.MouseButtonWheelUp:
+				m.scrollDiagnostics(-wheelStep)
+			case tea.MouseButtonWheelDown:
+				m.scrollDiagnostics(wheelStep)
+			}
 		case m.currentSection == domain.SectionSystem && m.activeModal == domain.ModalNone:
 			// The System workspace scrolls as a whole (it is taller than the screen).
 			switch msg.Button {
@@ -1136,14 +1145,17 @@ func (m *Model) handleMouseMsg(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 		return m, tea.Batch(cmds...)
 	}
 
-	// Diagnostics renders a dashboard above its actions hub, so the rows the hub
-	// landed on are taken from the last render. Events is a live stream and only
-	// takes focus.
+	// Diagnostics body is windowed (diagnosticScroll). Hub action rows are
+	// keyed by absolute body line; convert terminal y → body line first.
+	// Events is a live stream and only takes focus.
 	if m.currentSection == domain.SectionDiagnostics || m.currentSection == domain.SectionEvents {
 		m.currentFocus = domain.FocusWorkspace
-		if idx, ok := m.diagnosticActionRows[y]; ok && m.currentSection == domain.SectionDiagnostics {
-			m.selectedIdx = idx
-			m.diagnosticSel = idx
+		if m.currentSection == domain.SectionDiagnostics && m.diagnosticActionRows != nil {
+			bodyLine := m.diagnosticScroll + (y - m.diagnosticBodyTop)
+			if idx, ok := m.diagnosticActionRows[bodyLine]; ok {
+				m.selectedIdx = idx
+				m.diagnosticSel = idx
+			}
 		}
 		return m, tea.Batch(cmds...)
 	}
@@ -1366,6 +1378,7 @@ func (m *Model) sectionTabClick(contentX int) tea.Cmd {
 		if t, ok := handleTabClick(contentX, domain.DiagnosticTabs(), prev,
 			func(t domain.DiagnosticTab, on bool) int { return m.tabWidthFor(t.String(), on) }); ok && t != prev {
 			m.diagnosticTab = t
+			m.diagnosticScroll = 0
 		}
 	case domain.SectionCompose:
 		prev := m.composeTab
@@ -1485,14 +1498,19 @@ func (m *Model) executeConfirmAction() tea.Cmd {
 	case domain.ActionOpenCleanupForm:
 		m.openCleanupForm()
 	case domain.ActionUpdateImage:
+		// Single-image re-pull (Images section [u]). TargetID is the image ID.
+		cmds = append(cmds, m.startOp("Updating image "+m.confirmData.TargetName))
+		cmds = append(cmds, m.dockerService.ImageUpdateCmd(m.confirmData.TargetID))
+	case domain.ActionUpdateAllImages:
 		cmds = append(cmds, m.startOperation("Updating all images", m.dockerService.UpdateAllImagesCmd()))
 	case domain.ActionRestartAll:
-		cmds = append(cmds, m.startOp("Restarting all containers"))
-		cmds = append(cmds, m.dockerService.RestartAllContainersCmd())
-
+		cmds = append(cmds, m.startOperation("Restarting all containers", m.dockerService.RestartAllContainersCmd()))
+	case domain.ActionRemoveStopped:
+		cmds = append(cmds, m.startOperation("Removing stopped containers", m.dockerService.RemoveStoppedContainersCmd()))
+	case domain.ActionPruneNetworks:
+		cmds = append(cmds, m.startOperation("Pruning unused networks", m.dockerService.PruneNetworksCmd()))
 	case domain.ActionPruneOrphanVolumes:
-		cmds = append(cmds, m.startOp("Pruning orphan volumes"))
-		cmds = append(cmds, m.dockerService.PruneOrphanVolumesCmd())
+		cmds = append(cmds, m.startOperation("Pruning orphan volumes", m.dockerService.PruneOrphanVolumesCmd()))
 
 	case domain.ActionManageRuntime:
 		// Batch the runtime-maintenance commands. The confirm modal already
@@ -1595,19 +1613,49 @@ func (m *Model) runCleanupPolicyCmd(id string) []tea.Cmd {
 	return cmds
 }
 
-// openCleanupForm opens the configurable disk-cleanup modal.
+// openCleanupForm opens the disk-cleanup modal with optional filters empty
+// (no age/label restriction) and the common safe scopes pre-selected.
 func (m *Model) openCleanupForm() {
-	m.cleanupForm = domain.CleanupForm{
-		ReservedSpace:      "5g",
-		BuildCacheMaxAge:   "168h",
-		Until:              "24h",
-		RunBuildxReserve:   true,
-		RunBuildxUntil:     true,
-		RunSystemPrune:     true,
-		RunContainersPrune: true,
-		RunComposeDown:     false,
+	m.openCleanupFormPreset("default")
+}
+
+// openCleanupFormPreset configures the modal for an Actions Hub shortcut.
+// Filters stay empty unless the user fills them in.
+func (m *Model) openCleanupFormPreset(preset string) {
+	f := domain.CleanupForm{
+		ReservedSpace: "5g",
+		// Until / BuildCacheMaxAge / LabelFilter intentionally empty = optional
 	}
+	switch preset {
+	case "system", "prune", "p":
+		f.RunSystemPrune = true
+		f.RunContainersPrune = true
+		f.RunImagesPrune = true
+		f.RunNetworksPrune = true
+	case "buildx", "b":
+		f.RunBuildxUntil = true
+	case "buildx-all", "B":
+		f.RunBuildxUntil = true
+		f.RunBuildxReserve = true
+	case "containers", "C":
+		f.RunContainersPrune = true
+	case "volumes", "v":
+		f.RunVolumesPrune = true
+	case "networks", "l":
+		f.RunNetworksPrune = true
+	case "images":
+		f.RunImagesPrune = true
+	default:
+		f.RunSystemPrune = true
+		f.RunContainersPrune = true
+		f.RunImagesPrune = true
+		f.RunNetworksPrune = true
+		f.RunBuildxUntil = true
+	}
+	m.cleanupForm = f
 	m.activeModal = domain.ModalCleanup
+	m.formActiveField = 0
+	m.lastModalInit = domain.ModalNone // force re-init inputs
 }
 
 // executeOverwriteAction performs the file operation after user confirms overwrite.
@@ -1962,36 +2010,59 @@ func (m *Model) updateFormField(f1, f2, f3, f4, f5 *string, char string, backspa
 }
 
 func (m *Model) toggleCleanupField() {
+	// Text fields occupy 0..4; checkboxes start at 5.
 	switch m.formActiveField {
-	case 4:
-		m.cleanupForm.RunBuildxReserve = !m.cleanupForm.RunBuildxReserve
 	case 5:
-		m.cleanupForm.RunBuildxUntil = !m.cleanupForm.RunBuildxUntil
-	case 6:
 		m.cleanupForm.RunSystemPrune = !m.cleanupForm.RunSystemPrune
-	case 7:
+	case 6:
 		m.cleanupForm.RunContainersPrune = !m.cleanupForm.RunContainersPrune
+	case 7:
+		m.cleanupForm.RunImagesPrune = !m.cleanupForm.RunImagesPrune
 	case 8:
+		m.cleanupForm.DanglingOnly = !m.cleanupForm.DanglingOnly
+	case 9:
+		m.cleanupForm.RunNetworksPrune = !m.cleanupForm.RunNetworksPrune
+	case 10:
+		m.cleanupForm.RunVolumesPrune = !m.cleanupForm.RunVolumesPrune
+	case 11:
+		m.cleanupForm.RunBuildxUntil = !m.cleanupForm.RunBuildxUntil
+	case 12:
+		m.cleanupForm.RunBuildxReserve = !m.cleanupForm.RunBuildxReserve
+	case 13:
 		m.cleanupForm.RunComposeDown = !m.cleanupForm.RunComposeDown
 	}
 }
+
+// cleanupCheckboxCount is the number of toggleable options after the text fields.
+const cleanupCheckboxCount = 9
+const cleanupTextFieldCount = 5
+const cleanupFieldTotal = cleanupTextFieldCount + cleanupCheckboxCount // 14
 
 func (m *Model) executeCleanup() tea.Cmd {
 	m.activeModal = domain.ModalNone
 	f := m.cleanupForm
 	var cmds []tea.Cmd
 
-	if f.RunBuildxReserve {
-		cmds = append(cmds, m.dockerService.BuildxPruneReserveCmd(f.ReservedSpace))
-	}
-	if f.RunBuildxUntil {
-		cmds = append(cmds, m.dockerService.BuildxPruneUntilCmd(f.BuildCacheMaxAge))
-	}
 	if f.RunSystemPrune {
 		cmds = append(cmds, m.dockerService.SystemPruneUntilCmd(f.Until))
 	}
 	if f.RunContainersPrune {
 		cmds = append(cmds, m.dockerService.ContainersPruneUntilCmd(f.Until))
+	}
+	if f.RunImagesPrune {
+		cmds = append(cmds, m.dockerService.ImagesPruneCmd(f.Until, f.LabelFilter, f.DanglingOnly))
+	}
+	if f.RunNetworksPrune {
+		cmds = append(cmds, m.dockerService.NetworksPruneCmd())
+	}
+	if f.RunVolumesPrune {
+		cmds = append(cmds, m.dockerService.VolumesPruneCmd())
+	}
+	if f.RunBuildxUntil {
+		cmds = append(cmds, m.dockerService.BuildxPruneUntilCmd(f.BuildCacheMaxAge))
+	}
+	if f.RunBuildxReserve {
+		cmds = append(cmds, m.dockerService.BuildxPruneReserveCmd(f.ReservedSpace))
 	}
 	if f.RunComposeDown {
 		cmds = append(cmds, m.dockerService.ComposeDownPruneCmd(f.ProjectName, f.Until))
@@ -2005,7 +2076,6 @@ func (m *Model) executeCleanup() tea.Cmd {
 		}
 	}
 
-	// Drive a single progress indicator across all selected cleanup steps.
 	m.opRunning = true
 	m.opLabel = "Disk Cleanup"
 	m.opTotal = len(cmds)
@@ -2029,11 +2099,14 @@ func (m *Model) refreshCurrentSectionCmd() tea.Cmd {
 		return m.dockerService.FetchDiskUsageCmd()
 	case domain.SectionDiagnostics:
 		// The diagnostic report is generated on demand ([r]/[g]) because it
-		// enumerates every object; entering the section only refreshes the cheap
-		// dashboard inputs.
+		// enumerates every object; entering the section refreshes the dashboard
+		// inputs used by Alerts / Storage / Observations (including volume and
+		// container lists for orphan/stopped breakdowns).
 		return tea.Batch(
 			m.dockerService.FetchSystemStatsCmd(),
 			m.dockerService.FetchDiskUsageCmd(),
+			m.dockerService.FetchVolumesCmd(),
+			m.dockerService.FetchContainersCmd(),
 			m.dockerService.FetchAllContainerStatsCmd(),
 			m.dockerService.ResourceSampleCmd(),
 		)
@@ -3549,24 +3622,24 @@ func (m *Model) workspaceBody() string {
 func (m *Model) renderContainerContextMenu() string {
 	switch m.currentTab {
 	case domain.TabDetails:
-		return styleActionBar(m.styles, 
-			"Actions: [o] Select | [c] Run | [s] Start | [t] Stop | [R] Restart | [p] Pause | [u] Unpause | [e] Shell\n" +
+		return styleActionBar(m.styles,
+			"Actions: [o] Select | [c] Run | [s] Start | [t] Stop | [R] Restart | [p] Pause | [u] Unpause | [e] Shell\n"+
 				"         [l] Limits/Policy | [m] Rename | [C] Commit | [y] Clone | [w] Recreate | [E] Export | [T] Connectivity | [d] Remove | [i] Inspect | [D] Dockerfile")
 	case domain.TabLogs:
-		return styleActionBar(m.styles, 
-			"Actions: [o] Select | [f] Follow | [g] Goto | [/] Search | [n/N] Next/Prev | [d] Save | [F] Filter\n" +
+		return styleActionBar(m.styles,
+			"Actions: [o] Select | [f] Follow | [g] Goto | [/] Search | [n/N] Next/Prev | [d] Save | [F] Filter\n"+
 				"         [p] Pause | [C] Clear | [J] JSON | [T] Timestamps | [D] Dim non-match | [A] All containers")
 	case domain.TabTop:
 		return styleActionBar(m.styles, "Actions: [o] Select Container | [x] Kill Process | [↑/↓] Select Process")
 	case domain.TabFiles:
-		return styleActionBar(m.styles, 
-			"Actions: [o] Select Container | [Tab] Switch Pane | [Enter] Open | [Space] Select | [c] Copy | [v] View | [e] Edit\n" +
+		return styleActionBar(m.styles,
+			"Actions: [o] Select Container | [Tab] Switch Pane | [Enter] Open | [Space] Select | [c] Copy | [v] View | [e] Edit\n"+
 				"         [m] Move/Rename | [x] Delete | [D] Diff local ↔ container")
 	case domain.TabEnv:
 		return styleActionBar(m.styles, "Actions: [o] Select Container | [e] Env Manager | [h] Show/hide secrets | [s] Export .env")
 	case domain.TabDiagnostics:
-		return styleActionBar(m.styles, 
-			"Actions: [o] Select Container | [ctrl+r] Refresh | [↑/↓ PgUp/PgDn Home/End] Sockets | [/] Search\n" +
+		return styleActionBar(m.styles,
+			"Actions: [o] Select Container | [ctrl+r] Refresh | [↑/↓ PgUp/PgDn Home/End] Sockets | [/] Search\n"+
 				"         [n/N] Jump | [f] Filter (state:listen port:5432 addr:172.17) | [s] State | [esc] Clear")
 	default:
 		return ""
@@ -3866,9 +3939,10 @@ func (m *Model) blockDivider(width int) string {
 // slice of these lines is visible.
 func (m *Model) systemBodyLines(width int) []string {
 	hostLoad := fmt.Sprintf(
-		"%s %s\n%s %s",
-		m.styles.FieldKey.Render("Host CPU Load:"), m.styles.FieldValue.Render(fmt.Sprintf("%.1f%%", m.systemStats.CPUUsagePct)),
-		m.styles.FieldKey.Render("Host Memory:"), m.styles.FieldValue.Render(fmt.Sprintf("%.1f%% of %d MB", m.systemStats.RAMUsagePct, m.systemStats.TotalMemory/(1024*1024))),
+		"%s\n%s %s\n%s %s",
+		m.styles.MutedText.Render("  machine load right now (not Docker-only)"),
+		m.styles.FieldKey.Render("  CPU:"), m.styles.FieldValue.Render(fmt.Sprintf("%.1f%% of all cores", m.systemStats.CPUUsagePct)),
+		m.styles.FieldKey.Render("  Memory:"), m.styles.FieldValue.Render(fmt.Sprintf("%.1f%% · %d MB total", m.systemStats.RAMUsagePct, m.systemStats.TotalMemory/(1024*1024))),
 	)
 
 	// Aggregate container stats
@@ -3885,14 +3959,14 @@ func (m *Model) systemBodyLines(width int) []string {
 		}
 
 		containerLoad = fmt.Sprintf(
-			"%s %s\n%s %s\n%s %s\n%s %s",
-			m.styles.FieldKey.Render("Containers (running):"), m.styles.FieldValue.Render(fmt.Sprintf("%d", m.allContainerRunning)),
-			m.styles.FieldKey.Render("Total Container CPU:"), m.styles.FieldValue.Render(fmt.Sprintf("%.1f%% (%.1f%% of host)", m.allContainerCPU, containerCPUPctOfHost)),
-			m.styles.FieldKey.Render("Total Container Memory:"), m.styles.FieldValue.Render(fmt.Sprintf("%.1f%% (%d MB / %d MB)", memPct, m.allContainerMemUsage/(1024*1024), m.allContainerMemLimit/(1024*1024))),
-			m.styles.FieldKey.Render("Container CPU % of Total:"), m.styles.FieldValue.Render(fmt.Sprintf("%.1f%%", containerCPUPctOfHost)),
+			"%s\n%s %s\n%s %s\n%s %s",
+			m.styles.MutedText.Render("  sum of running containers only"),
+			m.styles.FieldKey.Render("  Running:"), m.styles.FieldValue.Render(fmt.Sprintf("%d", m.allContainerRunning)),
+			m.styles.FieldKey.Render("  CPU:"), m.styles.FieldValue.Render(fmt.Sprintf("%.1f%% combined · %.0f%% of host CPU", m.allContainerCPU, containerCPUPctOfHost)),
+			m.styles.FieldKey.Render("  Memory:"), m.styles.FieldValue.Render(fmt.Sprintf("%d MB used / %d MB limit (%.0f%%)", m.allContainerMemUsage/(1024*1024), m.allContainerMemLimit/(1024*1024), memPct)),
 		)
 	} else {
-		containerLoad = m.styles.MutedText.Render("No running containers")
+		containerLoad = m.styles.MutedText.Render("  No running containers")
 	}
 
 	// Host disk usage
@@ -3914,20 +3988,19 @@ func (m *Model) systemBodyLines(width int) []string {
 	}
 
 	diskLines := []string{
-		fmt.Sprintf("%s %s", m.styles.FieldKey.Render("Host Disk Total:"), m.styles.FieldValue.Render(fmt.Sprintf("%.2f GB", hostTotalGB))),
-		fmt.Sprintf("%s %s", m.styles.FieldKey.Render("Host Disk Used:"), m.styles.FieldValue.Render(fmt.Sprintf("%.2f GB (%.1f%%)", hostUsedGB, hostUsedPct))),
-		fmt.Sprintf("%s %s", m.styles.FieldKey.Render("Host Disk Free:"), m.styles.FieldValue.Render(fmt.Sprintf("%.2f GB", hostFreeGB))),
-		"",
-		fmt.Sprintf("%s %s", m.styles.FieldKey.Render("Docker Total Usage:"), m.styles.FieldValue.Render(fmt.Sprintf("%d MB (%.2f GB, %.1f%% of host)", dockerTotalMB, dockerTotalGB, dockerPctOfHost))),
-		fmt.Sprintf("%s %s", m.styles.FieldKey.Render("Reclaimable Space:"), m.styles.FieldValue.Render(fmt.Sprintf("%d MB", diskUsage.ReclaimableSpace/(1024*1024)))),
+		m.styles.MutedText.Render("  host partition that holds Docker root · breakdown in Diagnostics → Storage"),
+		fmt.Sprintf("%s %s", m.styles.FieldKey.Render("  Host:"), m.styles.FieldValue.Render(fmt.Sprintf("%.1f GB used / %.1f GB total (%.0f%%) · free %.1f GB", hostUsedGB, hostTotalGB, hostUsedPct, hostFreeGB))),
+		fmt.Sprintf("%s %s", m.styles.FieldKey.Render("  Docker:"), m.styles.FieldValue.Render(fmt.Sprintf("%d MB (%.2f GB) · %.0f%% of host disk", dockerTotalMB, dockerTotalGB, dockerPctOfHost))),
+		fmt.Sprintf("%s %s", m.styles.FieldKey.Render("  Reclaimable:"), m.styles.FieldValue.Render(fmt.Sprintf("%d MB unused layers/cache (see Diagnostics → Actions Hub)", diskUsage.ReclaimableSpace/(1024*1024)))),
 	}
 
 	daemonLines := []string{
-		m.styles.TableHeader.Render("DAEMON INFO"),
-		fmt.Sprintf("%s %s", m.styles.FieldKey.Render("  Storage Driver:"), m.styles.FieldValue.Render(m.systemStats.StorageDriver)),
-		fmt.Sprintf("%s %s", m.styles.FieldKey.Render("  Docker Root:"), m.styles.FieldValue.Render(m.systemStats.DockerRootDir)),
-		fmt.Sprintf("%s %s", m.styles.FieldKey.Render("  Cgroup Version:"), m.styles.FieldValue.Render(m.systemStats.CgroupVersion)),
-		fmt.Sprintf("%s %s", m.styles.FieldKey.Render("  Architecture:"), m.styles.FieldValue.Render(m.systemStats.Architecture)),
+		m.styles.TableHeader.Render("DAEMON"),
+		m.styles.MutedText.Render("  Docker engine settings (read-only)"),
+		fmt.Sprintf("%s %s", m.styles.FieldKey.Render("  Storage driver:"), m.styles.FieldValue.Render(m.systemStats.StorageDriver)),
+		fmt.Sprintf("%s %s", m.styles.FieldKey.Render("  Data root:"), m.styles.FieldValue.Render(m.systemStats.DockerRootDir)),
+		fmt.Sprintf("%s %s", m.styles.FieldKey.Render("  Cgroup:"), m.styles.FieldValue.Render(m.systemStats.CgroupVersion)),
+		fmt.Sprintf("%s %s", m.styles.FieldKey.Render("  Arch:"), m.styles.FieldValue.Render(m.systemStats.Architecture)),
 	}
 
 	if width <= 0 {
@@ -4015,21 +4088,22 @@ func (m *Model) scrollSystemTo(offset int) {
 // and systemScrollRows measures it, so the scroll budget can never disagree
 // with what is actually drawn.
 func (m *Model) systemContextMenu() string {
-	return styleActionBar(m.styles, 
-		"Actions:\n" +
-			"  [c] Disk Cleanup   [p] Prune Docker   [b]/[B] Clean build cache\n" +
+	return styleActionBar(m.styles,
+		"Actions:\n"+
+			"  [c] Disk Cleanup   [p] Prune Docker   [b]/[B] Clean build cache\n"+
 			"  Alerts, history, storage analyzer and the actions hub live in Diagnostics [8]",
 	)
 }
 
-// renderSystemSection renders the visible slice of the System workspace.
+// renderSystemSection renders the visible slice of the System workspace with a
+// scrollbar when the body does not fit.
 func (m *Model) renderSystemSection() string {
 	width := m.tableView.width
 	if width <= 0 {
 		width = 80
 	}
 
-	lines := m.systemBodyLines(width)
+	lines := m.systemBodyLines(width - 2)
 	m.systemLineCount = len(lines)
 	m.systemVisibleRows = m.systemScrollRows()
 	m.clampSystemScroll()
@@ -4050,7 +4124,19 @@ func (m *Model) renderSystemSection() string {
 	if start > 0 {
 		title += "  [more above]"
 	}
-	return m.styles.TableHeader.Render(title) + "\n" + strings.Join(lines[start:end], "\n")
+	titleLine := m.styles.TableHeader.Render(title)
+	body := ""
+	if start < end {
+		body = strings.Join(lines[start:end], "\n")
+	}
+	content := titleLine + "\n" + body
+	styles := DefaultScrollbarStyles(m.styles)
+	bar := ListScrollbarView(styles, m.systemLineCount, m.systemVisibleRows, m.systemScroll)
+	if bar == "" {
+		return content
+	}
+	// Title row gets a track cell so the thumb aligns with body lines.
+	return JoinWithScrollbar(content, styles.Track.Render("│")+"\n"+bar, " ")
 }
 
 func (m *Model) sortIndicator() string {
@@ -4247,8 +4333,9 @@ func (m *Model) renderResourceHistoryPanel(width int) string {
 	}
 
 	return strings.Join([]string{
-		m.styles.TableHeader.Render(fmt.Sprintf("RESOURCE HISTORY (host & containers · %d/%d samples)",
+		m.styles.TableHeader.Render(fmt.Sprintf("RESOURCE HISTORY  ·  %d/%d samples",
 			len(samples), m.resourceHistory.Cap())),
+		m.styles.MutedText.Render("  sparkline = recent trend · number = now · right = avg over window"),
 		row("Host CPU", cpuSeries(samples), last.CPU, func(a domain.ResourceAverages) string { return formatAvgPct(a, a.CPU) }),
 		row("Host MEM", memSeries(samples), last.Mem, func(a domain.ResourceAverages) string { return formatAvgPct(a, a.Mem) }),
 		fmt.Sprintf("  %s %s %s   %s",
@@ -4256,6 +4343,7 @@ func (m *Model) renderResourceHistoryPanel(width int) string {
 			m.sparkline(netSeries, sw),
 			m.styles.FieldValue.Render(fmt.Sprintf("%9s", domain.FormatRate(lastRate))),
 			m.styles.MutedText.Render(aggregateLine(samples, now, formatAvgRate))),
+		m.styles.MutedText.Render("  containers (all running, combined)"),
 		fmt.Sprintf("  %s %s %s   %s %s %s",
 			m.styles.FieldKey.Render("Cont CPU"),
 			m.sparkline(domain.DockerCPUSeries(samples), sw/2),
@@ -4826,7 +4914,40 @@ func (m *Model) renderContainerDiagnostics(containerID string) string {
 	return strings.Join(lines, "\n")
 }
 
+// diagnosticActionPreset maps an action to the cleanup-form preset, or "" when
+// the action has no optional-filter modal.
+func diagnosticActionPreset(kind domain.ActionType) string {
+	switch kind {
+	case domain.ActionPruneSystem:
+		return "system"
+	case domain.ActionPruneBuildxSourceCache:
+		return "buildx"
+	case domain.ActionPruneBuildxAll:
+		return "buildx-all"
+	case domain.ActionRemoveStopped:
+		return "containers"
+	case domain.ActionPruneOrphanVolumes:
+		return "volumes"
+	case domain.ActionPruneNetworks:
+		return "networks"
+	case domain.ActionOpenCleanupForm:
+		return "default"
+	default:
+		return ""
+	}
+}
+
+// runDiagnosticAction runs with defaults (no optional filters) after confirm.
 func (m *Model) runDiagnosticAction(a domain.DiagnosticAction) tea.Cmd {
+	return m.runDiagnosticActionMode(a, false)
+}
+
+// runDiagnosticActionOptions opens the cleanup form (Alt+key).
+func (m *Model) runDiagnosticActionOptions(a domain.DiagnosticAction) tea.Cmd {
+	return m.runDiagnosticActionMode(a, true)
+}
+
+func (m *Model) runDiagnosticActionMode(a domain.DiagnosticAction, withOptions bool) tea.Cmd {
 	if a.Navigate != nil {
 		m.currentSection = *a.Navigate
 		m.selectedIdx = 0
@@ -4834,14 +4955,22 @@ func (m *Model) runDiagnosticAction(a domain.DiagnosticAction) tea.Cmd {
 		m.clearFileSelections()
 		return m.refreshCurrentSectionCmd()
 	}
-	switch a.Kind {
-	case domain.ActionOpenCleanupForm:
-		m.openCleanupForm()
-		return nil
-	case domain.ActionGenerateReport:
+	if a.Kind == domain.ActionGenerateReport {
 		return tea.Batch(m.startOp("Generating diagnostic report"), m.generateDiagnosticReportCmd())
 	}
-
+	// Disk Cleanup always opens the full form.
+	if a.Kind == domain.ActionOpenCleanupForm {
+		m.openCleanupFormPreset("default")
+		return nil
+	}
+	// Modifier: optional filters / scopes modal.
+	if withOptions {
+		if preset := diagnosticActionPreset(a.Kind); preset != "" {
+			m.openCleanupFormPreset(preset)
+			return nil
+		}
+	}
+	// Default: confirm, then execute without filters.
 	frees, keeps := diagnosticActionCopy(a.Kind, m.diskUsage)
 	m.confirmData = domain.ConfirmModalData{
 		Title:       a.Label,

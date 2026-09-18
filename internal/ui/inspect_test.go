@@ -115,7 +115,7 @@ func TestRenderSystemSection_IncludesAnalyzerAndAlerts(t *testing.T) {
 	// systemBodyLines; renderSystemSection only draws the visible slice.
 	full := m.systemBodyLines(100)
 	out := strings.Join(full, "\n")
-	for _, want := range []string{"HOST LOAD", "CONTAINER LOAD", "DISK USAGE", "DAEMON INFO", "overlay2", "Reclaimable Space:"} {
+	for _, want := range []string{"HOST LOAD", "CONTAINER LOAD", "DISK USAGE", "DAEMON", "overlay2", "Reclaimable:"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("system section is missing %q", want)
 		}

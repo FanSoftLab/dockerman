@@ -718,9 +718,15 @@ func TestRecordedClickRowsMatchRenderedFrame(t *testing.T) {
 	if len(diag.diagnosticActionRows) == 0 {
 		t.Fatal("no Diagnostics hub rows were recorded for hit-testing")
 	}
-	for row, idx := range diag.diagnosticActionRows {
-		if row >= len(dLines) {
-			t.Fatalf("recorded row %d is outside the frame (%d lines)", row, len(dLines))
+	// diagnosticActionRows keys are absolute body-line indices. Map to the
+	// terminal frame via diagnosticScroll + diagnosticBodyTop.
+	for bodyLine, idx := range diag.diagnosticActionRows {
+		if bodyLine < diag.diagnosticScroll || bodyLine >= diag.diagnosticScroll+diag.diagnosticVisibleRows {
+			continue // off-screen after windowing
+		}
+		row := diag.diagnosticBodyTop + (bodyLine - diag.diagnosticScroll)
+		if row < 0 || row >= len(dLines) {
+			t.Fatalf("mapped row %d (body %d) is outside the frame (%d lines)", row, bodyLine, len(dLines))
 		}
 		if want := diag.diagnosticActions[idx].Label; !strings.Contains(dLines[row], want) {
 			t.Errorf("Diagnostics row %d should hold %q, got %q", row, want, strings.TrimSpace(dLines[row]))

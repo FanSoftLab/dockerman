@@ -1977,35 +1977,37 @@ func (d *DockerService) PruneSystemCmd() tea.Cmd {
 		if err := d.ensureClient(); err != nil {
 			return ActionResultMsg{Err: err}
 		}
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 		defer cancel()
 
-		// Default system prune: remove unused containers, networks and images
-		// older than 24h. Volumes are intentionally NOT pruned to avoid
-		// irreversible data loss (matches `docker system prune` without `-v`).
-		pruneFilters := filters.NewArgs(filters.Arg("until", "24h"))
+		// Matches `docker system prune -f` (no -v, no until): unused containers,
+		// networks and dangling/unused images. Volumes are kept on purpose.
+		pruneFilters := filters.NewArgs()
 
-		_, _, before := getHostDiskUsage("/")
 		var errs []error
-		if _, err := d.cli.ContainersPrune(ctx, pruneFilters); err != nil {
-			errs = append(errs, fmt.Errorf("containers prune: %w", err))
+		var space int64
+		if r, err := d.cli.ContainersPrune(ctx, pruneFilters); err != nil {
+			errs = append(errs, fmt.Errorf("containers: %w", err))
+		} else {
+			space += int64(r.SpaceReclaimed)
 		}
 		if _, err := d.cli.NetworksPrune(ctx, pruneFilters); err != nil {
-			errs = append(errs, fmt.Errorf("networks prune: %w", err))
+			errs = append(errs, fmt.Errorf("networks: %w", err))
 		}
-		if _, err := d.cli.ImagesPrune(ctx, pruneFilters); err != nil {
-			errs = append(errs, fmt.Errorf("images prune: %w", err))
+		if r, err := d.cli.ImagesPrune(ctx, pruneFilters); err != nil {
+			errs = append(errs, fmt.Errorf("images: %w", err))
+		} else {
+			space += int64(r.SpaceReclaimed)
 		}
-		_, _, after := getHostDiskUsage("/")
 
+		if len(errs) > 0 && space == 0 {
+			return ActionResultMsg{Err: fmt.Errorf("prune failed: %v", errs)}
+		}
+		msg := fmt.Sprintf("Pruned unused containers, networks and images (volumes kept). Reclaimed %s", formatBytes(space))
 		if len(errs) > 0 {
-			return ActionResultMsg{Err: fmt.Errorf("prune errors: %v", errs)}
+			msg += fmt.Sprintf(" (partial: %v)", errs)
 		}
-		reclaimed := before - after
-		if reclaimed < 0 {
-			reclaimed = 0
-		}
-		return ActionResultMsg{Message: fmt.Sprintf("Docker pruned (containers, networks, images older than 24h; volumes preserved). Approx. reclaimed space: %s", formatBytes(reclaimed))}
+		return ActionResultMsg{Message: msg}
 	}
 }
 

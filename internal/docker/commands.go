@@ -241,64 +241,150 @@ func (d *DockerService) BuildxPruneReserveCmd(reserved string) tea.Cmd {
 
 func (d *DockerService) BuildxPruneUntilCmd(until string) tea.Cmd {
 	return func() tea.Msg {
-		if strings.TrimSpace(until) == "" {
-			until = "168h"
-		}
 		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 		defer cancel()
 
-		cmd := exec.CommandContext(ctx, "docker", "buildx", "prune", "--filter", "until="+until, "-f")
+		args := []string{"buildx", "prune", "-f"}
+		until = strings.TrimSpace(until)
+		if until != "" {
+			args = append(args, "--filter", "until="+until)
+		}
+		cmd := exec.CommandContext(ctx, "docker", args...)
 		out, err := cmd.CombinedOutput()
 		if err != nil {
-			return ActionResultMsg{Err: fmt.Errorf("buildx prune (until %s): %v: %s", until, err, string(out))}
+			return ActionResultMsg{Err: fmt.Errorf("buildx prune: %v: %s", err, string(out))}
 		}
 		reclaimed := extractReclaimedSpace(string(out))
-		if reclaimed != "" {
-			return ActionResultMsg{Message: fmt.Sprintf("Buildx cache pruned (until %s) — reclaimed: %s", until, reclaimed)}
+		scope := "all ages"
+		if until != "" {
+			scope = "until " + until
 		}
-		return ActionResultMsg{Message: fmt.Sprintf("Buildx cache pruned (until %s)", until)}
+		if reclaimed != "" {
+			return ActionResultMsg{Message: fmt.Sprintf("Buildx cache pruned (%s) — reclaimed: %s", scope, reclaimed)}
+		}
+		return ActionResultMsg{Message: fmt.Sprintf("Buildx cache pruned (%s)", scope)}
 	}
 }
 
 func (d *DockerService) SystemPruneUntilCmd(until string) tea.Cmd {
 	return func() tea.Msg {
-		if strings.TrimSpace(until) == "" {
-			until = "24h"
-		}
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 		defer cancel()
 
-		cmd := exec.CommandContext(ctx, "docker", "system", "prune", "-f", "--filter", "until="+until)
+		args := []string{"system", "prune", "-f"}
+		until = strings.TrimSpace(until)
+		if until != "" {
+			args = append(args, "--filter", "until="+until)
+		}
+		cmd := exec.CommandContext(ctx, "docker", args...)
 		out, err := cmd.CombinedOutput()
 		if err != nil {
-			return ActionResultMsg{Err: fmt.Errorf("system prune (until %s): %v: %s", until, err, string(out))}
+			return ActionResultMsg{Err: fmt.Errorf("system prune: %v: %s", err, string(out))}
 		}
 		reclaimed := extractReclaimedSpace(string(out))
-		if reclaimed != "" {
-			return ActionResultMsg{Message: fmt.Sprintf("System pruned (until %s, no volumes) — reclaimed: %s", until, reclaimed)}
+		scope := "all unused (no volumes)"
+		if until != "" {
+			scope = "until " + until + ", no volumes"
 		}
-		return ActionResultMsg{Message: fmt.Sprintf("System pruned (until %s, no volumes)", until)}
+		if reclaimed != "" {
+			return ActionResultMsg{Message: fmt.Sprintf("System pruned (%s) — reclaimed: %s", scope, reclaimed)}
+		}
+		return ActionResultMsg{Message: fmt.Sprintf("System pruned (%s)", scope)}
 	}
 }
 
 func (d *DockerService) ContainersPruneUntilCmd(until string) tea.Cmd {
 	return func() tea.Msg {
-		if strings.TrimSpace(until) == "" {
-			until = "24h"
-		}
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 		defer cancel()
 
-		cmd := exec.CommandContext(ctx, "docker", "container", "prune", "-f", "--filter", "until="+until)
+		args := []string{"container", "prune", "-f"}
+		until = strings.TrimSpace(until)
+		if until != "" {
+			args = append(args, "--filter", "until="+until)
+		}
+		cmd := exec.CommandContext(ctx, "docker", args...)
 		out, err := cmd.CombinedOutput()
 		if err != nil {
-			return ActionResultMsg{Err: fmt.Errorf("container prune (until %s): %v: %s", until, err, string(out))}
+			return ActionResultMsg{Err: fmt.Errorf("container prune: %v: %s", err, string(out))}
+		}
+		reclaimed := extractReclaimedSpace(string(out))
+		scope := "all stopped"
+		if until != "" {
+			scope = "until " + until
+		}
+		if reclaimed != "" {
+			return ActionResultMsg{Message: fmt.Sprintf("Stopped containers pruned (%s) — reclaimed: %s", scope, reclaimed)}
+		}
+		return ActionResultMsg{Message: fmt.Sprintf("Stopped containers pruned (%s)", scope)}
+	}
+}
+
+// ImagesPruneCmd removes unused images. danglingOnly=true keeps only dangling
+// (default docker image prune). until and label are optional filters.
+func (d *DockerService) ImagesPruneCmd(until, label string, danglingOnly bool) tea.Cmd {
+	return func() tea.Msg {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+		defer cancel()
+
+		args := []string{"image", "prune", "-f"}
+		if !danglingOnly {
+			args = append(args, "-a")
+		}
+		until = strings.TrimSpace(until)
+		if until != "" {
+			args = append(args, "--filter", "until="+until)
+		}
+		label = strings.TrimSpace(label)
+		if label != "" {
+			args = append(args, "--filter", "label="+label)
+		}
+		cmd := exec.CommandContext(ctx, "docker", args...)
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			return ActionResultMsg{Err: fmt.Errorf("image prune: %v: %s", err, string(out))}
+		}
+		reclaimed := extractReclaimedSpace(string(out))
+		kind := "all unused"
+		if danglingOnly {
+			kind = "dangling only"
+		}
+		if reclaimed != "" {
+			return ActionResultMsg{Message: fmt.Sprintf("Images pruned (%s) — reclaimed: %s", kind, reclaimed)}
+		}
+		return ActionResultMsg{Message: fmt.Sprintf("Images pruned (%s)", kind)}
+	}
+}
+
+// NetworksPruneCmd removes unused networks.
+func (d *DockerService) NetworksPruneCmd() tea.Cmd {
+	return func() tea.Msg {
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		cmd := exec.CommandContext(ctx, "docker", "network", "prune", "-f")
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			return ActionResultMsg{Err: fmt.Errorf("network prune: %v: %s", err, string(out))}
+		}
+		return ActionResultMsg{Message: "Unused networks pruned"}
+	}
+}
+
+// VolumesPruneCmd removes unused (orphan) volumes.
+func (d *DockerService) VolumesPruneCmd() tea.Cmd {
+	return func() tea.Msg {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+		defer cancel()
+		cmd := exec.CommandContext(ctx, "docker", "volume", "prune", "-f")
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			return ActionResultMsg{Err: fmt.Errorf("volume prune: %v: %s", err, string(out))}
 		}
 		reclaimed := extractReclaimedSpace(string(out))
 		if reclaimed != "" {
-			return ActionResultMsg{Message: fmt.Sprintf("Stopped containers pruned (until %s) — reclaimed: %s", until, reclaimed)}
+			return ActionResultMsg{Message: fmt.Sprintf("Orphan volumes pruned — reclaimed: %s", reclaimed)}
 		}
-		return ActionResultMsg{Message: fmt.Sprintf("Stopped containers pruned (until %s)", until)}
+		return ActionResultMsg{Message: "Orphan volumes pruned"}
 	}
 }
 

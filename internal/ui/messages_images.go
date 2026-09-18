@@ -84,19 +84,27 @@ func (m *Model) handleImageMessages(msg tea.Msg) []tea.Cmd {
 		}
 
 	case docker.ImageUpdateMsg:
+		m.opRunning = false
+		m.opTotal = 0
+		m.opDone = 0
 		if msg.Err != nil {
 			m.statusNotification = "Update failed: " + msg.Err.Error()
 		} else {
 			m.statusNotification = msg.Message
 			cmds = append(cmds, m.dockerService.FetchImagesCmd())
+			cmds = append(cmds, m.dockerService.FetchDiskUsageCmd())
 		}
 
 	case docker.ImageRemoveMsg:
+		m.opRunning = false
+		m.opTotal = 0
+		m.opDone = 0
 		if msg.Err != nil {
 			m.statusNotification = "Image cleanup failed: " + msg.Err.Error()
 		} else {
 			m.statusNotification = msg.Message
 			cmds = append(cmds, m.dockerService.FetchImagesCmd())
+			cmds = append(cmds, m.dockerService.FetchDiskUsageCmd())
 		}
 
 	case docker.ImageDetailMsg:

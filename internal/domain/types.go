@@ -691,17 +691,23 @@ type EditEnvForm struct {
 }
 
 // CleanupForm holds the parameters for the disk-cleanup modal.
+// Filter string fields are optional: leave empty to apply no age/label filter.
 type CleanupForm struct {
-	ProjectName      string // --project-name (for compose down)
-	ReservedSpace    string // buildx --reserved-space, default "5g"
-	BuildCacheMaxAge string // buildx --filter until=, default "168h"
-	Until            string // system/container prune --filter until=, default "24h"
+	ProjectName      string // --project-name (compose down only)
+	ReservedSpace    string // buildx --reserved-space (e.g. "5g"); empty → "5g"
+	BuildCacheMaxAge string // optional buildx until= (e.g. "168h"); empty → no age filter
+	Until            string // optional system/container/image until=; empty → no age filter
+	LabelFilter      string // optional label=key=value for image prune
 
 	RunBuildxReserve   bool // docker buildx prune --reserved-space -f
-	RunBuildxUntil     bool // docker buildx prune --filter "until=..." -f
-	RunSystemPrune     bool // docker system prune -f --filter "until=..." (no -v)
-	RunContainersPrune bool // docker container prune -f --filter "until=..."
-	RunComposeDown     bool // docker compose --project-name X down --remove-orphans -v --rmi local
+	RunBuildxUntil     bool // docker buildx prune [-f] [--filter until=…]
+	RunSystemPrune     bool // docker system prune -f (containers+networks+images, no -v)
+	RunContainersPrune bool // docker container prune -f
+	RunImagesPrune     bool // docker image prune -f (+ -a unless DanglingOnly)
+	RunNetworksPrune   bool // docker network prune -f
+	RunVolumesPrune    bool // docker volume prune -f (orphans only)
+	RunComposeDown     bool // compose down --remove-orphans -v --rmi local
+	DanglingOnly       bool // when RunImagesPrune: only dangling images
 }
 
 // ---------------------------------------------------------------------------

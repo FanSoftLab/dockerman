@@ -80,7 +80,7 @@ func (m *ModalView) textFormContent(title string, labels, values []string, input
 
 	// Size inputs against the compact form modal width, not the full terminal.
 	boxW := formModalWidth(termWidth)
-	inner := boxW - 4 // ModalBox Padding(1, 2)
+	inner := boxW - 4   // ModalBox Padding(1, 2)
 	avail := inner - 31 // 2 mark + 28 label + 1 space
 	if avail < 16 {
 		avail = 16
@@ -569,37 +569,47 @@ func (m *ModalView) RenderCleanup(form domain.CleanupForm, inputs []textinput.Mo
 		return "[ ]"
 	}
 
-	labels := []string{"Project Name (compose):", "Reserved Space (buildx):", "Build Cache Max Age:", "Prune Until Filter:"}
-	values := []string{form.ProjectName, form.ReservedSpace, form.BuildCacheMaxAge, form.Until}
+	labels := []string{
+		"Until filter (optional, e.g. 24h):",
+		"Build cache max age (optional):",
+		"Label filter (optional, key=value):",
+		"Reserved space (buildx):",
+		"Compose project name:",
+	}
+	values := []string{form.Until, form.BuildCacheMaxAge, form.LabelFilter, form.ReservedSpace, form.ProjectName}
 
-	// Build form without hint (will add hint at bottom)
-	formContent := m.textFormContent("Disk Cleanup", labels, values, inputs, "", termWidth, activeField)
+	formContent := m.textFormContent("Disk Cleanup — filters optional", labels, values, inputs, "", termWidth, activeField)
 
-	// Append checkbox options with highlighting
 	checkboxLines := []string{
 		"",
-		m.styles.FieldKey.Render("Options:"),
+		m.styles.MutedText.Render("Empty filters = no age/label limit. Toggle scopes below, Enter to run."),
+		"",
+		m.styles.FieldKey.Render("Scopes:"),
 	}
 	checkboxOpts := []struct {
 		checked bool
 		label   string
+		adv     bool
 	}{
-		{form.RunBuildxReserve, "Buildx Prune (reserved-space)"},
-		{form.RunBuildxUntil, "Buildx Prune (until filter)"},
-		{form.RunSystemPrune, "System Prune"},
-		{form.RunContainersPrune, "Containers Prune"},
-		{form.RunComposeDown, "Compose Down"},
+		{form.RunSystemPrune, "System prune (containers + networks + images, no volumes)", false},
+		{form.RunContainersPrune, "Containers prune (stopped only)", false},
+		{form.RunImagesPrune, "Images prune", false},
+		{form.DanglingOnly, "  └ images: dangling only (off = all unused)", false},
+		{form.RunNetworksPrune, "Networks prune", false},
+		{form.RunVolumesPrune, "Volumes prune (orphans only)", false},
+		{form.RunBuildxUntil, "Buildx prune (uses build-cache max age if set)", false},
+		{form.RunBuildxReserve, "Buildx prune (keep reserved space)", false},
+		{form.RunComposeDown, "Compose down + volumes + local images", true},
 	}
+	const textFields = 5
 	for i, opt := range checkboxOpts {
-		// Compose Down is the riskiest option and affects running environments,
-		// so it is grouped under an "Advanced" header rather than the base list.
-		if i == len(checkboxOpts)-1 {
+		if opt.adv {
 			checkboxLines = append(checkboxLines, "")
 			checkboxLines = append(checkboxLines, m.styles.FieldKey.Render("Advanced (affects running environment):"))
 		}
-		fieldIdx := 4 + i
+		fieldIdx := textFields + i
 		label := opt.label
-		if i == len(checkboxOpts)-1 {
+		if opt.adv {
 			label = opt.label + "  " + m.renderRiskBadge(domain.RiskAggressive)
 		}
 		line := fmt.Sprintf("%s %s", check(opt.checked), m.styles.FieldValue.Render(label))
@@ -609,9 +619,7 @@ func (m *ModalView) RenderCleanup(form domain.CleanupForm, inputs []textinput.Mo
 		checkboxLines = append(checkboxLines, line)
 	}
 
-	// Add hint at the bottom
-	hint := m.renderKeyHints("[ Tab / ↑↓ ] Move  |  [ Space ] Toggle checkbox  |  [ Enter ] Run  |  [ Esc ] Cancel")
-
+	hint := m.renderKeyHints("[ Tab / ↑↓ ] Move  |  [ Space ] Toggle  |  [ Enter ] Run  |  [ Esc ] Cancel")
 	content := formContent + "\n" + strings.Join(checkboxLines, "\n") + "\n\n" + hint
 	return centerModal(m.modalBox(termWidth).Render(content), termWidth, termHeight)
 }

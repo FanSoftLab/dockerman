@@ -185,19 +185,19 @@ type LogState struct {
 
 // FileMgrState holds the two-pane file manager state.
 type FileMgrState struct {
-	localFiles           []domain.FileItem
-	containerFiles       []domain.FileItem
-	containerFileCache   map[string][]domain.FileItem
-	localPath            string
-	containerPath        string
-	selectedLocalIdx     int
-	selectedContIdx      int
-	localSelection       map[int]bool
-	containerSelection   map[int]bool
-	localSelAnchor       int
-	containerSelAnchor   int
-	pendingDeletes       []string
-	pendingDeleteCont    bool
+	localFiles         []domain.FileItem
+	containerFiles     []domain.FileItem
+	containerFileCache map[string][]domain.FileItem
+	localPath          string
+	containerPath      string
+	selectedLocalIdx   int
+	selectedContIdx    int
+	localSelection     map[int]bool
+	containerSelection map[int]bool
+	localSelAnchor     int
+	containerSelAnchor int
+	pendingDeletes     []string
+	pendingDeleteCont  bool
 	// Pending copy operations (for batch overwrite confirmation)
 	pendingCopies       []pendingCopyItem
 	pendingCopyCont     bool // true = container→local, false = local→container
@@ -232,27 +232,27 @@ type ModalState struct {
 	// primary-keys row. Toggled with '.' while the workspace has focus.
 	actionBarExpanded bool
 	// Pending view operation type for Dockerfile/Compose file
-	pendingViewOp        string // "dockerfile" or "compose"
-	runForm              domain.RunContainerForm
-	createNetForm        domain.CreateNetworkForm
-	createVolForm        domain.CreateVolumeForm
-	limitsForm           domain.LimitsForm
-	saveLogForm          domain.SaveLogForm
-	pullImageForm        domain.PullImageForm
-	scaleComposeForm     domain.ScaleComposeForm
-	editFileForm         domain.EditFileForm
-	viewFileModal        domain.ViewFileModal
-	moveFileForm         domain.MoveFileForm
-	editEnvForm          domain.EditEnvForm
-	cleanupForm          domain.CleanupForm
-	renameForm           domain.RenameContainerForm
-	commitForm           domain.CommitContainerForm
-	imageTagForm         domain.ImageTagForm
-	imagePushForm        domain.ImagePushForm
-	imageSearchForm      domain.ImageSearchForm
-	eventsFilterForm     domain.EventsFilterForm
-	diffData             docker.FileDiffData
-	diffContent          string
+	pendingViewOp    string // "dockerfile" or "compose"
+	runForm          domain.RunContainerForm
+	createNetForm    domain.CreateNetworkForm
+	createVolForm    domain.CreateVolumeForm
+	limitsForm       domain.LimitsForm
+	saveLogForm      domain.SaveLogForm
+	pullImageForm    domain.PullImageForm
+	scaleComposeForm domain.ScaleComposeForm
+	editFileForm     domain.EditFileForm
+	viewFileModal    domain.ViewFileModal
+	moveFileForm     domain.MoveFileForm
+	editEnvForm      domain.EditEnvForm
+	cleanupForm      domain.CleanupForm
+	renameForm       domain.RenameContainerForm
+	commitForm       domain.CommitContainerForm
+	imageTagForm     domain.ImageTagForm
+	imagePushForm    domain.ImagePushForm
+	imageSearchForm  domain.ImageSearchForm
+	eventsFilterForm domain.EventsFilterForm
+	diffData         docker.FileDiffData
+	diffContent      string
 }
 
 // SystemState holds host/Docker aggregates, alerts, cleanup policies, system
@@ -278,6 +278,15 @@ type SystemState struct {
 	systemScroll        int
 	systemLineCount     int
 	systemVisibleRows   int
+
+	// Diagnostics body window (Alerts / History / Storage / Hub). Same pattern
+	// as systemScroll so tall panels get a real scrollbar instead of clipping.
+	diagnosticScroll      int
+	diagnosticLineCount   int
+	diagnosticVisibleRows int
+	// diagnosticBodyTop is the terminal row of the first visible body line
+	// (below the sticky tab bar). Used to map clicks → absolute body lines.
+	diagnosticBodyTop int
 }
 
 // EventsState holds the live Docker events stream and its filter controls.

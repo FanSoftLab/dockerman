@@ -116,28 +116,39 @@ func (m *Model) renderImageHistory(wsWidth int) string {
 	}
 
 	const numW, sizeW, dateW = 6, 11, 12
-	cmdW := wsWidth - numW - sizeW - dateW - 6 // separators + padding
+	cmdW := wsWidth - numW - sizeW - dateW - 8
 	if cmdW < 20 {
 		cmdW = 20
 	}
 
-	rows := make([]string, 0, len(m.imageHistory)+1)
-	rows = append(rows, m.styles.TableHeader.Render(
-		padLine(fmt.Sprintf("%-*s %-*s %-*s %s", numW, "#", sizeW, "SIZE", dateW, "CREATED", "COMMAND"), wsWidth)))
-	for i, h := range m.imageHistory {
+	maxLines := m.tableView.height - 3
+	if maxLines < 5 {
+		maxLines = 10
+	}
+	// History rows are not driven by selectedIdx (that selects the image);
+	// window from the top unless content is long — use offset 0 windowed by height.
+	total := len(m.imageHistory)
+	start, end := 0, total
+	if total > maxLines {
+		start, end = WindowedRows(total, 0, maxLines)
+	}
+
+	header := m.styles.TableHeader.Render(
+		padLine(fmt.Sprintf("%-*s %-*s %-*s %s", numW, "#", sizeW, "SIZE", dateW, "CREATED", "COMMAND"), wsWidth-2))
+	hint := m.styles.MutedText.Render("  layer stack (newest first) · size is that layer only")
+	var data []string
+	for i := start; i < end; i++ {
+		h := m.imageHistory[i]
 		line := fmt.Sprintf("%-*d %-*s %-*s %s",
-			numW, len(m.imageHistory)-i,
+			numW, total-i,
 			sizeW, h.SizeStr,
 			dateW, truncateString(h.Created, 10),
 			truncateString(historyCommand(h.CreatedBy), cmdW),
 		)
-		if i == m.selectedIdx {
-			rows = append(rows, m.styles.TableRowSelected.Render(padLine(truncateString(line, wsWidth), wsWidth)))
-		} else {
-			rows = append(rows, m.styles.TableRow.Render(padLine(truncateString(line, wsWidth), wsWidth)))
-		}
+		data = append(data, m.styles.TableRow.Render(padLine(truncateString(line, wsWidth-2), wsWidth-2)))
 	}
-	return strings.Join(rows, "\n")
+	content := header + "\n" + hint + "\n" + strings.Join(data, "\n")
+	return WithAutoScrollbar(DefaultScrollbarStyles(m.styles), content, total, maxLines, start, 2)
 }
 
 func (m *Model) renderImageContainers(wsWidth int) string {
@@ -147,13 +158,25 @@ func (m *Model) renderImageContainers(wsWidth int) string {
 	if len(m.imageContainers) == 0 {
 		return m.styles.MutedText.Render("No running or stopped containers use this image.")
 	}
-	rows := make([]string, 0, len(m.imageContainers)+1)
-	rows = append(rows, m.styles.TableHeader.Render(padLine(fmt.Sprintf("%-28s %s", "CONTAINER", "STATE"), wsWidth)))
-	for _, c := range m.imageContainers {
-		row := fmt.Sprintf("%-28s %s", truncateString(c.Name, 26), c.State)
-		rows = append(rows, m.styles.TableRow.Render(padLine(truncateString(row, wsWidth), wsWidth)))
+	maxLines := m.tableView.height - 2
+	if maxLines < 5 {
+		maxLines = 10
 	}
-	return strings.Join(rows, "\n")
+	total := len(m.imageContainers)
+	start, end := 0, total
+	if total > maxLines {
+		start, end = WindowedRows(total, 0, maxLines)
+	}
+	header := m.styles.TableHeader.Render(padLine(fmt.Sprintf("%-28s %s", "CONTAINER", "STATE"), wsWidth-2))
+	hint := m.styles.MutedText.Render("  containers that reference this image tag")
+	var data []string
+	for i := start; i < end; i++ {
+		c := m.imageContainers[i]
+		row := fmt.Sprintf("%-28s %s", truncateString(c.Name, 26), c.State)
+		data = append(data, m.styles.TableRow.Render(padLine(truncateString(row, wsWidth-2), wsWidth-2)))
+	}
+	content := header + "\n" + hint + "\n" + strings.Join(data, "\n")
+	return WithAutoScrollbar(DefaultScrollbarStyles(m.styles), content, total, maxLines, start, 2)
 }
 
 // loadImageTabContentCmd fetches the data needed for the selected image's

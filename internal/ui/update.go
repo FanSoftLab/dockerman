@@ -142,7 +142,13 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			case domain.SectionCompose:
 				cmds = append(cmds, m.dockerService.FetchComposeStacksCmd())
 			case domain.SectionDiagnostics:
+				// Keep Alerts / Storage / Observations in sync after ops on
+				// other tabs: disk breakdown, host stats, volumes (orphans),
+				// and container list (stopped counts).
 				cmds = append(cmds, m.dockerService.FetchDiskUsageCmd())
+				cmds = append(cmds, m.dockerService.FetchSystemStatsCmd())
+				cmds = append(cmds, m.dockerService.FetchVolumesCmd())
+				cmds = append(cmds, m.dockerService.FetchContainersCmd())
 				cmds = append(cmds, m.dockerService.FetchAllContainerStatsCmd())
 			}
 		}
@@ -514,10 +520,14 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 		}
 
-		// Phase 1 shortcuts are dispatched first, but only claim (section, tab,
-		// key) combinations that the switch below leaves unhandled.
-		if m.currentFocus != domain.FocusSidebar {
+		// Section shortcuts (Diagnostics hub keys, image/volume actions, …).
+		// Diagnostics must respond even when focus is still on the sidebar —
+		// otherwise [p]/[b]/… look broken until the user presses Tab.
+		if m.currentFocus != domain.FocusSidebar || m.currentSection == domain.SectionDiagnostics {
 			if cmd, handled := m.handleSectionKeys(msg.String()); handled {
+				if m.currentFocus == domain.FocusSidebar {
+					m.currentFocus = domain.FocusWorkspace
+				}
 				if cmd != nil {
 					cmds = append(cmds, cmd)
 				}
@@ -622,6 +632,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			case domain.SectionDiagnostics:
 				if tabs := domain.DiagnosticTabs(); tabIdx < len(tabs) {
 					m.diagnosticTab = tabs[tabIdx]
+					m.diagnosticScroll = 0
 				}
 			}
 
@@ -636,6 +647,9 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				// The System workspace is taller than the screen: arrows and
 				// j/k both scroll it (the Actions hub lives in Diagnostics).
 				m.scrollSystem(-1)
+			} else if m.currentSection == domain.SectionDiagnostics && m.currentFocus != domain.FocusSidebar && m.diagnosticTab != domain.DiagTabHub {
+				// Alerts / History / Storage: j/k scrolls the body window.
+				m.scrollDiagnostics(-1)
 			} else if m.currentFocus == domain.FocusSidebar {
 				if prev := m.sectionInNavOrder(-1); prev != m.currentSection {
 					m.switchSection(prev)
@@ -714,6 +728,8 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		case "down", "j":
 			if m.currentSection == domain.SectionSystem && m.currentFocus != domain.FocusSidebar {
 				m.scrollSystem(1)
+			} else if m.currentSection == domain.SectionDiagnostics && m.currentFocus != domain.FocusSidebar && m.diagnosticTab != domain.DiagTabHub {
+				m.scrollDiagnostics(1)
 			} else if m.currentFocus == domain.FocusSidebar {
 				if next := m.sectionInNavOrder(1); next != m.currentSection {
 					m.switchSection(next)
@@ -839,6 +855,17 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					m.scrollSystem(-m.systemScrollRows())
 				case "pgdown":
 					m.scrollSystem(m.systemScrollRows())
+				}
+			} else if m.currentSection == domain.SectionDiagnostics && m.currentFocus != domain.FocusSidebar {
+				switch msg.String() {
+				case "home":
+					m.scrollDiagnosticsTo(0)
+				case "end":
+					m.scrollDiagnosticsTo(m.diagnosticLineCount)
+				case "pgup":
+					m.scrollDiagnostics(-m.diagnosticVisibleRows)
+				case "pgdown":
+					m.scrollDiagnostics(m.diagnosticVisibleRows)
 				}
 			} else if m.currentSection == domain.SectionCompose && m.currentFocus != domain.FocusSidebar {
 				// Compose tabs: Containers, Images, Volumes - home/end/pgup/pgdown
@@ -1434,20 +1461,6 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			if m.currentSection == domain.SectionContainers && len(m.containers) > m.selectedIdx {
 				c := m.containers[m.selectedIdx]
 				m.limitsForm = domain.LimitsForm{
-				ContainerID:   c.ID,
-				ContainerName: c.Name,
-				CPUInput:      "1.0",
-				MemoryInput:   "512MB",
-				PIDsInput:     "",
-				RestartPolicy: "",
-			}
-			m.formActiveField = 0
-			m.activeModal = domain.ModalLimits
-		} else if m.currentSection == domain.SectionCompose && m.composeTab == domain.ComposeTabContainers {
-			st := m.selectedCompose()
-			if st != nil && m.composeContainerSelIdx >= 0 && m.composeContainerSelIdx < len(st.Containers) {
-				c := st.Containers[m.composeContainerSelIdx]
-				m.limitsForm = domain.LimitsForm{
 					ContainerID:   c.ID,
 					ContainerName: c.Name,
 					CPUInput:      "1.0",
@@ -1457,11 +1470,25 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				}
 				m.formActiveField = 0
 				m.activeModal = domain.ModalLimits
+			} else if m.currentSection == domain.SectionCompose && m.composeTab == domain.ComposeTabContainers {
+				st := m.selectedCompose()
+				if st != nil && m.composeContainerSelIdx >= 0 && m.composeContainerSelIdx < len(st.Containers) {
+					c := st.Containers[m.composeContainerSelIdx]
+					m.limitsForm = domain.LimitsForm{
+						ContainerID:   c.ID,
+						ContainerName: c.Name,
+						CPUInput:      "1.0",
+						MemoryInput:   "512MB",
+						PIDsInput:     "",
+						RestartPolicy: "",
+					}
+					m.formActiveField = 0
+					m.activeModal = domain.ModalLimits
+				}
+			} else if m.currentSection == domain.SectionCompose && len(m.compose) > m.selectedIdx {
+				st := m.compose[m.selectedIdx]
+				cmds = append(cmds, m.dockerService.ComposeLogsCmd(st.Name, st.ConfigPath))
 			}
-		} else if m.currentSection == domain.SectionCompose && len(m.compose) > m.selectedIdx {
-			st := m.compose[m.selectedIdx]
-			cmds = append(cmds, m.dockerService.ComposeLogsCmd(st.Name, st.ConfigPath))
-		}
 
 		case "s":
 			if m.currentSection == domain.SectionContainers && m.currentTab == domain.TabEnv && len(m.containers) > m.selectedIdx {
@@ -1496,36 +1523,36 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 
 		case "t":
-		if m.currentSection == domain.SectionContainers && len(m.containers) > m.selectedIdx {
-			c := m.containers[m.selectedIdx]
-			cmds = append(cmds, m.startOp(fmt.Sprintf("Stopping container '%s'", c.Name)))
-			cmds = append(cmds, m.dockerService.StopContainerCmd(c.ID))
-		} else if m.currentSection == domain.SectionCompose && m.composeTab == domain.ComposeTabContainers {
-			st := m.selectedCompose()
-			if st != nil && m.composeContainerSelIdx >= 0 && m.composeContainerSelIdx < len(st.Containers) {
-				c := st.Containers[m.composeContainerSelIdx]
+			if m.currentSection == domain.SectionContainers && len(m.containers) > m.selectedIdx {
+				c := m.containers[m.selectedIdx]
 				cmds = append(cmds, m.startOp(fmt.Sprintf("Stopping container '%s'", c.Name)))
 				cmds = append(cmds, m.dockerService.StopContainerCmd(c.ID))
+			} else if m.currentSection == domain.SectionCompose && m.composeTab == domain.ComposeTabContainers {
+				st := m.selectedCompose()
+				if st != nil && m.composeContainerSelIdx >= 0 && m.composeContainerSelIdx < len(st.Containers) {
+					c := st.Containers[m.composeContainerSelIdx]
+					cmds = append(cmds, m.startOp(fmt.Sprintf("Stopping container '%s'", c.Name)))
+					cmds = append(cmds, m.dockerService.StopContainerCmd(c.ID))
+				}
 			}
-		}
 
 		case "R":
-		if m.currentSection == domain.SectionContainers && len(m.containers) > m.selectedIdx {
-			c := m.containers[m.selectedIdx]
-			cmds = append(cmds, m.startOp(fmt.Sprintf("Restarting container '%s'", c.Name)))
-			cmds = append(cmds, m.dockerService.RestartContainerCmd(c.ID))
-		} else if m.currentSection == domain.SectionCompose && m.composeTab == domain.ComposeTabContainers {
-			st := m.selectedCompose()
-			if st != nil && m.composeContainerSelIdx >= 0 && m.composeContainerSelIdx < len(st.Containers) {
-				c := st.Containers[m.composeContainerSelIdx]
+			if m.currentSection == domain.SectionContainers && len(m.containers) > m.selectedIdx {
+				c := m.containers[m.selectedIdx]
 				cmds = append(cmds, m.startOp(fmt.Sprintf("Restarting container '%s'", c.Name)))
 				cmds = append(cmds, m.dockerService.RestartContainerCmd(c.ID))
+			} else if m.currentSection == domain.SectionCompose && m.composeTab == domain.ComposeTabContainers {
+				st := m.selectedCompose()
+				if st != nil && m.composeContainerSelIdx >= 0 && m.composeContainerSelIdx < len(st.Containers) {
+					c := st.Containers[m.composeContainerSelIdx]
+					cmds = append(cmds, m.startOp(fmt.Sprintf("Restarting container '%s'", c.Name)))
+					cmds = append(cmds, m.dockerService.RestartContainerCmd(c.ID))
+				}
+			} else if m.currentSection == domain.SectionCompose && len(m.compose) > m.selectedIdx {
+				st := m.compose[m.selectedIdx]
+				cmds = append(cmds, m.startOp(fmt.Sprintf("Restarting compose stack '%s'", st.Name)))
+				cmds = append(cmds, m.dockerService.ComposeRestartCmd(st.Name, st.ConfigPath))
 			}
-		} else if m.currentSection == domain.SectionCompose && len(m.compose) > m.selectedIdx {
-			st := m.compose[m.selectedIdx]
-			cmds = append(cmds, m.startOp(fmt.Sprintf("Restarting compose stack '%s'", st.Name)))
-			cmds = append(cmds, m.dockerService.ComposeRestartCmd(st.Name, st.ConfigPath))
-}
 
 		case "p":
 			if m.currentSection == domain.SectionImages {
@@ -1535,14 +1562,14 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			} else if m.currentSection == domain.SectionSystem {
 				m.confirmData = domain.ConfirmModalData{
 					Title:       "Prune Docker",
-					Message:     "Removes stopped containers, unused networks, and images not used for 24+ hours. Your volumes (data) are kept.",
+					Message:     "Removes stopped containers, unused networks, and unused/dangling images. Volumes (data) are kept.",
 					Action:      domain.ActionPruneSystem,
 					TargetID:    "system",
 					TargetName:  "Docker resources",
 					IsDangerous: false,
 					Risk:        domain.RiskSafe,
 					ShowRisk:    true,
-					WhatFrees:   "Stopped containers, unused networks, and images unused for 24+ hours.",
+					WhatFrees:   "Stopped containers, unused networks, and unused/dangling images.",
 					WhatKeeps:   "Volumes (your data), running containers, and images still in use.",
 				}
 				m.activeModal = domain.ModalConfirm

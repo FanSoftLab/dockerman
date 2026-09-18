@@ -146,6 +146,8 @@ func (s *Scrollbar) ScrollbarViewWithGap(gap string) string {
 // ListScrollbarView renders a scrollbar for a selection-windowed list
 // (tables that use calculateScrollOffset). totalItems is the full list
 // length, visible is how many rows fit, offset is the first visible index.
+// Returns "" when content fits (total <= visible) so callers can always
+// invoke it — the bar appears automatically only when needed.
 func ListScrollbarView(styles ScrollbarStyles, totalItems, visible, offset int) string {
 	return renderBar(styles, totalItems, visible, offset)
 }
@@ -165,6 +167,42 @@ func JoinWithScrollbar(content, bar, gap string) string {
 		bLines = append(bLines, " ")
 	}
 	return lipgloss.JoinHorizontal(lipgloss.Top, strings.Join(cLines, "\n"), gap, strings.Join(bLines, "\n"))
+}
+
+// WithAutoScrollbar attaches a list scrollbar next to content when total >
+// visible. stickyHeaderLines pads the track so the thumb lines up with the
+// data rows under a title/header. Safe to call when content still fits —
+// returns content unchanged.
+func WithAutoScrollbar(styles ScrollbarStyles, content string, total, visible, offset, stickyHeaderLines int) string {
+	bar := ListScrollbarView(styles, total, visible, offset)
+	if bar == "" {
+		return content
+	}
+	if stickyHeaderLines < 0 {
+		stickyHeaderLines = 0
+	}
+	pad := ""
+	if stickyHeaderLines > 0 {
+		pad = strings.Repeat(styles.Track.Render("│")+"\n", stickyHeaderLines)
+	}
+	return JoinWithScrollbar(content, pad+bar, " ")
+}
+
+// WindowedRows returns the visible slice of rows for a selection-windowed
+// list, using the same offset rules as table views.
+func WindowedRows(total, selected, maxVisible int) (start, end int) {
+	if maxVisible < 1 {
+		maxVisible = 1
+	}
+	if total <= 0 {
+		return 0, 0
+	}
+	start = calculateScrollOffset(selected, total, maxVisible)
+	end = start + maxVisible
+	if end > total {
+		end = total
+	}
+	return start, end
 }
 
 // max returns the larger of two integers.
