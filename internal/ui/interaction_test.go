@@ -94,7 +94,7 @@ func TestSystemSectionScrolls(t *testing.T) {
 		t.Error("the bottom of the System view must advertise that there is more above")
 	}
 	// The content that used to be clipped is now reachable.
-	if !strings.Contains(bottom, "Architecture:") {
+	if !strings.Contains(bottom, "Arch:") {
 		t.Error("the daemon info block must be reachable by scrolling to the end")
 	}
 	m.scrollSystemTo(0)
