@@ -814,64 +814,17 @@ func (m *Model) handleMouseMsg(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 			case tea.MouseButtonWheelDown:
 				m.scrollNetConn(wheelStep)
 			}
-		case m.activeModal == domain.ModalNone && m.currentSection == domain.SectionCompose && m.composeTab != domain.ComposeTabDetails && m.composeTab != domain.ComposeTabConfig && m.composeTab != domain.ComposeTabLogs && m.composeTab != domain.ComposeTabServices:
-			// Compose tab-specific lists (Containers, Images, Volumes) - wheel moves selection
-			// even if focus is still on the sidebar (wheel over the list is unambiguous).
+		case m.activeModal == domain.ModalNone && m.currentSection == domain.SectionCompose && m.composeHasSubList():
+			// Wheel navigates the focused list (stack or sub-list).
 			m.currentFocus = domain.FocusWorkspace
-			st := m.selectedCompose()
-			if st != nil {
-				switch m.composeTab {
-				case domain.ComposeTabContainers:
-					switch msg.Button {
-					case tea.MouseButtonWheelUp:
-						if m.composeContainerSelIdx > 0 {
-							m.composeContainerSelIdx--
-						}
-					case tea.MouseButtonWheelDown:
-						if m.composeContainerSelIdx < len(st.Containers)-1 {
-							m.composeContainerSelIdx++
-						}
-					}
-				case domain.ComposeTabImages:
-					seen := map[string]bool{}
-					var imgs []string
-					for _, s := range st.Services {
-						if s.Image != "" && !seen[s.Image] {
-							seen[s.Image] = true
-							imgs = append(imgs, s.Image)
-						}
-					}
-					switch msg.Button {
-					case tea.MouseButtonWheelUp:
-						if m.composeImageSelIdx > 0 {
-							m.composeImageSelIdx--
-						}
-					case tea.MouseButtonWheelDown:
-						if m.composeImageSelIdx < len(imgs)-1 {
-							m.composeImageSelIdx++
-						}
-					}
-				case domain.ComposeTabVolumes:
-					seen := map[string]bool{}
-					var vols []string
-					for _, s := range st.Services {
-						for _, v := range s.Volumes {
-							if !seen[v] {
-								seen[v] = true
-								vols = append(vols, v)
-							}
-						}
-					}
-					switch msg.Button {
-					case tea.MouseButtonWheelUp:
-						if m.composeVolumeSelIdx > 0 {
-							m.composeVolumeSelIdx--
-						}
-					case tea.MouseButtonWheelDown:
-						if m.composeVolumeSelIdx < len(vols)-1 {
-							m.composeVolumeSelIdx++
-						}
-					}
+			switch msg.Button {
+			case tea.MouseButtonWheelUp:
+				if cmd := m.composeListMove(-1); cmd != nil {
+					cmds = append(cmds, cmd)
+				}
+			case tea.MouseButtonWheelDown:
+				if cmd := m.composeListMove(1); cmd != nil {
+					cmds = append(cmds, cmd)
 				}
 			}
 		case m.activeModal == domain.ModalNone && m.sectionHasSelectableList():
@@ -1059,82 +1012,44 @@ func (m *Model) handleMouseMsg(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 		}
 	}
 
-	// Compose tab-specific lists (Containers, Images, Volumes tabs of a selected stack)
-	if m.currentSection == domain.SectionCompose {
-		st := m.selectedCompose()
-		if st != nil {
-			// Compute where the tab-specific content starts: after the compose table.
-			// Terminal rows: 0=header, 1=workspace border, 2=tabBar, 3=empty, 4=table header, 5=divider, 6+=data
-			maxLines := m.tableView.height - 2
-			if maxLines < 1 {
-				maxLines = 10
-			}
-			visibleCount := len(m.compose)
-			if visibleCount > maxLines {
-				visibleCount = maxLines
-			}
-			// table takes: header(1) + divider(1) + visibleCount data rows
-			// tabBar(row2) + empty(row3) + header(row4) + divider(row5) + visibleCount data rows = 6 + visibleCount
-			// + empty row + tab-specific header = 8 + visibleCount
-			dataTop := 8 + visibleCount
-
-			switch m.composeTab {
-			case domain.ComposeTabContainers:
-				if len(st.Containers) > 0 && y >= dataTop {
-					idx := m.visibleListIndex(len(st.Containers), y, dataTop, m.composeContainerSelIdx)
-					if idx >= 0 {
-						m.currentFocus = domain.FocusWorkspace
-						m.composeContainerSelIdx = idx
-						return m, tea.Batch(cmds...)
-					}
-				}
-			case domain.ComposeTabImages:
-				seen := map[string]bool{}
-				var imgs []string
-				for _, s := range st.Services {
-					if s.Image != "" && !seen[s.Image] {
-						seen[s.Image] = true
-						imgs = append(imgs, s.Image)
-					}
-				}
-				if len(imgs) > 0 && y >= dataTop {
-					idx := m.visibleListIndex(len(imgs), y, dataTop, m.composeImageSelIdx)
-					if idx >= 0 {
-						m.currentFocus = domain.FocusWorkspace
-						m.composeImageSelIdx = idx
-						return m, tea.Batch(cmds...)
-					}
-				}
-			case domain.ComposeTabVolumes:
-				seen := map[string]bool{}
-				var vols []string
-				for _, s := range st.Services {
-					for _, v := range s.Volumes {
-						if !seen[v] {
-							seen[v] = true
-							vols = append(vols, v)
-						}
-					}
-				}
-				if len(vols) > 0 && y >= dataTop {
-					idx := m.visibleListIndex(len(vols), y, dataTop, m.composeVolumeSelIdx)
-					if idx >= 0 {
-						m.currentFocus = domain.FocusWorkspace
-						m.composeVolumeSelIdx = idx
-						return m, tea.Batch(cmds...)
-					}
-				}
-			}
-		}
-	}
-
-	// Click anywhere in Compose workspace (not sidebar, not tab bar) -> focus workspace
-	// Only for tab-specific lists (Containers/Images/Volumes tabs), not for main stack list tabs.
-	if m.currentSection == domain.SectionCompose && y > 2 &&
-		(m.composeTab == domain.ComposeTabContainers ||
-			m.composeTab == domain.ComposeTabImages ||
-			m.composeTab == domain.ComposeTabVolumes) {
+	// Compose section mouse handling — hit-test against the rendered frame so
+	// layout chrome (header, borders, banners, hints) cannot shift the target.
+	if m.currentSection == domain.SectionCompose && y > 2 {
 		m.currentFocus = domain.FocusWorkspace
+
+		if m.composeHasSubList() {
+			if m.hitComposeBanner(y) {
+				m.composeSubListFocus = false
+				return m, tea.Batch(cmds...)
+			}
+			if idx := m.hitComposeListRow(y); idx >= 0 {
+				m.composeSubListFocus = true
+				switch m.composeTab {
+				case domain.ComposeTabConfig:
+					m.composeConfigSel = idx
+				case domain.ComposeTabServices:
+					m.composeServiceSel = idx
+				case domain.ComposeTabContainers:
+					m.composeContainerSelIdx = idx
+				case domain.ComposeTabImages:
+					m.composeImageSelIdx = idx
+				case domain.ComposeTabVolumes:
+					m.composeVolumeSelIdx = idx
+				}
+			}
+			return m, tea.Batch(cmds...)
+		}
+
+		// Details / Logs: click a stack row in the full table.
+		if idx := m.hitComposeStackRow(y); idx >= 0 {
+			m.selectedIdx = idx
+			m.clampSelection(len(m.compose))
+			if len(m.compose) > m.selectedIdx {
+				m.selectedComposeName = m.compose[m.selectedIdx].Name
+			}
+			m.resetComposeSubSelection()
+			cmds = append(cmds, m.loadComposeTabContentCmd())
+		}
 		return m, tea.Batch(cmds...)
 	}
 
@@ -1199,6 +1114,24 @@ func (m *Model) visibleListIndex(total, y, dataTop, selectedIdx int) int {
 		return -1
 	}
 	maxLines := m.tableView.height - 2
+	if maxLines < 1 {
+		maxLines = 10
+	}
+	startIdx := calculateScrollOffset(selectedIdx, total, maxLines)
+	idx := startIdx + (y - dataTop)
+	if idx < 0 || idx >= total {
+		return -1
+	}
+	return idx
+}
+
+// visibleListIndexWithMax is like visibleListIndex but uses an explicit
+// maxLines window (needed for compose sub-lists that are shorter than the
+// main table height).
+func (m *Model) visibleListIndexWithMax(total, y, dataTop, selectedIdx, maxLines int) int {
+	if total <= 0 || y < dataTop {
+		return -1
+	}
 	if maxLines < 1 {
 		maxLines = 10
 	}
@@ -1385,6 +1318,7 @@ func (m *Model) sectionTabClick(contentX int) tea.Cmd {
 		if t, ok := handleTabClick(contentX, domain.ComposeTabs(), prev,
 			func(t domain.ComposeTab, on bool) int { return m.tabWidthFor(t.String(), on) }); ok && t != prev {
 			m.composeTab = t
+			m.resetComposeSubSelection()
 			return m.loadComposeTabContentCmd()
 		}
 	}
@@ -2919,46 +2853,23 @@ func (m *Model) triggerInspectForSelected() tea.Cmd {
 		} else if m.composeTab == domain.ComposeTabImages {
 			st := m.selectedCompose()
 			if st != nil {
-				seen := map[string]bool{}
-				var imgs []string
-				for _, s := range st.Services {
-					if s.Image != "" && !seen[s.Image] {
-						seen[s.Image] = true
-						imgs = append(imgs, s.Image)
-					}
-				}
+				imgs := m.composeStackImages(st)
 				if m.composeImageSelIdx >= 0 && m.composeImageSelIdx < len(imgs) {
-					imgName := imgs[m.composeImageSelIdx]
-					for _, img := range m.images {
-						if img.Tag == imgName || strings.Contains(img.Tag, imgName) || strings.Contains(imgName, img.Tag) {
-							return m.dockerService.InspectObjectCmd("Image: "+img.Tag, "image", img.ID)
-						}
+					img := imgs[m.composeImageSelIdx]
+					id := img.ID
+					if id == "" || id == "—" {
+						id = img.Tag
 					}
-					// Fallback: try with the image name
-					return m.dockerService.InspectObjectCmd("Image: "+imgName, "image", imgName)
+					return m.dockerService.InspectObjectCmd("Image: "+img.Tag, "image", id)
 				}
 			}
 		} else if m.composeTab == domain.ComposeTabVolumes {
 			st := m.selectedCompose()
 			if st != nil {
-				seen := map[string]bool{}
-				var vols []string
-				for _, s := range st.Services {
-					for _, v := range s.Volumes {
-						if !seen[v] {
-							seen[v] = true
-							vols = append(vols, v)
-						}
-					}
-				}
+				vols := m.composeStackVolumes(st)
 				if m.composeVolumeSelIdx >= 0 && m.composeVolumeSelIdx < len(vols) {
-					volName := vols[m.composeVolumeSelIdx]
-					for _, vol := range m.volumes {
-						if vol.Name == volName {
-							return m.dockerService.InspectObjectCmd("Volume: "+vol.Name, "volume", vol.Name)
-						}
-					}
-					return m.dockerService.InspectObjectCmd("Volume: "+volName, "volume", volName)
+					vol := vols[m.composeVolumeSelIdx]
+					return m.dockerService.InspectObjectCmd("Volume: "+vol.Name, "volume", vol.Name)
 				}
 			}
 		} else if len(m.compose) > m.selectedIdx {

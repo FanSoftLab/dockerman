@@ -188,7 +188,14 @@ func (m *Model) handleCoreMessages(msg tea.Msg) (stop bool, cmds []tea.Cmd) {
 			m.applySort(domain.SectionVolumes)
 			m.clampSelection(len(m.volumes))
 			m.restoreSectionSelection()
-			cmds = append(cmds, m.loadSectionEntityCmd())
+			// Only reload entity panels for the Volumes section. When we are on
+			// Compose→Volumes, reloading would re-enter loadComposeTabContentCmd
+			// and was previously causing a fetch/select-reset loop.
+			if m.currentSection == domain.SectionVolumes {
+				cmds = append(cmds, m.loadSectionEntityCmd())
+			} else if m.currentSection == domain.SectionCompose {
+				m.clampComposeSubSelection()
+			}
 			m.updateCounts()
 			if m.activeModal == domain.ModalOrphanVolumes {
 				// Re-snapshot so the modal's indices stay aligned with the list

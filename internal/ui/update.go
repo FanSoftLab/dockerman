@@ -574,6 +574,9 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				} else {
 					m.currentFocus = domain.FocusFilePaneLocal
 				}
+			} else if m.currentSection == domain.SectionCompose && m.currentFocus == domain.FocusWorkspace && m.composeHasSubList() {
+				// Toggle focus between upper stack table and lower tab list.
+				m.composeSubListFocus = !m.composeSubListFocus
 			} else {
 				if m.currentFocus == domain.FocusSidebar {
 					m.currentFocus = domain.FocusWorkspace
@@ -627,6 +630,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			case domain.SectionCompose:
 				if tabs := domain.ComposeTabs(); tabIdx < len(tabs) {
 					m.composeTab = tabs[tabIdx]
+					m.resetComposeSubSelection()
 					cmds = append(cmds, m.loadComposeTabContentCmd())
 				}
 			case domain.SectionDiagnostics:
@@ -675,45 +679,8 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					m.selectedContIdx--
 				}
 			} else if m.currentSection == domain.SectionCompose && m.currentFocus != domain.FocusSidebar {
-				// Compose tabs: Containers, Images, Volumes - up selection
-				switch m.composeTab {
-				case domain.ComposeTabContainers:
-					st := m.selectedCompose()
-					if st != nil && m.composeContainerSelIdx > 0 {
-						m.composeContainerSelIdx--
-					}
-				case domain.ComposeTabImages:
-					st := m.selectedCompose()
-					if st != nil {
-						seen := map[string]bool{}
-						var imgs []string
-						for _, s := range st.Services {
-							if s.Image != "" && !seen[s.Image] {
-								seen[s.Image] = true
-								imgs = append(imgs, s.Image)
-							}
-						}
-						if m.composeImageSelIdx > 0 {
-							m.composeImageSelIdx--
-						}
-					}
-				case domain.ComposeTabVolumes:
-					st := m.selectedCompose()
-					if st != nil {
-						seen := map[string]bool{}
-						var vols []string
-						for _, s := range st.Services {
-							for _, v := range s.Volumes {
-								if !seen[v] {
-									seen[v] = true
-									vols = append(vols, v)
-								}
-							}
-						}
-						if m.composeVolumeSelIdx > 0 {
-							m.composeVolumeSelIdx--
-						}
-					}
+				if cmd := m.composeListMove(-1); cmd != nil {
+					cmds = append(cmds, cmd)
 				}
 			} else {
 				if m.currentSection == domain.SectionContainers && m.currentTab == domain.TabTop {
@@ -736,45 +703,8 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					cmds = append(cmds, m.refreshCurrentSectionCmd())
 				}
 			} else if m.currentSection == domain.SectionCompose && m.currentFocus != domain.FocusSidebar {
-				// Compose tabs: Containers, Images, Volumes - down selection
-				switch m.composeTab {
-				case domain.ComposeTabContainers:
-					st := m.selectedCompose()
-					if st != nil && m.composeContainerSelIdx < len(st.Containers)-1 {
-						m.composeContainerSelIdx++
-					}
-				case domain.ComposeTabImages:
-					st := m.selectedCompose()
-					if st != nil {
-						seen := map[string]bool{}
-						var imgs []string
-						for _, s := range st.Services {
-							if s.Image != "" && !seen[s.Image] {
-								seen[s.Image] = true
-								imgs = append(imgs, s.Image)
-							}
-						}
-						if m.composeImageSelIdx < len(imgs)-1 {
-							m.composeImageSelIdx++
-						}
-					}
-				case domain.ComposeTabVolumes:
-					st := m.selectedCompose()
-					if st != nil {
-						seen := map[string]bool{}
-						var vols []string
-						for _, s := range st.Services {
-							for _, v := range s.Volumes {
-								if !seen[v] {
-									seen[v] = true
-									vols = append(vols, v)
-								}
-							}
-						}
-						if m.composeVolumeSelIdx < len(vols)-1 {
-							m.composeVolumeSelIdx++
-						}
-					}
+				if cmd := m.composeListMove(1); cmd != nil {
+					cmds = append(cmds, cmd)
 				}
 			} else if m.currentSection == domain.SectionContainers && m.currentTab == domain.TabFiles {
 				if m.currentFocus == domain.FocusFilePaneContainer {
@@ -868,76 +798,23 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					m.scrollDiagnostics(m.diagnosticVisibleRows)
 				}
 			} else if m.currentSection == domain.SectionCompose && m.currentFocus != domain.FocusSidebar {
-				// Compose tabs: Containers, Images, Volumes - home/end/pgup/pgdown
 				page := m.termHeight / 3
 				if page < 5 {
 					page = 5
 				}
-				move := func(cur, n int) int {
-					switch msg.String() {
-					case "home":
-						if n > 0 {
-							return 0
-						}
-						return cur
-					case "end":
-						if n > 0 {
-							return n - 1
-						}
-						return cur
-					case "pgup":
-						cur -= page
-						if cur < 0 {
-							cur = 0
-						}
-						return cur
-					case "pgdown":
-						cur += page
-						if cur > n-1 {
-							cur = n - 1
-						}
-						return cur
-					}
-					return cur
+				var delta int
+				switch msg.String() {
+				case "home":
+					delta = -1 << 20
+				case "end":
+					delta = 1 << 20
+				case "pgup":
+					delta = -page
+				case "pgdown":
+					delta = page
 				}
-				switch m.composeTab {
-				case domain.ComposeTabContainers:
-					st := m.selectedCompose()
-					if st != nil && len(st.Containers) > 0 {
-						m.composeContainerSelIdx = move(m.composeContainerSelIdx, len(st.Containers))
-					}
-				case domain.ComposeTabImages:
-					st := m.selectedCompose()
-					if st != nil {
-						seen := map[string]bool{}
-						var imgs []string
-						for _, s := range st.Services {
-							if s.Image != "" && !seen[s.Image] {
-								seen[s.Image] = true
-								imgs = append(imgs, s.Image)
-							}
-						}
-						if len(imgs) > 0 {
-							m.composeImageSelIdx = move(m.composeImageSelIdx, len(imgs))
-						}
-					}
-				case domain.ComposeTabVolumes:
-					st := m.selectedCompose()
-					if st != nil {
-						seen := map[string]bool{}
-						var vols []string
-						for _, s := range st.Services {
-							for _, v := range s.Volumes {
-								if !seen[v] {
-									seen[v] = true
-									vols = append(vols, v)
-								}
-							}
-						}
-						if len(vols) > 0 {
-							m.composeVolumeSelIdx = move(m.composeVolumeSelIdx, len(vols))
-						}
-					}
+				if cmd := m.composeListMove(delta); cmd != nil {
+					cmds = append(cmds, cmd)
 				}
 			} else if m.currentSection == domain.SectionContainers && m.currentTab == domain.TabFiles {
 				page := m.termHeight / 3
@@ -1027,6 +904,10 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				st := m.selectedCompose()
 				if st != nil {
 					switch m.composeTab {
+					case domain.ComposeTabConfig:
+						if cmd := m.openSelectedComposeConfig(); cmd != nil {
+							cmds = append(cmds, cmd)
+						}
 					case domain.ComposeTabContainers:
 						if m.composeContainerSelIdx >= 0 && m.composeContainerSelIdx < len(st.Containers) {
 							c := st.Containers[m.composeContainerSelIdx]
@@ -1044,48 +925,30 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 							cmds = append(cmds, m.refreshCurrentSectionCmd())
 						}
 					case domain.ComposeTabImages:
-						seen := map[string]bool{}
-						var imgs []string
-						for _, s := range st.Services {
-							if s.Image != "" && !seen[s.Image] {
-								seen[s.Image] = true
-								imgs = append(imgs, s.Image)
-							}
-						}
+						imgs := m.composeStackImages(st)
 						if m.composeImageSelIdx >= 0 && m.composeImageSelIdx < len(imgs) {
-							imgName := imgs[m.composeImageSelIdx]
-							// Navigate to Images section and select this image
+							img := imgs[m.composeImageSelIdx]
 							m.switchSection(domain.SectionImages)
 							m.currentFocus = domain.FocusWorkspace
-							// Find and select the image in the images list
-							for i, img := range m.images {
-								if img.Tag == imgName || strings.Contains(img.Tag, imgName) || strings.Contains(imgName, img.Tag) {
+							for i, g := range m.images {
+								if g.ID == img.ID || g.Tag == img.Tag {
 									m.selectedIdx = i
+									m.selectedImageID = g.ID
 									break
 								}
 							}
 							cmds = append(cmds, m.refreshCurrentSectionCmd())
 						}
 					case domain.ComposeTabVolumes:
-						seen := map[string]bool{}
-						var vols []string
-						for _, s := range st.Services {
-							for _, v := range s.Volumes {
-								if !seen[v] {
-									seen[v] = true
-									vols = append(vols, v)
-								}
-							}
-						}
+						vols := m.composeStackVolumes(st)
 						if m.composeVolumeSelIdx >= 0 && m.composeVolumeSelIdx < len(vols) {
-							volName := vols[m.composeVolumeSelIdx]
-							// Navigate to Volumes section and select this volume
+							volName := vols[m.composeVolumeSelIdx].Name
 							m.switchSection(domain.SectionVolumes)
 							m.currentFocus = domain.FocusWorkspace
-							// Find and select the volume in the volumes list
 							for i, vol := range m.volumes {
 								if vol.Name == volName {
 									m.selectedIdx = i
+									m.selectedVolumeName = vol.Name
 									break
 								}
 							}
@@ -1275,22 +1138,19 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				// Compose image removal
 				st := m.selectedCompose()
 				if st != nil {
-					seen := map[string]bool{}
-					var imgs []string
-					for _, s := range st.Services {
-						if s.Image != "" && !seen[s.Image] {
-							seen[s.Image] = true
-							imgs = append(imgs, s.Image)
-						}
-					}
+					imgs := m.composeStackImages(st)
 					if m.composeImageSelIdx >= 0 && m.composeImageSelIdx < len(imgs) {
-						imgName := imgs[m.composeImageSelIdx]
+						img := imgs[m.composeImageSelIdx]
+						targetID := img.ID
+						if targetID == "" || targetID == "—" {
+							targetID = img.Tag
+						}
 						m.confirmData = domain.ConfirmModalData{
 							Title:       "Confirm Image Removal",
 							Message:     "Are you sure you want to forcibly remove this image?",
 							Action:      domain.ActionRemoveImage,
-							TargetID:    imgName,
-							TargetName:  imgName,
+							TargetID:    targetID,
+							TargetName:  img.Tag,
 							IsDangerous: true,
 						}
 						m.activeModal = domain.ModalConfirm
@@ -1300,18 +1160,9 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				// Compose volume removal
 				st := m.selectedCompose()
 				if st != nil {
-					seen := map[string]bool{}
-					var vols []string
-					for _, s := range st.Services {
-						for _, v := range s.Volumes {
-							if !seen[v] {
-								seen[v] = true
-								vols = append(vols, v)
-							}
-						}
-					}
+					vols := m.composeStackVolumes(st)
 					if m.composeVolumeSelIdx >= 0 && m.composeVolumeSelIdx < len(vols) {
-						volName := vols[m.composeVolumeSelIdx]
+						volName := vols[m.composeVolumeSelIdx].Name
 						m.confirmData = domain.ConfirmModalData{
 							Title:       "Confirm Volume Removal",
 							Message:     "Are you sure you want to forcibly remove this volume?",

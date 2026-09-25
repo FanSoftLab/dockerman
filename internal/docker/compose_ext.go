@@ -85,6 +85,7 @@ func (d *DockerService) buildComposeStacks(containers []types.Container) []domai
 		st.RunningCount = running
 		st.TotalContainers = len(byProject[proj])
 		st.Containers = composeContainerItems(byProject[proj])
+		st.CreatedAt = earliestContainerCreated(byProject[proj])
 		for _, svc := range info.services {
 			cs := domain.ComposeService{Name: svc, State: "stopped"}
 			if det, ok := info.serviceDetail[svc]; ok {
@@ -116,16 +117,22 @@ func (d *DockerService) buildComposeStacks(containers []types.Container) []domai
 	// Label-only projects (no compose file found on the scanned paths) are still
 	// represented so the pre-existing behaviour never regresses.
 	for proj, clist := range byProject {
-		if _, ok := stacks[proj]; ok {
+		if st, ok := stacks[proj]; ok {
+			// Filesystem path may be empty/wrong — enrich from container labels.
+			if st.ConfigPath == "" {
+				st.ConfigPath = configPathFromLabels(clist)
+			}
 			continue
 		}
-		st := &domain.ComposeStackItem{Name: proj}
+		st := &domain.ComposeStackItem{Name: proj, ConfigPath: configPathFromLabels(clist)}
 		running := 0
+		seenSvc := map[string]bool{}
 		for _, c := range clist {
 			if c.State == "running" {
 				running++
 			}
-			if svc := c.Labels["com.docker.compose.service"]; svc != "" {
+			if svc := c.Labels["com.docker.compose.service"]; svc != "" && !seenSvc[svc] {
+				seenSvc[svc] = true
 				st.Services = append(st.Services, domain.ComposeService{
 					Name:   svc,
 					State:  c.State,
@@ -138,6 +145,7 @@ func (d *DockerService) buildComposeStacks(containers []types.Container) []domai
 		st.RunningCount = running
 		st.TotalContainers = len(clist)
 		st.Containers = composeContainerItems(clist)
+		st.CreatedAt = earliestContainerCreated(clist)
 		st.Health = ComposeHealth(st)
 		stacks[proj] = st
 	}
@@ -164,16 +172,89 @@ func composeContainerItems(list []types.Container) []domain.ContainerItem {
 		if len(id) > 12 {
 			id = id[:12]
 		}
+		createdAt := ""
+		if c.Created > 0 {
+			createdAt = time.Unix(c.Created, 0).Format("2006-01-02 15:04")
+		}
 		items = append(items, domain.ContainerItem{
-			ID:     id,
-			Name:   name,
-			Image:  c.Image,
-			Status: c.Status,
-			State:  c.State,
-			Labels: c.Labels,
+			ID:        id,
+			Name:      name,
+			Image:     c.Image,
+			Status:    c.Status,
+			State:     c.State,
+			Ports:     FormatContainerPorts(c.Ports),
+			Labels:    c.Labels,
+			CreatedAt: createdAt,
 		})
 	}
 	return items
+}
+
+// configPathFromLabels reads the compose file path from Docker Compose labels
+// that the engine attaches to every container of a project:
+//   com.docker.compose.project.config_files  (may be comma-separated)
+//   com.docker.compose.project.working_dir    (used when config_files is relative)
+func configPathFromLabels(list []types.Container) string {
+	for _, c := range list {
+		cfg := c.Labels["com.docker.compose.project.config_files"]
+		if cfg == "" {
+			continue
+		}
+		// Prefer the first path when multiple are listed.
+		if i := strings.IndexByte(cfg, ','); i >= 0 {
+			cfg = strings.TrimSpace(cfg[:i])
+		}
+		cfg = strings.TrimSpace(cfg)
+		if cfg == "" {
+			continue
+		}
+		if filepath.IsAbs(cfg) {
+			if st, err := os.Stat(cfg); err == nil && !st.IsDir() {
+				return cfg
+			}
+			// Absolute path that no longer exists — still return it so
+			// `docker compose -f` can report a clearer error.
+			return cfg
+		}
+		wd := c.Labels["com.docker.compose.project.working_dir"]
+		if wd != "" {
+			full := filepath.Join(wd, cfg)
+			if st, err := os.Stat(full); err == nil && !st.IsDir() {
+				return full
+			}
+			return full
+		}
+		return cfg
+	}
+	// Fallback: working_dir + standard compose filenames.
+	for _, c := range list {
+		wd := c.Labels["com.docker.compose.project.working_dir"]
+		if wd == "" {
+			continue
+		}
+		if path, ok := ComposeFileIn(wd); ok {
+			return path
+		}
+	}
+	return ""
+}
+
+// earliestContainerCreated returns the earliest Created timestamp among the
+// given containers, formatted for display, or "" if none have a valid time.
+func earliestContainerCreated(list []types.Container) string {
+	var earliest int64
+	for _, c := range list {
+		if c.Created <= 0 {
+			continue
+		}
+		if earliest == 0 || c.Created < earliest {
+			earliest = c.Created
+		}
+	}
+	if earliest == 0 {
+		return ""
+	}
+	return time.Unix(earliest, 0).Format("2006-01-02 15:04")
 }
 
 // ComposeHealth derives a one-word health summary for a compose stack based on
@@ -498,6 +579,50 @@ func (d *DockerService) ComposeContainerRebuildCmd(project, configPath, serviceN
 			return ActionResultMsg{Err: fmt.Errorf("compose rebuild %s: %v: %s", serviceName, err, out)}
 		}
 		return ActionResultMsg{Message: fmt.Sprintf("Rebuilt service '%s' in stack '%s'", serviceName, project)}
+	}
+}
+
+// ComposeServiceStopCmd stops a single service in a compose stack.
+func (d *DockerService) ComposeServiceStopCmd(project, configPath, serviceName string) tea.Cmd {
+	return func() tea.Msg {
+		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+		defer cancel()
+		out, err := runCompose(ctx, project, configPath, "stop", serviceName)
+		if err != nil {
+			return ActionResultMsg{Err: fmt.Errorf("compose stop %s: %v: %s", serviceName, err, out)}
+		}
+		return ActionResultMsg{Message: fmt.Sprintf("Stopped service '%s' in stack '%s'", serviceName, project)}
+	}
+}
+
+// ComposeServiceStartCmd starts a single service (compose start SERVICE).
+func (d *DockerService) ComposeServiceStartCmd(project, configPath, serviceName string) tea.Cmd {
+	return func() tea.Msg {
+		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+		defer cancel()
+		out, err := runCompose(ctx, project, configPath, "start", serviceName)
+		if err != nil {
+			// Fallback: service may never have been created — try up -d --no-deps.
+			out2, err2 := runCompose(ctx, project, configPath, "up", "-d", "--no-deps", serviceName)
+			if err2 != nil {
+				return ActionResultMsg{Err: fmt.Errorf("compose start %s: %v: %s; up: %v: %s", serviceName, err, out, err2, out2)}
+			}
+			return ActionResultMsg{Message: fmt.Sprintf("Started service '%s' in stack '%s'", serviceName, project)}
+		}
+		return ActionResultMsg{Message: fmt.Sprintf("Started service '%s' in stack '%s'", serviceName, project)}
+	}
+}
+
+// ComposeServiceRestartCmd restarts a single service in a compose stack.
+func (d *DockerService) ComposeServiceRestartCmd(project, configPath, serviceName string) tea.Cmd {
+	return func() tea.Msg {
+		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+		defer cancel()
+		out, err := runCompose(ctx, project, configPath, "restart", serviceName)
+		if err != nil {
+			return ActionResultMsg{Err: fmt.Errorf("compose restart %s: %v: %s", serviceName, err, out)}
+		}
+		return ActionResultMsg{Message: fmt.Sprintf("Restarted service '%s' in stack '%s'", serviceName, project)}
 	}
 }
 

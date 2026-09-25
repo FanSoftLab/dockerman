@@ -30,55 +30,101 @@ func (m *Model) composeKeys(key string) (tea.Cmd, bool) {
 		return nil, true
 	}
 
+	// Resolve selected service name (Services tab or container's compose.service label).
+	selectedSvcName := func() string {
+		if m.composeTab == domain.ComposeTabServices && m.composeServiceSel >= 0 && m.composeServiceSel < len(st.Services) {
+			return st.Services[m.composeServiceSel].Name
+		}
+		if m.composeTab == domain.ComposeTabContainers && m.composeContainerSelIdx >= 0 && m.composeContainerSelIdx < len(st.Containers) {
+			return st.Containers[m.composeContainerSelIdx].Labels["com.docker.compose.service"]
+		}
+		return ""
+	}
+
 	// Service/Container tab specific keys
 	if m.composeTab == domain.ComposeTabServices || m.composeTab == domain.ComposeTabContainers {
 		switch key {
 		case "b":
-			// Build selected service
-			var svcName string
-			if m.composeTab == domain.ComposeTabServices && m.composeServiceSel >= 0 && m.composeServiceSel < len(st.Services) {
-				svcName = st.Services[m.composeServiceSel].Name
-			} else if m.composeTab == domain.ComposeTabContainers && m.composeContainerSelIdx >= 0 && m.composeContainerSelIdx < len(st.Containers) {
-				svc := st.Containers[m.composeContainerSelIdx]
-				svcName = svc.Labels["com.docker.compose.service"]
-			}
-			if svcName != "" {
+			if svcName := selectedSvcName(); svcName != "" {
 				return tea.Batch(m.startOp(fmt.Sprintf("Building service '%s'", svcName)), m.dockerService.ComposeServiceBuildCmd(st.Name, st.ConfigPath, svcName)), true
 			}
 		case "B":
-			// Rebuild selected service (force recreate)
-			var svcName string
-			if m.composeTab == domain.ComposeTabServices && m.composeServiceSel >= 0 && m.composeServiceSel < len(st.Services) {
-				svcName = st.Services[m.composeServiceSel].Name
-			} else if m.composeTab == domain.ComposeTabContainers && m.composeContainerSelIdx >= 0 && m.composeContainerSelIdx < len(st.Containers) {
-				svc := st.Containers[m.composeContainerSelIdx]
-				svcName = svc.Labels["com.docker.compose.service"]
-			}
-			if svcName != "" {
+			if svcName := selectedSvcName(); svcName != "" {
 				return tea.Batch(m.startOp(fmt.Sprintf("Rebuilding service '%s'", svcName)), m.dockerService.ComposeServiceRebuildCmd(st.Name, st.ConfigPath, svcName)), true
 			}
-		case "R":
-			// Rebuild selected container's service (force)
-			if m.composeTab == domain.ComposeTabContainers && m.composeContainerSelIdx >= 0 && m.composeContainerSelIdx < len(st.Containers) {
-				svc := st.Containers[m.composeContainerSelIdx]
-				svcName := svc.Labels["com.docker.compose.service"]
-				if svcName != "" {
-					return tea.Batch(m.startOp(fmt.Sprintf("Rebuilding container '%s' (service '%s')", svc.Name, svcName)), m.dockerService.ComposeContainerRebuildCmd(st.Name, st.ConfigPath, svcName)), true
+		case "t":
+			// Stop selected service (Services) or container (Containers)
+			if m.composeTab == domain.ComposeTabServices {
+				if svcName := selectedSvcName(); svcName != "" {
+					return tea.Batch(m.startOp(fmt.Sprintf("Stopping service '%s'", svcName)), m.dockerService.ComposeServiceStopCmd(st.Name, st.ConfigPath, svcName)), true
 				}
 			}
-		case "r":
-			// Restart the selected container (Containers tab: [r] Restart)
-			if m.composeTab == domain.ComposeTabContainers && m.composeContainerSelIdx >= 0 && m.composeContainerSelIdx < len(st.Containers) {
-				c := st.Containers[m.composeContainerSelIdx]
-				return tea.Batch(m.startOp(fmt.Sprintf("Restarting container '%s'", c.Name)), m.dockerService.RestartContainerCmd(c.ID)), true
-			}
-		case "s":
-			// Stop the selected container (Containers tab: [s] Stop).
-			// On other compose tabs [s] remains Scale (handled by the main switch).
 			if m.composeTab == domain.ComposeTabContainers && m.composeContainerSelIdx >= 0 && m.composeContainerSelIdx < len(st.Containers) {
 				c := st.Containers[m.composeContainerSelIdx]
 				return tea.Batch(m.startOp(fmt.Sprintf("Stopping container '%s'", c.Name)), m.dockerService.StopContainerCmd(c.ID)), true
 			}
+		case "u":
+			// Start selected service or container
+			if m.composeTab == domain.ComposeTabServices {
+				if svcName := selectedSvcName(); svcName != "" {
+					return tea.Batch(m.startOp(fmt.Sprintf("Starting service '%s'", svcName)), m.dockerService.ComposeServiceStartCmd(st.Name, st.ConfigPath, svcName)), true
+				}
+			}
+			if m.composeTab == domain.ComposeTabContainers && m.composeContainerSelIdx >= 0 && m.composeContainerSelIdx < len(st.Containers) {
+				c := st.Containers[m.composeContainerSelIdx]
+				return tea.Batch(m.startOp(fmt.Sprintf("Starting container '%s'", c.Name)), m.dockerService.StartContainerCmd(c.ID)), true
+			}
+		case "r":
+			// Restart selected service or container
+			if m.composeTab == domain.ComposeTabServices {
+				if svcName := selectedSvcName(); svcName != "" {
+					return tea.Batch(m.startOp(fmt.Sprintf("Restarting service '%s'", svcName)), m.dockerService.ComposeServiceRestartCmd(st.Name, st.ConfigPath, svcName)), true
+				}
+			}
+			if m.composeTab == domain.ComposeTabContainers && m.composeContainerSelIdx >= 0 && m.composeContainerSelIdx < len(st.Containers) {
+				c := st.Containers[m.composeContainerSelIdx]
+				return tea.Batch(m.startOp(fmt.Sprintf("Restarting container '%s'", c.Name)), m.dockerService.RestartContainerCmd(c.ID)), true
+			}
+		case "R":
+			// Force-rebuild selected service / container's service
+			if svcName := selectedSvcName(); svcName != "" {
+				label := svcName
+				if m.composeTab == domain.ComposeTabContainers && m.composeContainerSelIdx >= 0 && m.composeContainerSelIdx < len(st.Containers) {
+					label = st.Containers[m.composeContainerSelIdx].Name
+				}
+				return tea.Batch(m.startOp(fmt.Sprintf("Rebuilding '%s' (service '%s')", label, svcName)), m.dockerService.ComposeServiceRebuildCmd(st.Name, st.ConfigPath, svcName)), true
+			}
+		case "s":
+			// Stop on Services/Containers (mirrors common TUI shortcut); Scale stays on other tabs.
+			if m.composeTab == domain.ComposeTabServices {
+				if svcName := selectedSvcName(); svcName != "" {
+					return tea.Batch(m.startOp(fmt.Sprintf("Stopping service '%s'", svcName)), m.dockerService.ComposeServiceStopCmd(st.Name, st.ConfigPath, svcName)), true
+				}
+			}
+			if m.composeTab == domain.ComposeTabContainers && m.composeContainerSelIdx >= 0 && m.composeContainerSelIdx < len(st.Containers) {
+				c := st.Containers[m.composeContainerSelIdx]
+				return tea.Batch(m.startOp(fmt.Sprintf("Stopping container '%s'", c.Name)), m.dockerService.StopContainerCmd(c.ID)), true
+			}
+		}
+	}
+
+	// Images / Volumes tab: mirror main-section remove is already in update.go [d].
+	// Backup volume when on Volumes tab with a selection.
+	if m.composeTab == domain.ComposeTabVolumes && key == "B" {
+		volName := m.composeSelectedVolumeName()
+		if volName != "" {
+			m.confirmData = domain.ConfirmModalData{
+				Title:      "Backup Volume",
+				Message:    "Archive this volume to ~/<volume>.tar.gz using a transient alpine container.",
+				Action:     domain.ActionBackupVolume,
+				TargetID:   volName,
+				TargetName: volName,
+				Risk:       domain.RiskSafe, ShowRisk: true,
+				WhatFrees: "Nothing — this only writes a tar.gz copy.",
+				WhatKeeps: "The volume and its data are untouched.",
+			}
+			m.activeModal = domain.ModalConfirm
+			return nil, true
 		}
 	}
 
@@ -127,17 +173,14 @@ func (m *Model) composeKeys(key string) (tea.Cmd, bool) {
 			domain.ActionComposeWatch, domain.RiskSafe,
 			"Nothing — watch only rebuilds/syncs on file changes.",
 			"Everything.")
-	case "C":
-		// View raw docker-compose.yml file
-		if st.ConfigPath != "" {
-			m.pendingViewOp = "compose"
-			return tea.Batch(
-				m.startOp("Fetching compose file for "+st.Name),
-				m.dockerService.GetComposeConfigFileCmd(st.ConfigPath),
-			), true
+	case "C", "i":
+		// View compose config file in modal (Configuration tab or global shortcut).
+		if m.composeTab == domain.ComposeTabConfig || key == "C" || key == "i" {
+			if cmd := m.openSelectedComposeConfig(); cmd != nil {
+				return cmd, true
+			}
+			return nil, true
 		}
-		m.statusNotification = "No compose file path known for this stack"
-		return nil, true
 	}
 	return nil, false
 }

@@ -148,6 +148,12 @@ type ComposeState struct {
 	composeContainerSelIdx int // for Containers tab
 	composeImageSelIdx     int // for Images tab
 	composeVolumeSelIdx    int // for Volumes tab
+	composeConfigSel       int // for Configuration tab file list
+
+	// composeSubListFocus is true when keyboard navigates the lower
+	// (Services/Containers/Images/Volumes) list; false for the upper stack table.
+	// Mouse clicks set this based on which list was clicked.
+	composeSubListFocus bool
 
 	// In-section fuzzy quick-find filter (toggled with '/').
 	listFilterQuery  string

@@ -526,22 +526,31 @@ func (t *TableView) RenderCompose(stacks []domain.ComposeStackItem, selectedIdx 
 		bodyW = t.width
 	}
 	cols := distributeCols(bodyW, []int{20, 14}, 6)
-	nameW, countsW, contW := cols[0], cols[1], cols[2]
+	nameW, countsW, svcW := cols[0], cols[1], cols[2]
 
 	var hdr strings.Builder
 	padWrite(&hdr, t.colHeader("STACK NAME", 0), nameW)
 	writeGap(&hdr)
 	padWrite(&hdr, t.colHeader("RUNNING/TOTAL", 1), countsW)
 	writeGap(&hdr)
-	padWrite(&hdr, t.colHeader("CONTAINERS", 2), contW)
+	padWrite(&hdr, t.colHeader("SERVICES", 2), svcW)
 	b.WriteString(t.header(hdr.String()))
 	b.WriteByte('\n')
 
 	for i := startIdx; i < endIdx; i++ {
 		st := stacks[i]
-		var cNames []string
-		for _, c := range st.Containers {
-			cNames = append(cNames, c.Name)
+		var svcNames []string
+		for _, s := range st.Services {
+			svcNames = append(svcNames, s.Name)
+		}
+		// Prefer explicit services list; fall back to container-derived names.
+		svcStr := strings.Join(svcNames, ", ")
+		if svcStr == "" {
+			var cNames []string
+			for _, c := range st.Containers {
+				cNames = append(cNames, c.Name)
+			}
+			svcStr = strings.Join(cNames, ", ")
 		}
 
 		countsStr := fmt.Sprintf("%d / %d", st.RunningCount, st.TotalContainers)
@@ -551,7 +560,7 @@ func (t *TableView) RenderCompose(stacks []domain.ComposeStackItem, selectedIdx 
 		writeGap(&row)
 		padWrite(&row, countsStr, countsW)
 		writeGap(&row)
-		padWrite(&row, strings.Join(cNames, ", "), contW)
+		padWrite(&row, svcStr, svcW)
 		b.WriteString(t.row(row.String(), i == selectedIdx))
 		b.WriteByte('\n')
 	}

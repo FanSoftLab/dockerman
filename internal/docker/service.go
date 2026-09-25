@@ -1832,9 +1832,15 @@ func (d *DockerService) ComposeUpCmd(project, configPath string) tea.Cmd {
 
 func (d *DockerService) ComposeDownCmd(project, configPath string) tea.Cmd {
 	return func() tea.Msg {
-		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
 		defer cancel()
-		out, err := runCompose(ctx, project, configPath, "down")
+		// Prefer a gentle stop of services first, then down to remove containers.
+		// Some stacks hang on plain `down` when containers ignore SIGTERM quickly.
+		if out, err := runCompose(ctx, project, configPath, "stop"); err != nil {
+			// Fall through to down even if stop reported an error (e.g. already stopped).
+			_ = out
+		}
+		out, err := runCompose(ctx, project, configPath, "down", "--remove-orphans")
 		if err != nil {
 			return ActionResultMsg{Err: fmt.Errorf("compose down: %w: %s", err, out)}
 		}
@@ -1870,11 +1876,45 @@ func (d *DockerService) ComposeInspectCmd(project, configPath string) tea.Cmd {
 	return func() tea.Msg {
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
-		out, err := runCompose(ctx, project, configPath, "config")
-		if err != nil {
-			return InspectLoadedMsg{Title: "Compose Config: " + project, Content: string(out), Kind: "compose-config"}
+
+		// Prefer reading the file directly when we know a path on disk — avoids
+		// "no configuration file provided" when the project was started from a
+		// directory that is no longer the CWD of `docker compose`.
+		if configPath != "" {
+			if data, err := os.ReadFile(configPath); err == nil {
+				return InspectLoadedMsg{
+					Title:   "Compose Config: " + project,
+					Content: string(data),
+					Kind:    "compose-config",
+				}
+			}
 		}
-		return InspectLoadedMsg{Title: "Compose Config: " + project, Content: string(out), Kind: "compose-config"}
+
+		out, err := runCompose(ctx, project, configPath, "config")
+		if err != nil && configPath != "" {
+			// Retry without -f (project name only) — works when the stack is
+			// still registered with the compose plugin via labels.
+			out2, err2 := runCompose(ctx, project, "", "config")
+			if err2 == nil {
+				return InspectLoadedMsg{Title: "Compose Config: " + project, Content: out2, Kind: "compose-config"}
+			}
+			msg := strings.TrimSpace(out)
+			if msg == "" {
+				msg = err.Error()
+			}
+			if configPath != "" {
+				msg = fmt.Sprintf("%s\n\nConfig path: %s", msg, configPath)
+			}
+			return InspectLoadedMsg{Title: "Compose Config: " + project, Content: msg, Kind: "compose-config"}
+		}
+		if err != nil {
+			msg := strings.TrimSpace(out)
+			if msg == "" {
+				msg = err.Error()
+			}
+			return InspectLoadedMsg{Title: "Compose Config: " + project, Content: msg, Kind: "compose-config"}
+		}
+		return InspectLoadedMsg{Title: "Compose Config: " + project, Content: out, Kind: "compose-config"}
 	}
 }
 

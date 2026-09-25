@@ -587,6 +587,9 @@ type ComposeStackItem struct {
 	Services   []ComposeService
 	ConfigPath string
 	Health     string
+	// CreatedAt is the earliest container creation time in the stack
+	// (empty when no containers are known). Formatted "2006-01-02 15:04".
+	CreatedAt string
 }
 
 type ProcessItem struct {
