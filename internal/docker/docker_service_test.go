@@ -364,3 +364,42 @@ var (
 	_ VolumeClient    = (*MockDockerClient)(nil)
 	_ EventsClient    = (*MockDockerClient)(nil)
 )
+
+// TestDockerClient_RoleInterfaces verifies that the DockerClient interface
+// correctly composes all role interfaces and that the real client satisfies
+// each role interface individually.
+func TestDockerClient_RoleInterfaces(t *testing.T) {
+	// This test verifies compile-time interface satisfaction.
+	// If any role interface method is missing from DockerClient or the real
+	// client, this will fail to compile.
+
+	// Verify DockerClient composes all role interfaces
+	var _ DockerClient = (interface {
+		SystemClient
+		ContainerClient
+		ImageClient
+		NetworkClient
+		VolumeClient
+		EventsClient
+	})(nil)
+
+	// Verify real client satisfies each role interface
+	var _ SystemClient = (*client.Client)(nil)
+	var _ ContainerClient = (*client.Client)(nil)
+	var _ ImageClient = (*client.Client)(nil)
+	var _ NetworkClient = (*client.Client)(nil)
+	var _ VolumeClient = (*client.Client)(nil)
+	var _ EventsClient = (*client.Client)(nil)
+
+	// Verify mock satisfies each role interface
+	var _ SystemClient = (*MockDockerClient)(nil)
+	var _ ContainerClient = (*MockDockerClient)(nil)
+	var _ ImageClient = (*MockDockerClient)(nil)
+	var _ NetworkClient = (*MockDockerClient)(nil)
+	var _ VolumeClient = (*MockDockerClient)(nil)
+	var _ EventsClient = (*MockDockerClient)(nil)
+
+	// The compile-time checks above are sufficient to verify role interface
+	// composition. Runtime calls would require setting up expectations on the
+	// mock, which is not the purpose of this test.
+}

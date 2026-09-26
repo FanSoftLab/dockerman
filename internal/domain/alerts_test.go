@@ -217,8 +217,69 @@ func TestResourceAlert_String(t *testing.T) {
 		Label:   "Disk",
 		Message: "Host disk usage 90.0% (threshold 80.0%)",
 	}
-	// Just verify the struct can be created and fields accessed
 	if alert.Level != AlertWarn || alert.Label != "Disk" || alert.Message == "" {
 		t.Errorf("ResourceAlert struct not working correctly")
+	}
+}
+
+func TestAlerts_ThresholdCrossing(t *testing.T) {
+	cfg := ThresholdsConfig{
+		DiskUsagePct:     80,
+		MemUsagePct:      85,
+		DockerStoragePct: 80,
+		BuildCacheBytes:  2 * 1024 * 1024 * 1024,
+	}
+
+	a := EvaluateThresholds(79, 50, 50, 1, cfg)
+	if len(a) != 0 {
+		t.Errorf("79%% disk (below 80%% threshold) should not alert, got %+v", a)
+	}
+
+	a = EvaluateThresholds(80, 50, 50, 1, cfg)
+	if len(a) != 1 || a[0].Level != AlertWarn {
+		t.Errorf("80%% disk (at threshold) should be Warn, got %+v", a)
+	}
+
+	a = EvaluateThresholds(89, 50, 50, 1, cfg)
+	if len(a) != 1 || a[0].Level != AlertWarn {
+		t.Errorf("89%% disk (above threshold, below critical) should be Warn, got %+v", a)
+	}
+
+	a = EvaluateThresholds(90, 50, 50, 1, cfg)
+	if len(a) != 1 || a[0].Level != AlertCritical {
+		t.Errorf("90%% disk (at threshold+10) should be Critical, got %+v", a)
+	}
+
+	a = EvaluateThresholds(91, 50, 50, 1, cfg)
+	if len(a) != 1 || a[0].Level != AlertCritical {
+		t.Errorf("91%% disk (above critical) should be Critical, got %+v", a)
+	}
+
+	a = EvaluateThresholds(90, 95, 90, 3*1024*1024*1024, cfg)
+	if len(a) != 4 {
+		t.Errorf("expected 4 alerts at critical levels, got %d: %+v", len(a), a)
+	}
+	criticalCount := 0
+	for _, alert := range a {
+		if alert.Label != "Build cache" && alert.Level != AlertCritical {
+			t.Errorf("non-build-cache alerts should be Critical at high values, got %+v", alert)
+		}
+		if alert.Level == AlertCritical {
+			criticalCount++
+		}
+	}
+	if criticalCount < 3 {
+		t.Errorf("expected at least 3 Critical alerts, got %d", criticalCount)
+	}
+
+	a = EvaluateThresholds(90, 50, 50, 1, cfg)
+	if len(a) != 1 {
+		t.Fatalf("expected 1 alert, got %d", len(a))
+	}
+	diskAlert := a[0]
+
+	a = EvaluateThresholds(95, 50, 50, 1, cfg)
+	if len(a) != 1 || a[0].Level != diskAlert.Level {
+		t.Errorf("disk alert level should not change when already critical, got %+v", a)
 	}
 }

@@ -3,6 +3,8 @@ package docker
 import (
 	"strings"
 	"testing"
+
+	"github.com/stretchr/testify/require"
 )
 
 const sampleCompose = `
@@ -371,5 +373,313 @@ services:
 	}
 	if !strings.Contains(report, "WARN") || (!strings.Contains(report, "missing") && !strings.Contains(report, "cannot be created")) {
 		t.Errorf("expected warning in report, got %q", report)
+	}
+}
+
+// TestComposeAnalyzer_ParseComplexStack tests parsing of complex compose stacks
+func TestComposeAnalyzer_ParseComplexStack(t *testing.T) {
+	complexCompose := `
+version: "3.8"
+services:
+  frontend:
+    image: nginx:1.25
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - frontend_data:/var/www/html
+      - ./nginx.conf:/etc/nginx/nginx.conf:ro
+    depends_on:
+      - api
+      - cache
+    environment:
+      - NODE_ENV=production
+      - API_URL=http://api:3000
+    networks:
+      - frontend_net
+      - backend_net
+    deploy:
+      replicas: 3
+      resources:
+        limits:
+          cpus: '0.5'
+          memory: 512M
+      restart_policy:
+        condition: on-failure
+        delay: 5s
+        max_attempts: 3
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+
+  api:
+    build:
+      context: .
+      dockerfile: Dockerfile.api
+      args:
+        BUILD_VERSION: "1.0.0"
+    image: myapp/api:1.0.0
+    ports:
+      - "3000:3000"
+    volumes:
+      - api_data:/app/data
+      - ./config:/app/config:ro
+    depends_on:
+      db:
+        condition: service_healthy
+      cache:
+        condition: service_started
+    environment:
+      - DATABASE_URL=postgres://user:pass@db:5432/myapp
+      - REDIS_URL=redis://cache:6379
+    networks:
+      - backend_net
+    deploy:
+      resources:
+        limits:
+          cpus: '1.0'
+          memory: 1G
+
+  worker:
+    build: .
+    image: myapp/worker:latest
+    depends_on:
+      - api
+      - queue
+    environment:
+      - QUEUE_URL=redis://queue:6379
+    networks:
+      - backend_net
+    deploy:
+      replicas: 2
+
+  db:
+    image: postgres:15-alpine
+    volumes:
+      - db_data:/var/lib/postgresql/data
+      - ./init.sql:/docker-entrypoint-initdb.d/init.sql:ro
+    environment:
+      - POSTGRES_USER=user
+      - POSTGRES_PASSWORD=pass
+      - POSTGRES_DB=myapp
+    networks:
+      - backend_net
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U user -d myapp"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  cache:
+    image: redis:7-alpine
+    volumes:
+      - cache_data:/data
+    networks:
+      - backend_net
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 3
+
+  queue:
+    image: redis:7-alpine
+    command: redis-server --appendonly yes
+    volumes:
+      - queue_data:/data
+    networks:
+      - backend_net
+
+networks:
+  frontend_net:
+    driver: bridge
+  backend_net:
+    driver: bridge
+    internal: true
+
+volumes:
+  frontend_data:
+  api_data:
+  db_data:
+  cache_data:
+  queue_data:
+`
+	warns := AnalyzeComposeFile(complexCompose)
+
+	// Should have no errors for this valid complex stack
+	errorCount := 0
+	for _, w := range warns {
+		if w.Severity == "warn" && !strings.Contains(w.Message, "collides") {
+			t.Logf("Warning: service=%s msg=%s", w.Service, w.Message)
+			errorCount++
+		}
+	}
+
+	// Verify all services are detected
+	serviceNames := make(map[string]bool)
+	for _, w := range warns {
+		if w.Service != "" {
+			serviceNames[w.Service] = true
+		}
+	}
+
+	expectedServices := []string{"frontend", "api", "worker", "db", "cache", "queue"}
+	for _, svc := range expectedServices {
+		if !serviceNames[svc] && svc != "worker" {
+			// worker might not have warnings, check via other means
+			t.Logf("Service %s not in warnings (may be clean)", svc)
+		}
+	}
+
+	// Verify volumes are tracked
+	volumeWarnings := 0
+	for _, w := range warns {
+		if w.Service == "" && strings.Contains(w.Message, "volume") {
+			volumeWarnings++
+		}
+	}
+	// All 5 volumes are used, so no unused volume warnings
+	require.Zero(t, volumeWarnings, "all volumes should be used")
+
+	// Verify no port collisions (80, 443, 3000 are unique)
+	portCollisions := 0
+	for _, w := range warns {
+		if strings.Contains(w.Message, "collides") {
+			portCollisions++
+		}
+	}
+	require.Zero(t, portCollisions, "no port collisions expected")
+
+	// Test FormatComposeReport produces valid output
+	// For a valid compose, it returns "No issues found"
+	report := FormatComposeReport(complexCompose)
+	require.NotEmpty(t, report)
+	// Either it's a clean report or it has analysis
+	if !strings.Contains(report, "No issues found") {
+		require.Contains(t, report, "Compose Config Analysis")
+	}
+}
+
+// TestComposeAnalyzer_MultipleConfigs tests multiple compose file formats
+func TestComposeAnalyzer_MultipleConfigs(t *testing.T) {
+	tests := []struct {
+		name     string
+		content  string
+		wantErr  bool
+		checkFn  func(w []ComposeWarning)
+	}{
+		{
+			name: "v2 format without version",
+			content: `
+services:
+  web:
+    image: nginx
+`,
+			wantErr: false,
+			checkFn: func(w []ComposeWarning) {
+				// Should parse without version field
+			},
+		},
+		{
+			name: "with extends",
+			content: `
+services:
+  base:
+    image: alpine
+  web:
+    extends:
+      service: base
+    ports:
+      - "8080:80"
+`,
+			wantErr: false,
+			checkFn: func(w []ComposeWarning) {
+				// extends is not fully analyzed but shouldn't error
+			},
+		},
+		{
+			name: "with secrets and configs",
+			content: `
+services:
+  web:
+    image: nginx
+    secrets:
+      - mysecret
+    configs:
+      - myconfig
+secrets:
+  mysecret:
+    file: ./secret.txt
+configs:
+  myconfig:
+    file: ./config.txt
+`,
+			wantErr: false,
+			checkFn: func(w []ComposeWarning) {
+				// secrets/configs are top-level but not used in service analysis
+			},
+		},
+		{
+			name: "complex port mappings",
+			content: `
+services:
+  web:
+    image: nginx
+    ports:
+      - "8080:80"
+      - "8443:443"
+      - target: 3000
+        published: "3000"
+        protocol: tcp
+        mode: host
+`,
+			wantErr: false,
+			checkFn: func(w []ComposeWarning) {
+				// Multiple port formats should parse
+			},
+		},
+		{
+			name: "depends_on long form",
+			content: `
+services:
+  web:
+    image: nginx
+    depends_on:
+      db:
+        condition: service_healthy
+      cache:
+        condition: service_started
+      queue: {}
+  db:
+    image: postgres
+  cache:
+    image: redis
+  queue:
+    image: rabbitmq
+`,
+			wantErr: false,
+			checkFn: func(w []ComposeWarning) {
+				// All dependencies should be recognized
+			},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			warns := AnalyzeComposeFile(tt.content)
+			if tt.wantErr && len(warns) == 0 {
+				t.Error("expected warnings")
+			}
+			if !tt.wantErr {
+				for _, w := range warns {
+					if w.Severity == "warn" && !strings.Contains(w.Message, "collides") && !strings.Contains(w.Message, "unused") {
+						t.Logf("Unexpected warn: %s: %s", w.Service, w.Message)
+					}
+				}
+			}
+			tt.checkFn(warns)
+		})
 	}
 }

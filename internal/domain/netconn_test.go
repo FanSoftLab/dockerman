@@ -169,3 +169,194 @@ func TestSearchAndSortNetConns(t *testing.T) {
 		t.Errorf("expected no hits, got %v", got)
 	}
 }
+
+func TestNetConn_ParsingEdgeCases(t *testing.T) {
+	t.Run("malformed hex address", func(t *testing.T) {
+		input := `  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode
+   0: 00000000:4EA0 00000000:0000 0A 00000000:00000000 00:00000000 00000000     0        0 15347 1 0000000000000000 100 0 0 10 0
+   1: GARBAGE:1234 00000000:0000 0A 00000000:00000000 00:00000000 00000000     0        0 15348 1 0000000000000000 100 0 0 10 0
+`
+		conns := ParseProcNetTCP(input, "tcp")
+		if len(conns) != 1 {
+			t.Errorf("malformed hex address should be skipped, got %d conns", len(conns))
+		}
+		if conns[0].LocalPort != 20128 {
+			t.Errorf("valid conn should still parse: %+v", conns[0])
+		}
+	})
+
+	t.Run("malformed port hex", func(t *testing.T) {
+		input := `  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode
+   0: 00000000:ZZZZ 00000000:0000 0A 00000000:00000000 00:00000000 00000000     0        0 15347 1 0000000000000000 100 0 0 10 0
+`
+		conns := ParseProcNetTCP(input, "tcp")
+		if len(conns) != 0 {
+			t.Errorf("malformed port hex should yield no conns, got %d", len(conns))
+		}
+	})
+
+	t.Run("IPv6 with different lengths", func(t *testing.T) {
+		input := `  sl  local_address                         remote_address                        st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode
+   0: 00000000000000000000000000000000:1F90 00000000000000000000000000000000:0000 0A 00000000:00000000 00:00000000 00000000     0        0 40122 1 0000000000000000 100 0 0 10 0
+   1: 00000000000000000000000000000000:1F91 00000000000000000000000000000000:0000 0A 00000000:00000000 00:00000000 00000000     0        0 40123 1 0000000000000000 100 0 0 10 0
+`
+		conns := ParseProcNetTCP(input, "")
+		if len(conns) != 2 {
+			t.Errorf("expected 2 IPv6 conns, got %d", len(conns))
+		}
+		for _, c := range conns {
+			if c.Proto != "tcp6" {
+				t.Errorf("32-char hex should be tcp6, got %q", c.Proto)
+			}
+			if c.LocalAddr != "::" {
+				t.Errorf("IPv6 wildcard should be ::, got %q", c.LocalAddr)
+			}
+		}
+	})
+
+	t.Run("unknown TCP state", func(t *testing.T) {
+		input := `  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode
+   0: 00000000:4EA0 00000000:0000 FF 00000000:00000000 00:00000000 00000000     0        0 15347 1 0000000000000000 100 0 0 10 0
+`
+		conns := ParseProcNetTCP(input, "tcp")
+		if len(conns) != 1 {
+			t.Fatalf("expected 1 conn, got %d", len(conns))
+		}
+		if !strings.Contains(conns[0].State, "UNKNOWN") {
+			t.Errorf("unknown state should be reported as UNKNOWN, got %q", conns[0].State)
+		}
+	})
+
+	t.Run("missing inode field", func(t *testing.T) {
+		// With only 10 fields, the 10th (index 9) is treated as inode
+		input := `  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode
+   0: 00000000:4EA0 00000000:0000 0A 00000000:00000000 00:00000000 00000000     0        0       0
+`
+		conns := ParseProcNetTCP(input, "tcp")
+		if len(conns) != 1 {
+			t.Fatalf("expected 1 conn, got %d", len(conns))
+		}
+		if conns[0].Inode != "0" {
+			t.Errorf("10th field becomes inode, got %q", conns[0].Inode)
+		}
+	})
+
+	t.Run("extra fields preserved", func(t *testing.T) {
+		input := `  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode
+   0: 00000000:4EA0 00000000:0000 0A 00000000:00000000 00:00000000 00000000     0        0 15347 1 0000000000000000 100 0 0 10 0
+`
+		conns := ParseProcNetTCP(input, "tcp")
+		if len(conns) != 1 {
+			t.Fatalf("expected 1 conn, got %d", len(conns))
+		}
+		if conns[0].Inode != "15347" {
+			t.Errorf("inode should be captured, got %q", conns[0].Inode)
+		}
+		if conns[0].UID != "0" {
+			t.Errorf("uid should be captured, got %q", conns[0].UID)
+		}
+	})
+
+	t.Run("proto override", func(t *testing.T) {
+		conns := ParseProcNetTCP(procNetTCPSample, "tcp6")
+		for _, c := range conns {
+			if c.Proto != "tcp6" {
+				t.Errorf("explicit proto should override, got %q", c.Proto)
+			}
+		}
+	})
+
+	t.Run("empty and whitespace lines", func(t *testing.T) {
+		input := "\n   \n" + procNetTCPSample + "\n\n"
+		conns := ParseProcNetTCP(input, "tcp")
+		if len(conns) != 4 {
+			t.Errorf("empty/whitespace lines should be ignored, got %d conns", len(conns))
+		}
+	})
+
+	t.Run("decodeHexIP edge cases", func(t *testing.T) {
+		tests := []struct {
+			input    string
+			expected string
+			valid    bool
+		}{
+			{"00000000", "0.0.0.0", true},
+			{"0100007F", "127.0.0.1", true},
+			{"00000000000000000000000000000000", "::", true},
+			{"20010DB8000000000000000000000001", "b80d:120::100:0", true}, // kernel little-endian 32-bit words
+			{"", "", false},
+			{"123", "", false},
+			{"123456789", "", false},
+			{"GGGGGGGG", "", false},
+			{"0000000000000000", "", false},
+		}
+		for _, tt := range tests {
+			ip, ok := decodeHexIP(tt.input)
+			if ok != tt.valid {
+				t.Errorf("decodeHexIP(%q) ok=%v, want %v", tt.input, ok, tt.valid)
+			}
+			if ok && ip != tt.expected {
+				t.Errorf("decodeHexIP(%q) = %q, want %q", tt.input, ip, tt.expected)
+			}
+		}
+	})
+
+	t.Run("parseHexAddr edge cases", func(t *testing.T) {
+		tests := []struct {
+			input    string
+			ip       string
+			port     int
+			valid    bool
+		}{
+			{"00000000:4EA0", "0.0.0.0", 20128, true},
+			{"0100007F:1538", "127.0.0.1", 5432, true},
+			{"00000000000000000000000000000000:1F90", "::", 8080, true},
+			{"noport", "", 0, false},
+			{"00000000:ZZZZ", "", 0, false},
+			{"INVALID:1234", "", 0, false},
+			{"", "", 0, false},
+		}
+		for _, tt := range tests {
+			ip, port, ok := parseHexAddr(tt.input)
+			if ok != tt.valid {
+				t.Errorf("parseHexAddr(%q) ok=%v, want %v", tt.input, ok, tt.valid)
+			}
+			if ok {
+				if ip != tt.ip {
+					t.Errorf("parseHexAddr(%q) ip=%q, want %q", tt.input, ip, tt.ip)
+				}
+				if port != tt.port {
+					t.Errorf("parseHexAddr(%q) port=%d, want %d", tt.input, port, tt.port)
+				}
+			}
+		}
+	})
+
+	t.Run("tcpStateName case insensitivity", func(t *testing.T) {
+		if tcpStateName("0a") != "LISTEN" {
+			t.Error("lowercase state should work")
+		}
+		if tcpStateName(" 0A ") != "LISTEN" {
+			t.Error("whitespace should be trimmed")
+		}
+	})
+
+	t.Run("Service() fallback chain", func(t *testing.T) {
+		c := NetConn{State: "LISTEN", LocalPort: 9999, RemotePort: 80}
+		if c.Service() != "" {
+			t.Errorf("unknown listen port should return empty, got %q", c.Service())
+		}
+		c = NetConn{State: "ESTABLISHED", LocalPort: 9999, RemotePort: 80}
+		if c.Service() != "http" {
+			t.Errorf("established should use remote port service, got %q", c.Service())
+		}
+		c = NetConn{State: "ESTABLISHED", LocalPort: 80, RemotePort: 9999}
+		if c.Service() != "http" {
+			t.Errorf("established should fallback to local port service, got %q", c.Service())
+		}
+		c = NetConn{State: "ESTABLISHED", LocalPort: 9999, RemotePort: 9998}
+		if c.Service() != "" {
+			t.Errorf("both unknown should return empty, got %q", c.Service())
+		}
+	})
+}

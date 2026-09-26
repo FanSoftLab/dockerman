@@ -510,3 +510,108 @@ func TestFormatRate(t *testing.T) {
 		})
 	}
 }
+
+func TestResourceHistory_RingBufferOverflow(t *testing.T) {
+	r := NewResourceRing(3)
+	now := time.Now()
+
+	r.Add(ResourceSample{Time: now.Add(-5 * time.Second), CPU: 10})
+	r.Add(ResourceSample{Time: now.Add(-4 * time.Second), CPU: 20})
+	r.Add(ResourceSample{Time: now.Add(-3 * time.Second), CPU: 30})
+	if r.Len() != 3 {
+		t.Fatalf("after 3 adds Len() = %d, want 3", r.Len())
+	}
+
+	r.Add(ResourceSample{Time: now.Add(-2 * time.Second), CPU: 40})
+	if r.Len() != 3 {
+		t.Fatalf("after 4th add (overflow) Len() = %d, want 3", r.Len())
+	}
+	samples := r.Samples()
+	if len(samples) != 3 {
+		t.Fatalf("Samples() len = %d, want 3", len(samples))
+	}
+	if samples[0].CPU != 20 || samples[1].CPU != 30 || samples[2].CPU != 40 {
+		t.Errorf("overflow dropped oldest: got %v, want [20 30 40]", samples)
+	}
+
+	for i := 5; i <= 10; i++ {
+		r.Add(ResourceSample{Time: now.Add(time.Duration(-10+i) * time.Second), CPU: float64(i * 10)})
+	}
+	samples = r.Samples()
+	if len(samples) != 3 {
+		t.Fatalf("after many overflows Len() = %d, want 3", r.Len())
+	}
+	want := []float64{80, 90, 100}
+	for i, w := range want {
+		if samples[i].CPU != w {
+			t.Errorf("samples[%d].CPU = %v, want %v", i, samples[i].CPU, w)
+		}
+	}
+}
+
+func TestResourceHistory_WindowedAverages(t *testing.T) {
+	now := time.Now()
+	samples := []ResourceSample{
+		{Time: now.Add(-20 * time.Minute), CPU: 10, Mem: 20, NetRx: 1000, NetTx: 500},
+		{Time: now.Add(-15 * time.Minute), CPU: 20, Mem: 30, NetRx: 2000, NetTx: 1000},
+		{Time: now.Add(-10 * time.Minute), CPU: 30, Mem: 40, NetRx: 3000, NetTx: 1500},
+		{Time: now.Add(-5 * time.Minute), CPU: 40, Mem: 50, NetRx: 4000, NetTx: 2000},
+		{Time: now.Add(-2 * time.Minute), CPU: 50, Mem: 60, NetRx: 5000, NetTx: 2500},
+		{Time: now.Add(-1 * time.Minute), CPU: 60, Mem: 70, NetRx: 6000, NetTx: 3000},
+		{Time: now, CPU: 70, Mem: 80, NetRx: 7000, NetTx: 3500},
+	}
+
+	avgs := AveragesFor(samples, now)
+	if len(avgs) != 3 {
+		t.Fatalf("AveragesFor len = %d, want 3", len(avgs))
+	}
+
+	if avgs[0].Window != time.Minute {
+		t.Errorf("1m window = %v, want 1m", avgs[0].Window)
+	}
+	if avgs[1].Window != 5*time.Minute {
+		t.Errorf("5m window = %v, want 5m", avgs[1].Window)
+	}
+	if avgs[2].Window != 15*time.Minute {
+		t.Errorf("15m window = %v, want 15m", avgs[2].Window)
+	}
+
+	if avgs[0].Samples != 2 {
+		t.Errorf("1m samples = %d, want 2 (last 2 samples)", avgs[0].Samples)
+	}
+	if avgs[0].CPU != 65.0 {
+		t.Errorf("1m CPU avg = %.1f, want 65.0", avgs[0].CPU)
+	}
+	if avgs[0].Mem != 75.0 {
+		t.Errorf("1m Mem avg = %.1f, want 75.0", avgs[0].Mem)
+	}
+
+	if avgs[1].Samples != 4 {
+		t.Errorf("5m samples = %d, want 4", avgs[1].Samples)
+	}
+	if avgs[1].CPU != 55.0 {
+		t.Errorf("5m CPU avg = %.1f, want 55.0", avgs[1].CPU)
+	}
+	if avgs[1].Mem != 65.0 {
+		t.Errorf("5m Mem avg = %.1f, want 65.0", avgs[1].Mem)
+	}
+
+	if avgs[2].Samples != 6 {
+		t.Errorf("15m samples = %d, want 6", avgs[2].Samples)
+	}
+	if avgs[2].CPU != 45.0 {
+		t.Errorf("15m CPU avg = %.1f, want 45.0", avgs[2].CPU)
+	}
+	if avgs[2].Mem != 55.0 {
+		t.Errorf("15m Mem avg = %.1f, want 55.0", avgs[2].Mem)
+	}
+
+	rate1m := avgs[0].NetRate
+	if rate1m <= 0 {
+		t.Errorf("1m NetRate should be positive, got %.2f", rate1m)
+	}
+	expectedRate1m := float64((7000-6000)+(3500-3000)) / 60.0
+	if rate1m < expectedRate1m-5 || rate1m > expectedRate1m+5 {
+		t.Errorf("1m NetRate = %.2f, want ~%.2f", rate1m, expectedRate1m)
+	}
+}

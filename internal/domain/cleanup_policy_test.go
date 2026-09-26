@@ -76,7 +76,6 @@ func TestDefaultCleanupPolicies_Content(t *testing.T) {
 	if len(ps) != 3 {
 		t.Fatalf("expected 3 default policies, got %d", len(ps))
 	}
-	// Check IDs
 	ids := map[string]bool{}
 	for _, p := range ps {
 		ids[p.ID] = true
