@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"github.com/docker/docker/api/types"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -52,8 +51,8 @@ func (d *DockerService) buildComposeStacks(containers []types.Container) []domai
 	byProject := map[string][]types.Container{}
 	runtime := map[string]map[string]serviceRuntime{} // project -> service -> runtime
 	for _, c := range containers {
-		proj := c.Labels["com.docker.compose.project"]
-		svc := c.Labels["com.docker.compose.service"]
+		proj := composeProjectFromLabels(c.Labels)
+		svc := composeServiceFromLabels(c.Labels)
 		if proj == "" {
 			continue
 		}
@@ -131,7 +130,7 @@ func (d *DockerService) buildComposeStacks(containers []types.Container) []domai
 			if c.State == "running" {
 				running++
 			}
-			if svc := c.Labels["com.docker.compose.service"]; svc != "" && !seenSvc[svc] {
+			if svc := composeServiceFromLabels(c.Labels); svc != "" && !seenSvc[svc] {
 				seenSvc[svc] = true
 				st.Services = append(st.Services, domain.ComposeService{
 					Name:   svc,
@@ -192,11 +191,12 @@ func composeContainerItems(list []types.Container) []domain.ContainerItem {
 
 // configPathFromLabels reads the compose file path from Docker Compose labels
 // that the engine attaches to every container of a project:
-//   com.docker.compose.project.config_files  (may be comma-separated)
-//   com.docker.compose.project.working_dir    (used when config_files is relative)
+//
+//	com.docker.compose.project.config_files  (may be comma-separated)
+//	com.docker.compose.project.working_dir    (used when config_files is relative)
 func configPathFromLabels(list []types.Container) string {
 	for _, c := range list {
-		cfg := c.Labels["com.docker.compose.project.config_files"]
+		cfg := composeConfigFilesLabel(c.Labels)
 		if cfg == "" {
 			continue
 		}
@@ -216,7 +216,7 @@ func configPathFromLabels(list []types.Container) string {
 			// `docker compose -f` can report a clearer error.
 			return cfg
 		}
-		wd := c.Labels["com.docker.compose.project.working_dir"]
+		wd := composeWorkingDirLabel(c.Labels)
 		if wd != "" {
 			full := filepath.Join(wd, cfg)
 			if st, err := os.Stat(full); err == nil && !st.IsDir() {
@@ -228,7 +228,7 @@ func configPathFromLabels(list []types.Container) string {
 	}
 	// Fallback: working_dir + standard compose filenames.
 	for _, c := range list {
-		wd := c.Labels["com.docker.compose.project.working_dir"]
+		wd := composeWorkingDirLabel(c.Labels)
 		if wd == "" {
 			continue
 		}
@@ -645,12 +645,12 @@ func (d *DockerService) GetComposeConfigFileCmd(configPath string) tea.Cmd {
 // it is passed with -f so stacks that are not currently running (detected on the
 // filesystem) can still be operated on.
 func runCompose(ctx context.Context, project, configPath string, args ...string) (string, error) {
-	full := []string{"compose", "-p", project}
+	full := ComposeArgs("-p", project)
 	if configPath != "" {
 		full = append(full, "-f", configPath)
 	}
 	full = append(full, args...)
-	cmd := exec.CommandContext(ctx, "docker", full...)
+	cmd := CommandContext(ctx, full...)
 	if configPath != "" {
 		cmd.Dir = filepath.Dir(configPath)
 	}

@@ -338,7 +338,7 @@ func sortFileItems(items []domain.FileItem) {
 // succeeded; only errors actually running docker are fatal.
 func volumeLsHelper(ctx context.Context, volumeName, sub string) (string, error) {
 	target := VolumeSubPath("/data", sub)
-	cmd := exec.CommandContext(ctx, "docker", "run", "--rm",
+	cmd := CommandContext(ctx, "run", "--rm",
 		"-v", volumeName+":/data:ro", volumeHelperImage, "ls", "-laL", target)
 	out, err := cmd.CombinedOutput()
 	if err != nil {
@@ -425,7 +425,7 @@ func (d *DockerService) VolumeReadFileCmd(volumeName, mountPoint, sub string, vi
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 		defer cancel()
-		out, err := exec.CommandContext(ctx, "docker", "run", "--rm",
+		out, err := CommandContext(ctx, "run", "--rm",
 			"-v", volumeName+":/data:ro", volumeHelperImage,
 			"cat", VolumeSubPath("/data", sub)).Output()
 		if err != nil {
@@ -486,7 +486,7 @@ func (d *DockerService) VolumeCopyFileCmd(volumeName, mountPoint, sub, destDir s
 			return ActionResultMsg{Err: fmt.Errorf("cannot write %s: %w", dest, err)}
 		}
 		defer closeWithLog(f)
-		cmd := exec.CommandContext(ctx, "docker", "run", "--rm",
+		cmd := CommandContext(ctx, "run", "--rm",
 			"-v", volumeName+":/data:ro", volumeHelperImage,
 			"cat", VolumeSubPath("/data", sub))
 		cmd.Stdout = f
@@ -500,7 +500,7 @@ func (d *DockerService) VolumeCopyFileCmd(volumeName, mountPoint, sub, destDir s
 // volumeTarHelper runs a transient alpine container that has the volume mounted
 // at /data and a host directory mounted at /backup, then executes script.
 func volumeTarHelper(ctx context.Context, volumeName, hostDir, script string) (string, error) {
-	cmd := exec.CommandContext(ctx, "docker", "run", "--rm",
+	cmd := CommandContext(ctx, "run", "--rm",
 		"-v", volumeName+":/data",
 		"-v", hostDir+":/backup",
 		"alpine", "sh", "-c", script)

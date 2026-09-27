@@ -355,7 +355,7 @@ func TestCalculateCPUPercentUnix(t *testing.T) {
 	type mockStatsJSON struct {
 		CPUStats struct {
 			CPUUsage struct {
-				TotalUsage uint64
+				TotalUsage  uint64
 				PercpuUsage []uint64
 			}
 			SystemUsage uint64

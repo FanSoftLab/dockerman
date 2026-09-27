@@ -46,7 +46,11 @@ A terminal-based Docker management application (TUI) built with Bubble Tea. Mana
 ### Prerequisites
 
 - Go 1.23+ (for building from source)
-- Docker daemon running and accessible via `/var/run/docker.sock`
+- Docker **or Podman** daemon accessible via API socket
+  - Docker: `/var/run/docker.sock` (default)
+  - Podman: user socket `$XDG_RUNTIME_DIR/podman/podman.sock` or set `DOCKER_HOST`
+  - Optional: `DOCKERMAN_ENGINE=podman` or `docker` to force the engine
+  - CLI on `PATH`: `docker` and/or `podman` (compose / prune / exec use the matching binary)
 - Terminal with 256-color support (recommended)
 
 ### Installation
@@ -264,6 +268,36 @@ goreleaser release --snapshot --clean
 ## Contributing
 
 See [CONTRIBUTING.md](./CONTRIBUTING.md) for development setup, testing, and contribution guidelines.
+
+
+
+## Podman support
+
+dockerman auto-detects Docker or Podman:
+
+1. `DOCKERMAN_ENGINE=podman|docker` — force engine
+2. `DOCKER_HOST` — use the given API socket (works with both)
+3. Otherwise probes `/var/run/docker.sock`, then Podman sockets:
+   - `$XDG_RUNTIME_DIR/podman/podman.sock`
+   - `/run/user/$UID/podman/podman.sock`
+   - `/run/podman/podman.sock`
+
+CLI operations (`compose`, `system df`, `prune`, `exec`, `run`, …) call the matching binary (`docker` or `podman`).
+
+**Podman tips**
+
+```bash
+# rootless
+systemctl --user enable --now podman.socket
+export DOCKER_HOST=unix://$XDG_RUNTIME_DIR/podman/podman.sock
+# optional
+export DOCKERMAN_ENGINE=podman
+./dockerman
+```
+
+- Compose stacks use both `com.docker.compose.*` and `io.podman.compose.*` labels.
+- Buildx cache prune is Docker-only (Podman shows a clear error).
+- Install a compose provider for Podman (`podman compose` plugin or compatible) for stack actions.
 
 ## License
 

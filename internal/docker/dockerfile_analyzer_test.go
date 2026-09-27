@@ -200,7 +200,7 @@ func TestParseFromTag(t *testing.T) {
 		"nginx":                             "",
 		"nginx:":                            "",
 		"--platform=linux/arm64 myimage:v1.2.3 AS stage": "v1.2.3",
-		"my.registry.com:5000/app:tag":      "tag",
+		"my.registry.com:5000/app:tag":                   "tag",
 	}
 	for in, want := range cases {
 		if got := parseFromTag(in); got != want {
@@ -214,7 +214,7 @@ func TestParseFromTagWithPort(t *testing.T) {
 	// e.g., "registry:5000/image" - the tag is empty, port is 5000
 	// The code checks if there's a '/' after the last colon to distinguish
 	cases := map[string]string{
-		"registry:5000/image":    "",  // port, no tag
+		"registry:5000/image":     "",    // port, no tag
 		"registry:5000/image:tag": "tag", // has tag after port
 	}
 	for in, want := range cases {

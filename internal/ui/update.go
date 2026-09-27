@@ -1005,6 +1005,10 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 		case "C":
 			if m.currentSection == domain.SectionSystem {
+				if !docker.SupportsDockerContexts() {
+					m.statusNotification = docker.UnsupportedMsg("contexts")
+					break
+				}
 				m.contextSel = 0
 				m.activeModal = domain.ModalContexts
 				cmds = append(cmds, m.dockerService.ListDockerContextsCmd())
@@ -1021,8 +1025,12 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 		case "w":
 			if m.currentSection == domain.SectionDiagnostics {
-				m.statusNotification = "Loading swarm status..."
-				cmds = append(cmds, m.dockerService.SwarmInspectCmd())
+				if !docker.SupportsSwarm() {
+					m.statusNotification = docker.UnsupportedMsg("swarm")
+				} else {
+					m.statusNotification = "Loading swarm status..."
+					cmds = append(cmds, m.dockerService.SwarmInspectCmd())
+				}
 			}
 
 		case "u":
@@ -1410,24 +1418,29 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.pullImageForm = domain.PullImageForm{ImageName: "alpine:latest"}
 				m.formActiveField = 0
 				m.activeModal = domain.ModalPullImage
-			} else if m.currentSection == domain.SectionSystem {
+			} else if m.currentSection == domain.SectionSystem || m.currentSection == domain.SectionDiagnostics {
 				m.confirmData = domain.ConfirmModalData{
-					Title:       "Prune Docker",
-					Message:     "Removes stopped containers, unused networks, and unused/dangling images. Volumes (data) are kept.",
-					Action:      domain.ActionPruneSystem,
-					TargetID:    "system",
-					TargetName:  "Docker resources",
-					IsDangerous: false,
-					Risk:        domain.RiskSafe,
-					ShowRisk:    true,
-					WhatFrees:   "Stopped containers, unused networks, and unused/dangling images.",
-					WhatKeeps:   "Volumes (your data), running containers, and images still in use.",
+					Title:        "Prune Docker",
+					Message:      "Removes stopped containers, unused networks, and unused/dangling images. Volumes (data) are kept.",
+					Action:       domain.ActionPruneSystem,
+					TargetID:     "system",
+					TargetName:   "Docker resources",
+					IsDangerous:  false,
+					Risk:         domain.RiskSafe,
+					ShowRisk:     true,
+					WhatFrees:    "Stopped containers, unused networks, and unused/dangling images.",
+					WhatKeeps:    "Volumes (your data), running containers, and images still in use.",
+					ActiveButton: 0,
 				}
 				m.activeModal = domain.ModalConfirm
 			}
 
 		case "b":
 			if m.currentSection == domain.SectionSystem {
+				if !docker.SupportsBuildx() {
+					m.statusNotification = docker.UnsupportedMsg("buildx")
+					break
+				}
 				m.confirmData = domain.ConfirmModalData{
 					Title:       "Clean Build Cache",
 					Message:     "Removes build artifacts while keeping the source cache so rebuilds stay fast.",
@@ -1445,6 +1458,10 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 		case "B":
 			if m.currentSection == domain.SectionSystem {
+				if !docker.SupportsBuildx() {
+					m.statusNotification = docker.UnsupportedMsg("buildx")
+					break
+				}
 				m.confirmData = domain.ConfirmModalData{
 					Title:       "Clean ALL Build Cache",
 					Message:     "Removes ALL build cache, including the source cache. Sources may need to be re-downloaded afterwards.",

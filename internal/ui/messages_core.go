@@ -84,6 +84,8 @@ func (m *Model) handleCoreMessages(msg tea.Msg) (stop bool, cmds []tea.Cmd) {
 				} else {
 					m.statusNotification = msg.Message
 				}
+				// Refresh disk between cleanup steps so Storage numbers move.
+				cmds = append(cmds, m.dockerService.FetchDiskUsageCmd())
 				return true, cmds
 			}
 		}
@@ -96,12 +98,14 @@ func (m *Model) handleCoreMessages(msg tea.Msg) (stop bool, cmds []tea.Cmd) {
 			m.statusNotification = "Action failed: " + msg.Err.Error()
 		} else {
 			m.statusNotification = msg.Message
-			cmds = append(cmds, m.refreshCurrentSectionCmd())
-			// Also refresh system stats and disk usage after cleanup/prune operations
-			// since they affect the System section data
-			cmds = append(cmds, m.dockerService.FetchSystemStatsCmd())
-			cmds = append(cmds, m.dockerService.FetchDiskUsageCmd())
-			cmds = append(cmds, m.dockerService.FetchAllContainerStatsCmd())
+		}
+		// Always refresh lists + disk stats so Storage / System are not left
+		// stale after prune/cleanup (including partial failure).
+		cmds = append(cmds, m.refreshCurrentSectionCmd())
+		cmds = append(cmds, m.dockerService.FetchSystemStatsCmd())
+		cmds = append(cmds, m.dockerService.FetchDiskUsageCmd())
+		cmds = append(cmds, m.dockerService.FetchAllContainerStatsCmd())
+		if msg.Err == nil {
 			if m.currentSection == domain.SectionContainers {
 				if m.currentTab == domain.TabFiles {
 					// Re-fetch both panes so uploads/downloads/moves/deletes
@@ -113,6 +117,7 @@ func (m *Model) handleCoreMessages(msg tea.Msg) (stop bool, cmds []tea.Cmd) {
 				}
 			}
 		}
+		return true, cmds
 
 	// ---- Phase 1 message handlers ----
 
@@ -231,7 +236,11 @@ func (m *Model) handleCoreMessages(msg tea.Msg) (stop bool, cmds []tea.Cmd) {
 		}
 
 	case docker.DiskUsageMsg:
-		if msg.Err == nil {
+		if msg.Err != nil {
+			if m.statusNotification == "" {
+				m.statusNotification = "Disk usage refresh failed: " + msg.Err.Error()
+			}
+		} else {
 			m.diskUsage = msg.DiskUsage
 		}
 

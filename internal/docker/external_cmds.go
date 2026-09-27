@@ -208,24 +208,26 @@ func inspectContextEndpoint(dockerBin, name string) string {
 // swarm, plus nodes and services (if any).
 func (d *DockerService) SwarmInspectCmd() tea.Cmd {
 	return func() tea.Msg {
-		p, err := exec.LookPath("docker")
-		if err != nil {
-			return SwarmViewMsg{Err: fmt.Errorf("docker CLI not found")}
+		if !SupportsSwarm() {
+			return SwarmViewMsg{Err: ErrUnsupported("swarm")}
+		}
+		bin := CLI()
+		if _, err := exec.LookPath(bin); err != nil {
+			return SwarmViewMsg{Err: fmt.Errorf("%s CLI not found", bin)}
 		}
 		var b strings.Builder
-		// Swarm status
-		out, err := runCapture(p, "swarm", "inspect", "--format", "{{.ID}}")
+		out, err := runCapture(bin, "swarm", "inspect", "--format", "{{.ID}}")
 		if err != nil || strings.TrimSpace(out) == "" {
 			b.WriteString("This Docker engine is not part of a swarm.\n\nRun `docker swarm init` to create one, or `docker swarm join` to join an existing swarm.")
 			return SwarmViewMsg{InSwarm: false, Content: b.String()}
 		}
 		b.WriteString("Swarm ID: " + strings.TrimSpace(out) + "\n\n")
 
-		nodes, nerr := runCapture(p, "node", "ls", "--format", "table {{.ID}}\t{{.Hostname}}\t{{.Status}}\t{{.Role}}")
+		nodes, nerr := runCapture(bin, "node", "ls", "--format", "table {{.ID}}\t{{.Hostname}}\t{{.Status}}\t{{.Role}}")
 		if nerr == nil {
 			b.WriteString("=== Nodes ===\n" + nodes + "\n")
 		}
-		svcs, serr := runCapture(p, "service", "ls", "--format", "table {{.Name}}\t{{.Mode}}\t{{.Replicas}}\t{{.Image}}")
+		svcs, serr := runCapture(bin, "service", "ls", "--format", "table {{.Name}}\t{{.Mode}}\t{{.Replicas}}\t{{.Image}}")
 		if serr == nil {
 			b.WriteString("=== Services ===\n" + svcs + "\n")
 		}

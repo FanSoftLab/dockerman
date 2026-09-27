@@ -11,7 +11,12 @@ import (
 )
 
 // AppVersion is the user-facing application version shown in the UI header.
-const AppVersion = "1.2"
+// Overridden at link time via:
+//
+//	-ldflags "-X dockerman/internal/domain.AppVersion=<ver>"
+//
+// Default "dev" is used for local `go run` / untagged builds.
+var AppVersion = "dev"
 
 // ToastLevel classifies a transient toast so the UI can color it consistently
 // and the caller can pick the right severity without passing raw colors.

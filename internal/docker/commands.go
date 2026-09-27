@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"math"
 	"os"
-	"os/exec"
 	"os/user"
 	"path/filepath"
 	"regexp"
@@ -220,13 +219,16 @@ func parseVolumeMounts(spec string) []string {
 
 func (d *DockerService) BuildxPruneReserveCmd(reserved string) tea.Cmd {
 	return func() tea.Msg {
+		if !SupportsBuildx() {
+			return ActionResultMsg{Err: fmt.Errorf("build cache prune is not available on %s (Docker buildx only)", DetectRuntime())}
+		}
 		if strings.TrimSpace(reserved) == "" {
 			reserved = "5g"
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 		defer cancel()
 
-		cmd := exec.CommandContext(ctx, "docker", "buildx", "prune", "--reserved-space", reserved, "-f")
+		cmd := CommandContext(ctx, "buildx", "prune", "--reserved-space", reserved, "-f")
 		out, err := cmd.CombinedOutput()
 		if err != nil {
 			return ActionResultMsg{Err: fmt.Errorf("buildx prune (reserved %s): %v: %s", reserved, err, string(out))}
@@ -241,6 +243,9 @@ func (d *DockerService) BuildxPruneReserveCmd(reserved string) tea.Cmd {
 
 func (d *DockerService) BuildxPruneUntilCmd(until string) tea.Cmd {
 	return func() tea.Msg {
+		if !SupportsBuildx() {
+			return ActionResultMsg{Err: fmt.Errorf("build cache prune is not available on %s (Docker buildx only)", DetectRuntime())}
+		}
 		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 		defer cancel()
 
@@ -249,7 +254,7 @@ func (d *DockerService) BuildxPruneUntilCmd(until string) tea.Cmd {
 		if until != "" {
 			args = append(args, "--filter", "until="+until)
 		}
-		cmd := exec.CommandContext(ctx, "docker", args...)
+		cmd := CommandContext(ctx, args...)
 		out, err := cmd.CombinedOutput()
 		if err != nil {
 			return ActionResultMsg{Err: fmt.Errorf("buildx prune: %v: %s", err, string(out))}
@@ -276,7 +281,7 @@ func (d *DockerService) SystemPruneUntilCmd(until string) tea.Cmd {
 		if until != "" {
 			args = append(args, "--filter", "until="+until)
 		}
-		cmd := exec.CommandContext(ctx, "docker", args...)
+		cmd := CommandContext(ctx, args...)
 		out, err := cmd.CombinedOutput()
 		if err != nil {
 			return ActionResultMsg{Err: fmt.Errorf("system prune: %v: %s", err, string(out))}
@@ -303,7 +308,7 @@ func (d *DockerService) ContainersPruneUntilCmd(until string) tea.Cmd {
 		if until != "" {
 			args = append(args, "--filter", "until="+until)
 		}
-		cmd := exec.CommandContext(ctx, "docker", args...)
+		cmd := CommandContext(ctx, args...)
 		out, err := cmd.CombinedOutput()
 		if err != nil {
 			return ActionResultMsg{Err: fmt.Errorf("container prune: %v: %s", err, string(out))}
@@ -339,7 +344,7 @@ func (d *DockerService) ImagesPruneCmd(until, label string, danglingOnly bool) t
 		if label != "" {
 			args = append(args, "--filter", "label="+label)
 		}
-		cmd := exec.CommandContext(ctx, "docker", args...)
+		cmd := CommandContext(ctx, args...)
 		out, err := cmd.CombinedOutput()
 		if err != nil {
 			return ActionResultMsg{Err: fmt.Errorf("image prune: %v: %s", err, string(out))}
@@ -361,7 +366,7 @@ func (d *DockerService) NetworksPruneCmd() tea.Cmd {
 	return func() tea.Msg {
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
-		cmd := exec.CommandContext(ctx, "docker", "network", "prune", "-f")
+		cmd := CommandContext(ctx, "network", "prune", "-f")
 		out, err := cmd.CombinedOutput()
 		if err != nil {
 			return ActionResultMsg{Err: fmt.Errorf("network prune: %v: %s", err, string(out))}
@@ -375,7 +380,7 @@ func (d *DockerService) VolumesPruneCmd() tea.Cmd {
 	return func() tea.Msg {
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 		defer cancel()
-		cmd := exec.CommandContext(ctx, "docker", "volume", "prune", "-f")
+		cmd := CommandContext(ctx, "volume", "prune", "-f")
 		out, err := cmd.CombinedOutput()
 		if err != nil {
 			return ActionResultMsg{Err: fmt.Errorf("volume prune: %v: %s", err, string(out))}
@@ -398,7 +403,7 @@ func (d *DockerService) ComposeDownPruneCmd(project, until string) tea.Cmd {
 
 		// NOTE: `docker compose down` does NOT support `--filter`. We apply
 		// remove-orphans + volumes + local-image removal to the whole project.
-		cmd := exec.CommandContext(ctx, "docker", "compose", "--project-name", project, "down", "--remove-orphans", "-v", "--rmi", "local")
+		cmd := CommandContext(ctx, append(ComposeArgs("--project-name", project, "down", "--remove-orphans", "-v", "--rmi", "local"))...)
 		out, err := cmd.CombinedOutput()
 		if err != nil {
 			return ActionResultMsg{Err: fmt.Errorf("compose down (%s): %v: %s", project, err, string(out))}

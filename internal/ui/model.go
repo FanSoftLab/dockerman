@@ -1426,8 +1426,16 @@ func (m *Model) executeConfirmAction() tea.Cmd {
 		cmds = append(cmds, m.deletePendingCmd())
 		m.pendingDeletes = nil
 	case domain.ActionPruneBuildxSourceCache:
+		if !docker.SupportsBuildx() {
+			m.statusNotification = docker.UnsupportedMsg("buildx")
+			return nil
+		}
 		cmds = append(cmds, m.startOperation("Cleaning build cache", m.dockerService.PruneBuildxSourceCacheCmd()))
 	case domain.ActionPruneBuildxAll:
+		if !docker.SupportsBuildx() {
+			m.statusNotification = docker.UnsupportedMsg("buildx")
+			return nil
+		}
 		cmds = append(cmds, m.startOperation("Cleaning all build cache", m.dockerService.PruneBuildxAllCmd()))
 	case domain.ActionOpenCleanupForm:
 		m.openCleanupForm()
@@ -1567,10 +1575,14 @@ func (m *Model) openCleanupFormPreset(preset string) {
 		f.RunImagesPrune = true
 		f.RunNetworksPrune = true
 	case "buildx", "b":
-		f.RunBuildxUntil = true
+		if docker.SupportsBuildx() {
+			f.RunBuildxUntil = true
+		}
 	case "buildx-all", "B":
-		f.RunBuildxUntil = true
-		f.RunBuildxReserve = true
+		if docker.SupportsBuildx() {
+			f.RunBuildxUntil = true
+			f.RunBuildxReserve = true
+		}
 	case "containers", "C":
 		f.RunContainersPrune = true
 	case "volumes", "v":
@@ -1584,7 +1596,9 @@ func (m *Model) openCleanupFormPreset(preset string) {
 		f.RunContainersPrune = true
 		f.RunImagesPrune = true
 		f.RunNetworksPrune = true
-		f.RunBuildxUntil = true
+		if docker.SupportsBuildx() {
+			f.RunBuildxUntil = true
+		}
 	}
 	m.cleanupForm = f
 	m.activeModal = domain.ModalCleanup
@@ -1945,6 +1959,7 @@ func (m *Model) updateFormField(f1, f2, f3, f4, f5 *string, char string, backspa
 
 func (m *Model) toggleCleanupField() {
 	// Text fields occupy 0..4; checkboxes start at 5.
+	// Buildx scopes are omitted when the engine has no buildx (Podman).
 	switch m.formActiveField {
 	case 5:
 		m.cleanupForm.RunSystemPrune = !m.cleanupForm.RunSystemPrune
@@ -1959,9 +1974,15 @@ func (m *Model) toggleCleanupField() {
 	case 10:
 		m.cleanupForm.RunVolumesPrune = !m.cleanupForm.RunVolumesPrune
 	case 11:
-		m.cleanupForm.RunBuildxUntil = !m.cleanupForm.RunBuildxUntil
+		if docker.SupportsBuildx() {
+			m.cleanupForm.RunBuildxUntil = !m.cleanupForm.RunBuildxUntil
+		} else {
+			m.cleanupForm.RunComposeDown = !m.cleanupForm.RunComposeDown
+		}
 	case 12:
-		m.cleanupForm.RunBuildxReserve = !m.cleanupForm.RunBuildxReserve
+		if docker.SupportsBuildx() {
+			m.cleanupForm.RunBuildxReserve = !m.cleanupForm.RunBuildxReserve
+		}
 	case 13:
 		m.cleanupForm.RunComposeDown = !m.cleanupForm.RunComposeDown
 	}
@@ -1993,10 +2014,18 @@ func (m *Model) executeCleanup() tea.Cmd {
 		cmds = append(cmds, m.dockerService.VolumesPruneCmd())
 	}
 	if f.RunBuildxUntil {
-		cmds = append(cmds, m.dockerService.BuildxPruneUntilCmd(f.BuildCacheMaxAge))
+		if docker.SupportsBuildx() {
+			cmds = append(cmds, m.dockerService.BuildxPruneUntilCmd(f.BuildCacheMaxAge))
+		} else {
+			m.statusNotification = docker.UnsupportedMsg("buildx")
+		}
 	}
 	if f.RunBuildxReserve {
-		cmds = append(cmds, m.dockerService.BuildxPruneReserveCmd(f.ReservedSpace))
+		if docker.SupportsBuildx() {
+			cmds = append(cmds, m.dockerService.BuildxPruneReserveCmd(f.ReservedSpace))
+		} else if m.statusNotification == "" {
+			m.statusNotification = docker.UnsupportedMsg("buildx")
+		}
 	}
 	if f.RunComposeDown {
 		cmds = append(cmds, m.dockerService.ComposeDownPruneCmd(f.ProjectName, f.Until))
@@ -3265,7 +3294,7 @@ func (m *Model) renderHeader() string {
 		connPlain = "○ Disconnected"
 	}
 
-	const headLabel = "DOCKERMAN " + domain.AppVersion + "  |  Host: "
+	headLabel := "DOCKERMAN " + domain.AppVersion + "  |  Host: "
 	const midLabel = "  |  Engine: "
 	const tailLabel = "  |  "
 	const actPrefix = "  |  Active: "
@@ -4859,6 +4888,10 @@ func (m *Model) runDiagnosticActionOptions(a domain.DiagnosticAction) tea.Cmd {
 }
 
 func (m *Model) runDiagnosticActionMode(a domain.DiagnosticAction, withOptions bool) tea.Cmd {
+	if !engineSupportsAction(a.Kind, docker.Caps()) {
+		m.statusNotification = docker.UnsupportedMsg(a.Label)
+		return nil
+	}
 	if a.Navigate != nil {
 		m.currentSection = *a.Navigate
 		m.selectedIdx = 0
@@ -4884,16 +4917,17 @@ func (m *Model) runDiagnosticActionMode(a domain.DiagnosticAction, withOptions b
 	// Default: confirm, then execute without filters.
 	frees, keeps := diagnosticActionCopy(a.Kind, m.diskUsage)
 	m.confirmData = domain.ConfirmModalData{
-		Title:       a.Label,
-		Message:     a.Desc,
-		Action:      a.Kind,
-		TargetID:    a.Key,
-		TargetName:  a.Label,
-		IsDangerous: a.Risk == domain.RiskAggressive,
-		Risk:        a.Risk,
-		ShowRisk:    true,
-		WhatFrees:   frees,
-		WhatKeeps:   keeps,
+		Title:        a.Label,
+		Message:      a.Desc,
+		Action:       a.Kind,
+		TargetID:     a.Key,
+		TargetName:   a.Label,
+		IsDangerous:  a.Risk == domain.RiskAggressive,
+		Risk:         a.Risk,
+		ShowRisk:     true,
+		WhatFrees:    frees,
+		WhatKeeps:    keeps,
+		ActiveButton: 0,
 	}
 	m.activeModal = domain.ModalConfirm
 	return nil

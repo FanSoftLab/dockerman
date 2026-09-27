@@ -6,7 +6,6 @@ import (
 	"context"
 	"fmt"
 	"github.com/docker/docker/api/types"
-	"os/exec"
 	"strconv"
 	"strings"
 	"time"
@@ -144,7 +143,7 @@ func containerNetConns(id string) ([]domain.NetConn, string) {
 
 	read := func(args ...string) string {
 		full := append([]string{"exec", id}, args...)
-		out, err := exec.CommandContext(ctx, "docker", full...).Output()
+		out, err := CommandContext(ctx, full...).Output()
 		if err != nil {
 			return ""
 		}
@@ -179,7 +178,7 @@ const diagnosticReportEventCount = 50
 func dockerVersionText() string {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	out, err := exec.CommandContext(ctx, "docker", "version", "--format",
+	out, err := CommandContext(ctx, "version", "--format",
 		"Client {{.Client.Version}} (API {{.Client.APIVersion}}) | Server {{.Server.Version}} (API {{.Server.APIVersion}}, {{.Server.Os}}/{{.Server.Arch}})").Output()
 	if err != nil {
 		return ""
@@ -392,7 +391,7 @@ func parseDockerSystemDF() map[string]DFEntry {
 	defer cancel()
 	// A explicit --format avoids depending on column alignment, which varies
 	// with the human-readable sizes Docker prints.
-	out, err := exec.CommandContext(ctx, "docker", "system", "df",
+	out, err := CommandContext(ctx, "system", "df",
 		"--format", "{{.Type}}\t{{.Size}}\t{{.Reclaimable}}").Output()
 	if err != nil {
 		return map[string]DFEntry{}

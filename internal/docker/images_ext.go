@@ -6,7 +6,6 @@ import (
 	"context"
 	"fmt"
 	"io"
-	"os/exec"
 	"strconv"
 	"strings"
 	"time"
@@ -202,7 +201,7 @@ func (d *DockerService) ImagePushCmd(image string) tea.Cmd {
 		defer cancel()
 		// Fall back to the CLI: the SDK push stream requires registry auth
 		// plumbing that the CLI already handles via docker login.
-		cmd := exec.CommandContext(ctx, "docker", "push", image)
+		cmd := CommandContext(ctx, "push", image)
 		out, err := cmd.CombinedOutput()
 		return ImagePushMsg{Output: string(out), Err: err}
 	}
@@ -241,7 +240,7 @@ func (d *DockerService) ImageSearchCmd(term string) tea.Cmd {
 
 // searchViaCLI is the `docker search` fallback for ImageSearchCmd.
 func searchViaCLI(ctx context.Context, term string) ([]domain.ImageSearchResult, error) {
-	out, err := exec.CommandContext(ctx, "docker", "search", "--limit", "25",
+	out, err := CommandContext(ctx, "search", "--limit", "25",
 		"--format", "{{.Name}}\t{{.StarCount}}\t{{.IsOfficial}}\t{{.Description}}", term).Output()
 	if err != nil {
 		return nil, err

@@ -565,10 +565,10 @@ volumes:
 // TestComposeAnalyzer_MultipleConfigs tests multiple compose file formats
 func TestComposeAnalyzer_MultipleConfigs(t *testing.T) {
 	tests := []struct {
-		name     string
-		content  string
-		wantErr  bool
-		checkFn  func(w []ComposeWarning)
+		name    string
+		content string
+		wantErr bool
+		checkFn func(w []ComposeWarning)
 	}{
 		{
 			name: "v2 format without version",

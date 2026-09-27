@@ -386,8 +386,8 @@ func TestTarSlipPrevention(t *testing.T) {
 			errorMsg:    "more than 500000 entries",
 		},
 		{
-			name: "non-gzip file rejected",
-			entries: nil, // special case
+			name:        "non-gzip file rejected",
+			entries:     nil, // special case
 			expectError: true,
 			errorMsg:    "not a gzip archive",
 		},

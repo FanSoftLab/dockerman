@@ -1,12 +1,14 @@
 package ui
 
 import (
-	"dockerman/internal/domain"
 	"fmt"
 	"strings"
 	"time"
 
 	"github.com/charmbracelet/lipgloss"
+
+	"dockerman/internal/docker"
+	"dockerman/internal/domain"
 )
 
 // diagnosticActionsList returns the intent-based Actions hub shown in the
@@ -14,21 +16,40 @@ import (
 // keyboard shortcuts keep working. Order matches hub groups in renderDiagHub:
 // cleanup → maintenance → tools.
 func (m *Model) diagnosticActionsList() []domain.DiagnosticAction {
-	return []domain.DiagnosticAction{
-		// --- Free disk space ---
-		// Default [key]: confirm + run without filters. Alt+[key]: options form.
-		{Key: "p", Label: "Prune Docker", Desc: "Unused containers, networks and images (no volumes). Default: no age filter.", Risk: domain.RiskSafe, Kind: domain.ActionPruneSystem},
+	caps := docker.Caps()
+	pruneLabel := "Prune System"
+	if caps.Engine == docker.EngineDocker {
+		pruneLabel = "Prune Docker"
+	}
+	all := []domain.DiagnosticAction{
+		{Key: "p", Label: pruneLabel, Desc: "Unused containers, networks and images (no volumes). Default: no age filter.", Risk: domain.RiskSafe, Kind: domain.ActionPruneSystem},
 		{Key: "b", Label: "Clean Build Cache", Desc: "Removes Buildx artifacts. Default: full cache prune.", Risk: domain.RiskSafe, Kind: domain.ActionPruneBuildxSourceCache},
 		{Key: "C", Label: "Remove Stopped", Desc: "Force-removes stopped/exited containers. Running stay.", Risk: domain.RiskModerate, Kind: domain.ActionRemoveStopped},
 		{Key: "v", Label: "Prune Orphan Volumes", Desc: "Deletes volumes not attached to any container.", Risk: domain.RiskModerate, Kind: domain.ActionPruneOrphanVolumes},
 		{Key: "B", Label: "Clean ALL Build Cache", Desc: "Wipes entire Buildx cache including sources.", Risk: domain.RiskAggressive, Kind: domain.ActionPruneBuildxAll},
 		{Key: "l", Label: "Prune Networks", Desc: "Removes unused networks.", Risk: domain.RiskSafe, Kind: domain.ActionPruneNetworks},
-		// --- Maintenance ---
 		{Key: "P", Label: "Update All Images", Desc: "Pulls latest tags for every local image.", Risk: domain.RiskModerate, Kind: domain.ActionUpdateAllImages},
 		{Key: "R", Label: "Restart All", Desc: "Restarts every running container.", Risk: domain.RiskAggressive, Kind: domain.ActionRestartAll},
-		// --- Tools ---
 		{Key: "g", Label: "Diagnostic Report", Desc: "Snapshots daemon info, disk, counts and alerts.", Risk: domain.RiskSafe, Kind: domain.ActionGenerateReport},
 		{Key: "c", Label: "Disk Cleanup", Desc: "Full form: scopes + optional until/label/build-cache filters.", Risk: domain.RiskSafe, Kind: domain.ActionOpenCleanupForm},
+	}
+	out := make([]domain.DiagnosticAction, 0, len(all))
+	for _, a := range all {
+		if !engineSupportsAction(a.Kind, caps) {
+			continue
+		}
+		out = append(out, a)
+	}
+	return out
+}
+
+// engineSupportsAction reports whether the action is available on the engine.
+func engineSupportsAction(kind domain.ActionType, caps docker.EngineCaps) bool {
+	switch kind {
+	case domain.ActionPruneBuildxSourceCache, domain.ActionPruneBuildxAll:
+		return caps.Buildx
+	default:
+		return true
 	}
 }
 
@@ -47,10 +68,15 @@ type storageCategory struct {
 
 func (m *Model) storageCategories() []storageCategory {
 	du := m.diskUsage
-	return []storageCategory{
+	caps := docker.Caps()
+	pruneKey := "[p] Prune System"
+	if caps.Engine == docker.EngineDocker {
+		pruneKey = "[p] Prune Docker"
+	}
+	cats := []storageCategory{
 		{
 			Label: "Images", Size: du.ImagesSize, Reclaimable: du.ImagesReclaimable,
-			HowToFree: "[p] Prune Docker",
+			HowToFree: pruneKey,
 			SafeNote:  "keeps images still used by containers",
 		},
 		{
@@ -63,12 +89,15 @@ func (m *Model) storageCategories() []storageCategory {
 			HowToFree: "[v] Prune Orphan Volumes",
 			SafeNote:  "only volumes not attached to any container",
 		},
-		{
+	}
+	if caps.Buildx {
+		cats = append(cats, storageCategory{
 			Label: "Build Cache (Buildx)", Size: du.BuildCacheSize, Reclaimable: du.BuildCacheReclaimable,
 			HowToFree: "[b] Clean Build Cache   [B] Clean ALL",
 			SafeNote:  "[b] keeps source cache · [B] may re-download",
-		},
+		})
 	}
+	return cats
 }
 
 // storageAnalyzerBody renders the Storage tab: host overview, per-category
@@ -499,12 +528,56 @@ type hubGroup struct {
 }
 
 func hubGroups() []hubGroup {
-	// Must match the order of diagnosticActionsList().
-	return []hubGroup{
-		{Title: "FREE DISK SPACE", Blurb: "removes unused data · estimated free from docker system df", Start: 0, End: 5},
-		{Title: "MAINTENANCE", Blurb: "little or no disk freed · runtime / image hygiene", Start: 6, End: 7},
-		{Title: "TOOLS", Blurb: "reports and guided cleanup", Start: 8, End: 9},
+	// Ranges match diagnosticActionsList() after engine filtering.
+	// FREE DISK SPACE kinds, then MAINTENANCE, then TOOLS — consecutive blocks.
+	actions := []domain.ActionType{}
+	// Recompute from a fresh list to keep Start/End accurate.
+	// (Model is not available here; ranges are derived from the same filter rules.)
+	caps := docker.Caps()
+	type item struct {
+		kind domain.ActionType
+		cat  int // 0 free, 1 maint, 2 tools
 	}
+	raw := []item{
+		{domain.ActionPruneSystem, 0},
+		{domain.ActionPruneBuildxSourceCache, 0},
+		{domain.ActionRemoveStopped, 0},
+		{domain.ActionPruneOrphanVolumes, 0},
+		{domain.ActionPruneBuildxAll, 0},
+		{domain.ActionPruneNetworks, 0},
+		{domain.ActionUpdateAllImages, 1},
+		{domain.ActionRestartAll, 1},
+		{domain.ActionGenerateReport, 2},
+		{domain.ActionOpenCleanupForm, 2},
+	}
+	filtered := make([]item, 0, len(raw))
+	for _, it := range raw {
+		if !engineSupportsAction(it.kind, caps) {
+			continue
+		}
+		filtered = append(filtered, it)
+	}
+	_ = actions
+	groups := []hubGroup{}
+	add := func(title, blurb string, cat int) {
+		start, end := -1, -1
+		for i, it := range filtered {
+			if it.cat != cat {
+				continue
+			}
+			if start < 0 {
+				start = i
+			}
+			end = i
+		}
+		if start >= 0 {
+			groups = append(groups, hubGroup{Title: title, Blurb: blurb, Start: start, End: end})
+		}
+	}
+	add("FREE DISK SPACE", "removes unused data · estimated free from system df", 0)
+	add("MAINTENANCE", "little or no disk freed · runtime / image hygiene", 1)
+	add("TOOLS", "reports and guided cleanup", 2)
+	return groups
 }
 
 // estimateActionFreeBytes returns a best-effort byte estimate of what an action

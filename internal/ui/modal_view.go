@@ -2,10 +2,9 @@
 
 package ui
 
-import "dockerman/internal/docker"
-import "dockerman/internal/domain"
-
 import (
+	"dockerman/internal/docker"
+	"dockerman/internal/domain"
 	"fmt"
 	"reflect"
 	"regexp"
@@ -597,10 +596,26 @@ func (m *ModalView) RenderCleanup(form domain.CleanupForm, inputs []textinput.Mo
 		{form.DanglingOnly, "  └ images: dangling only (off = all unused)", false},
 		{form.RunNetworksPrune, "Networks prune", false},
 		{form.RunVolumesPrune, "Volumes prune (orphans only)", false},
-		{form.RunBuildxUntil, "Buildx prune (uses build-cache max age if set)", false},
-		{form.RunBuildxReserve, "Buildx prune (keep reserved space)", false},
-		{form.RunComposeDown, "Compose down + volumes + local images", true},
 	}
+	if docker.SupportsBuildx() {
+		checkboxOpts = append(checkboxOpts,
+			struct {
+				checked bool
+				label   string
+				adv     bool
+			}{form.RunBuildxUntil, "Buildx prune (uses build-cache max age if set)", false},
+			struct {
+				checked bool
+				label   string
+				adv     bool
+			}{form.RunBuildxReserve, "Buildx prune (keep reserved space)", false},
+		)
+	}
+	checkboxOpts = append(checkboxOpts, struct {
+		checked bool
+		label   string
+		adv     bool
+	}{form.RunComposeDown, "Compose down + volumes + local images", true})
 	const textFields = 5
 	for i, opt := range checkboxOpts {
 		if opt.adv {

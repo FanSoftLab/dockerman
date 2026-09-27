@@ -1,11 +1,13 @@
 # syntax=docker/dockerfile:1.4
 ARG RUN_TESTS=false
 ARG APP_NAME=dockerman
+ARG VERSION=dev
 
 FROM golang:1.26.7-alpine AS builder
 
 ARG RUN_TESTS
 ARG APP_NAME
+ARG VERSION=dev
 
 WORKDIR /app
 
@@ -38,7 +40,9 @@ RUN touch test_results.log && \
         echo "Tests skipped" > test_results.log; \
     fi
 
-RUN CGO_ENABLED=0 GOOS=linux go build -buildvcs=false -ldflags="-s -w" -o "$APP_NAME" "./cmd/$APP_NAME"
+RUN CGO_ENABLED=0 GOOS=linux go build -buildvcs=false \
+        -ldflags="-s -w -X dockerman/internal/domain.AppVersion=${VERSION}" \
+        -o "$APP_NAME" "./cmd/$APP_NAME"
 
 FROM scratch AS exporter
 ARG APP_NAME

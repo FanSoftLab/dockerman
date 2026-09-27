@@ -176,9 +176,12 @@ func (m *Model) handleModalKeys(msg tea.KeyMsg) tea.Cmd {
 		}
 
 	case domain.ModalCleanup:
-		// Text fields 0..4, checkboxes 5..13 (14 fields total).
+		// Text fields 0..4; checkboxes follow. Buildx scopes hidden without buildx.
 		const textN = 5
-		const totalN = 14
+		totalN := 12 // 5 text + 6 base scopes + compose
+		if docker.SupportsBuildx() {
+			totalN = 14 // + 2 buildx scopes
+		}
 		switch key {
 		case "tab", "down":
 			if m.formActiveField < textN && len(m.modalInputs) > 0 {

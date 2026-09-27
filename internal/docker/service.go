@@ -14,7 +14,6 @@ import (
 	"github.com/docker/docker/api/types"
 	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"reflect"
 	"sort"
@@ -25,7 +24,6 @@ import (
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/docker/docker/api/types/container"
-	"github.com/docker/docker/api/types/filters"
 	"github.com/docker/docker/api/types/network"
 	"github.com/docker/docker/api/types/volume"
 	"github.com/docker/docker/client"
@@ -181,9 +179,16 @@ func (d *DockerService) ensureClient() error {
 // paths never execute here. Re-evaluate if this binary embeds a daemon.
 func NewDockerService(newClient DockerClient) (*DockerService, error) {
 	if newClient == nil {
-		cli, err := client.NewClientWithOpts(client.FromEnv, client.WithAPIVersionNegotiation())
+		DetectRuntime()
+		opts := []client.Opt{client.WithAPIVersionNegotiation()}
+		if host := RuntimeHost(); host != "" {
+			opts = append(opts, client.WithHost(host))
+		} else {
+			opts = append(opts, client.FromEnv)
+		}
+		cli, err := client.NewClientWithOpts(opts...)
 		if err != nil {
-			return nil, fmt.Errorf("failed to connect to Docker daemon: %w", err)
+			return nil, fmt.Errorf("failed to connect to %s: %w (set DOCKER_HOST or DOCKERMAN_ENGINE=podman|docker)", DetectRuntime(), err)
 		}
 		return &DockerService{cli: cli}, nil
 	}
@@ -219,9 +224,16 @@ func (d *DockerService) FetchSystemStatsCmd() tea.Cmd {
 		// four list calls that used to live here are intentionally omitted.
 		cpuPct, ramPct := readHostMetrics(info.NCPU)
 
+		engineLabel := DetectRuntime().String()
+		ver := info.ServerVersion
+		if ver != "" {
+			ver = engineLabel + " " + ver
+		} else {
+			ver = engineLabel
+		}
 		stats := domain.SystemStats{
 			HostName:      info.Name,
-			EngineVer:     info.ServerVersion,
+			EngineVer:     ver,
 			CPUUsagePct:   cpuPct,
 			RAMUsagePct:   ramPct,
 			TotalMemory:   uint64(info.MemTotal),
@@ -1745,7 +1757,7 @@ func (d *DockerService) PullImageCmd(form domain.PullImageForm) tea.Cmd {
 
 func (d *DockerService) ScaleComposeServiceCmd(form domain.ScaleComposeForm) tea.Cmd {
 	return func() tea.Msg {
-		cmd := exec.Command("docker", "compose", "-p", form.StackName, "up", "-d", "--scale", fmt.Sprintf("%s=%s", form.ServiceName, form.Replicas))
+		cmd := Command(append(ComposeArgs("-p", form.StackName, "up", "-d", "--scale", fmt.Sprintf("%s=%s", form.ServiceName, form.Replicas)))...)
 		output, err := cmd.CombinedOutput()
 		if err != nil {
 			return ActionResultMsg{Err: fmt.Errorf("%v: %s", err, string(output))}
@@ -1809,7 +1821,7 @@ func (d *DockerService) SaveImageCmd(imageID, fileName string) tea.Cmd {
 			return ActionResultMsg{Err: err}
 		}
 
-		cmd := exec.CommandContext(ctx, "docker", "save", "-o", fileName, imageID)
+		cmd := CommandContext(ctx, "save", "-o", fileName, imageID)
 		out, err := cmd.CombinedOutput()
 		if err != nil {
 			return ActionResultMsg{Err: fmt.Errorf("save image: %v: %s", err, string(out))}
@@ -1923,7 +1935,7 @@ func (d *DockerService) FetchDiskUsageCmd() tea.Cmd {
 		if err := d.ensureClient(); err != nil {
 			return DiskUsageMsg{Err: err}
 		}
-		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 		defer cancel()
 
 		du, err := d.cli.DiskUsage(ctx, types.DiskUsageOptions{})
@@ -2013,42 +2025,10 @@ func getHostDiskUsage(path string) (total, used, free int64) {
 }
 
 func (d *DockerService) PruneSystemCmd() tea.Cmd {
-	return func() tea.Msg {
-		if err := d.ensureClient(); err != nil {
-			return ActionResultMsg{Err: err}
-		}
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
-		defer cancel()
-
-		// Matches `docker system prune -f` (no -v, no until): unused containers,
-		// networks and dangling/unused images. Volumes are kept on purpose.
-		pruneFilters := filters.NewArgs()
-
-		var errs []error
-		var space int64
-		if r, err := d.cli.ContainersPrune(ctx, pruneFilters); err != nil {
-			errs = append(errs, fmt.Errorf("containers: %w", err))
-		} else {
-			space += int64(r.SpaceReclaimed)
-		}
-		if _, err := d.cli.NetworksPrune(ctx, pruneFilters); err != nil {
-			errs = append(errs, fmt.Errorf("networks: %w", err))
-		}
-		if r, err := d.cli.ImagesPrune(ctx, pruneFilters); err != nil {
-			errs = append(errs, fmt.Errorf("images: %w", err))
-		} else {
-			space += int64(r.SpaceReclaimed)
-		}
-
-		if len(errs) > 0 && space == 0 {
-			return ActionResultMsg{Err: fmt.Errorf("prune failed: %v", errs)}
-		}
-		msg := fmt.Sprintf("Pruned unused containers, networks and images (volumes kept). Reclaimed %s", formatBytes(space))
-		if len(errs) > 0 {
-			msg += fmt.Sprintf(" (partial: %v)", errs)
-		}
-		return ActionResultMsg{Message: msg}
-	}
+	// Use the same CLI path as SystemPruneUntilCmd. The SDK ImagesPrune with
+	// empty filters often reclaims nothing (dangling-only semantics vary by
+	// engine version), which made [p] Prune Docker look broken.
+	return d.SystemPruneUntilCmd("")
 }
 
 // formatBytes renders a byte count as a short human-readable size.
@@ -2069,6 +2049,9 @@ func formatBytes(b int64) string {
 // Removes all build cache except exec.cachemount (source cache: git, local context).
 func (d *DockerService) PruneBuildxSourceCacheCmd() tea.Cmd {
 	return func() tea.Msg {
+		if !SupportsBuildx() {
+			return ActionResultMsg{Err: fmt.Errorf("build cache prune is not available on %s (Docker buildx only)", DetectRuntime())}
+		}
 		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 		defer cancel()
 
@@ -2076,7 +2059,7 @@ func (d *DockerService) PruneBuildxSourceCacheCmd() tea.Cmd {
 			return ActionResultMsg{Err: fmt.Errorf("docker buildx plugin not found. Please install buildx: https://docs.docker.com/buildx/working-with-buildx/")}
 		}
 
-		cmd := exec.CommandContext(ctx, "docker", "buildx", "prune", "--filter", "type!=exec.cachemount", "-f")
+		cmd := CommandContext(ctx, "buildx", "prune", "--filter", "type!=exec.cachemount", "-f")
 		output, err := cmd.CombinedOutput()
 		if err != nil {
 			return ActionResultMsg{Err: fmt.Errorf("buildx prune source cache: %w\nOutput: %s", err, string(output))}
@@ -2091,6 +2074,9 @@ func (d *DockerService) PruneBuildxSourceCacheCmd() tea.Cmd {
 // Removes ALL build cache including source cache and exec.cachemount.
 func (d *DockerService) PruneBuildxAllCmd() tea.Cmd {
 	return func() tea.Msg {
+		if !SupportsBuildx() {
+			return ActionResultMsg{Err: fmt.Errorf("build cache prune is not available on %s (Docker buildx only)", DetectRuntime())}
+		}
 		ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
 		defer cancel()
 
@@ -2098,7 +2084,7 @@ func (d *DockerService) PruneBuildxAllCmd() tea.Cmd {
 			return ActionResultMsg{Err: fmt.Errorf("docker buildx plugin not found. Please install buildx: https://docs.docker.com/buildx/working-with-buildx/")}
 		}
 
-		cmd := exec.CommandContext(ctx, "docker", "buildx", "prune", "-a", "-f")
+		cmd := CommandContext(ctx, "buildx", "prune", "-a", "-f")
 		output, err := cmd.CombinedOutput()
 		if err != nil {
 			return ActionResultMsg{Err: fmt.Errorf("buildx prune all: %w\nOutput: %s", err, string(output))}
@@ -2109,7 +2095,7 @@ func (d *DockerService) PruneBuildxAllCmd() tea.Cmd {
 
 // isBuildxAvailable checks if the docker buildx plugin is installed and available.
 func isBuildxAvailable() bool {
-	cmd := exec.Command("docker", "buildx", "version")
+	cmd := Command("buildx", "version")
 	err := cmd.Run()
 	return err == nil
 }
@@ -2150,7 +2136,7 @@ func (d *DockerService) InspectObjectCmd(title, objType, id string) tea.Cmd {
 }
 
 func (d *DockerService) ExecContainerTTYCmd(id string) tea.Cmd {
-	return tea.ExecProcess(exec.Command("docker", "exec", "-it", id, "/bin/sh"), func(err error) tea.Msg {
+	return tea.ExecProcess(Command("exec", "-it", id, "/bin/sh"), func(err error) tea.Msg {
 		if err != nil {
 			return ActionResultMsg{Err: err}
 		}

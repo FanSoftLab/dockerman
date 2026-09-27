@@ -7,7 +7,6 @@ import (
 	"context"
 	"fmt"
 	"github.com/docker/docker/api/types/network"
-	"os/exec"
 	"sort"
 	"strings"
 	"time"
@@ -247,7 +246,7 @@ func pingProbeScript(ip string) string {
 func execInContainer(containerName, script string) (bool, string) {
 	ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
 	defer cancel()
-	c := exec.CommandContext(ctx, "docker", "exec", containerName, "sh", "-c", script)
+	c := CommandContext(ctx, "exec", containerName, "sh", "-c", script)
 	var buf bytes.Buffer
 	c.Stdout = &buf
 	c.Stderr = &buf
