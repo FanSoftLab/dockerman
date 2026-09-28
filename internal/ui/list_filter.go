@@ -155,7 +155,7 @@ func (m *Model) afterListSelectionChange() {
 	switch m.currentSection {
 	case domain.SectionContainers:
 		m.refreshSelectedContainerID()
-	case domain.SectionImages, domain.SectionVolumes, domain.SectionCompose:
+	case domain.SectionImages, domain.SectionVolumes, domain.SectionNetworks, domain.SectionCompose:
 		m.syncSectionSelection()
 	}
 }

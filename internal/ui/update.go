@@ -121,6 +121,17 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 		}
 
+	case DiskRefreshTickMsg:
+		// One-shot follow-up after prune/cleanup: re-read disk + host stats so
+		// Storage analyzer and System overview pick up freed space. Also pull
+		// container stats here (deferred from ActionResultMsg) so a heavy
+		// system prune is not immediately followed by another daemon flood.
+		if m.dockerService != nil {
+			cmds = append(cmds, m.dockerService.FetchDiskUsageCmd())
+			cmds = append(cmds, m.dockerService.FetchSystemStatsCmd())
+			cmds = append(cmds, m.dockerService.FetchAllContainerStatsCmd())
+		}
+
 	case ListTickMsg:
 		// Slower cadence: refresh the (potentially expensive) container list
 		// and the system disk-usage snapshot.

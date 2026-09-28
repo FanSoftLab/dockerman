@@ -23,10 +23,10 @@ func (m *Model) diagnosticActionsList() []domain.DiagnosticAction {
 	}
 	all := []domain.DiagnosticAction{
 		{Key: "p", Label: pruneLabel, Desc: "Unused containers, networks and images (no volumes). Default: no age filter.", Risk: domain.RiskSafe, Kind: domain.ActionPruneSystem},
-		{Key: "b", Label: "Clean Build Cache", Desc: "Removes Buildx artifacts. Default: full cache prune.", Risk: domain.RiskSafe, Kind: domain.ActionPruneBuildxSourceCache},
+		{Key: "b", Label: "Clean Build Cache", Desc: "builder prune: removes dangling/unused build cache.", Risk: domain.RiskSafe, Kind: domain.ActionPruneBuildxSourceCache},
 		{Key: "C", Label: "Remove Stopped", Desc: "Force-removes stopped/exited containers. Running stay.", Risk: domain.RiskModerate, Kind: domain.ActionRemoveStopped},
 		{Key: "v", Label: "Prune Orphan Volumes", Desc: "Deletes volumes not attached to any container.", Risk: domain.RiskModerate, Kind: domain.ActionPruneOrphanVolumes},
-		{Key: "B", Label: "Clean ALL Build Cache", Desc: "Wipes entire Buildx cache including sources.", Risk: domain.RiskAggressive, Kind: domain.ActionPruneBuildxAll},
+		{Key: "B", Label: "Clean ALL Build Cache", Desc: "builder prune -a: all unused build cache (not just dangling).", Risk: domain.RiskAggressive, Kind: domain.ActionPruneBuildxAll},
 		{Key: "l", Label: "Prune Networks", Desc: "Removes unused networks.", Risk: domain.RiskSafe, Kind: domain.ActionPruneNetworks},
 		{Key: "P", Label: "Update All Images", Desc: "Pulls latest tags for every local image.", Risk: domain.RiskModerate, Kind: domain.ActionUpdateAllImages},
 		{Key: "R", Label: "Restart All", Desc: "Restarts every running container.", Risk: domain.RiskAggressive, Kind: domain.ActionRestartAll},
@@ -47,7 +47,8 @@ func (m *Model) diagnosticActionsList() []domain.DiagnosticAction {
 func engineSupportsAction(kind domain.ActionType, caps docker.EngineCaps) bool {
 	switch kind {
 	case domain.ActionPruneBuildxSourceCache, domain.ActionPruneBuildxAll:
-		return caps.Buildx
+		// builder prune works on Docker Engine; only Podman is excluded.
+		return caps.Engine != docker.EnginePodman
 	default:
 		return true
 	}
@@ -90,11 +91,11 @@ func (m *Model) storageCategories() []storageCategory {
 			SafeNote:  "only volumes not attached to any container",
 		},
 	}
-	if caps.Buildx {
+	if caps.Engine != docker.EnginePodman {
 		cats = append(cats, storageCategory{
-			Label: "Build Cache (Buildx)", Size: du.BuildCacheSize, Reclaimable: du.BuildCacheReclaimable,
+			Label: "Build Cache", Size: du.BuildCacheSize, Reclaimable: du.BuildCacheReclaimable,
 			HowToFree: "[b] Clean Build Cache   [B] Clean ALL",
-			SafeNote:  "[b] keeps source cache · [B] may re-download",
+			SafeNote:  "[b] dangling/unused · [B] all unused (-a)",
 		})
 	}
 	return cats
@@ -117,9 +118,8 @@ func (m *Model) storageAnalyzerBody(width int) string {
 	if dockerTotal == 0 {
 		dockerTotal = du.LayersSize + du.ImagesSize + du.ContainersSize + du.VolumesSize + du.BuildCacheSize
 	}
-	if reclaimTotal == 0 {
-		reclaimTotal = du.ReclaimableSpace
-	}
+	// Do not substitute ReclaimableSpace when category reclaim sums to 0 —
+	// after prune that space is genuinely gone and the analyzer must show 0.
 
 	barW := width - 48
 	if barW < 10 {
@@ -445,9 +445,6 @@ func (m *Model) computeAlertObservations() []alertObservation {
 
 	imgsR, contR, volsR, buildR := du.ImagesReclaimable, du.ContainersReclaimable, du.VolumesReclaimable, du.BuildCacheReclaimable
 	reclaim := imgsR + contR + volsR + buildR
-	if reclaim == 0 {
-		reclaim = du.ReclaimableSpace
-	}
 	if reclaim > 1024*1024*1024 {
 		out = append(out, alertObservation{
 			Title: fmt.Sprintf("%.1f GB reclaimable storage available", float64(reclaim)/(1024*1024*1024)),
@@ -497,12 +494,13 @@ func (m *Model) computeAlertObservations() []alertObservation {
 			},
 		})
 	}
-	if du.BuildCacheSize > 512*1024*1024 {
+	// Only surface build-cache noise when something is actually freeable.
+	if du.BuildCacheReclaimable > 512*1024*1024 {
 		out = append(out, alertObservation{
-			Title: fmt.Sprintf("Build cache is %s", formatBytes(du.BuildCacheSize)),
+			Title: fmt.Sprintf("Build cache reclaimable %s", formatBytes(du.BuildCacheReclaimable)),
 			Details: []string{
-				fmt.Sprintf("reclaimable %s of %s", formatBytes(du.BuildCacheReclaimable), formatBytes(du.BuildCacheSize)),
-				"[b] Clean Build Cache (keeps source)   ·   [B] Clean ALL",
+				fmt.Sprintf("total cache %s   ·   reclaimable %s", formatBytes(du.BuildCacheSize), formatBytes(du.BuildCacheReclaimable)),
+				"[b] Clean Build Cache   ·   [B] Clean ALL",
 			},
 		})
 	}
@@ -580,53 +578,56 @@ func hubGroups() []hubGroup {
 	return groups
 }
 
-// estimateActionFreeBytes returns a best-effort byte estimate of what an action
-// can reclaim from the current DiskUsage snapshot (0 = none / unknown).
+// estimateActionFreeBytes returns bytes an action can actually reclaim from the
+// current DiskUsage snapshot. Only real reclaimable figures are used — never
+// invent Size/2 guesses (that left "~2.7 GB free" next to "~0 B reclaimable"
+// after system prune when nothing was left to free).
 func (m *Model) estimateActionFreeBytes(kind domain.ActionType) int64 {
 	du := m.diskUsage
 	switch kind {
 	case domain.ActionPruneSystem:
-		// system prune: unused images + stopped container layers (not volumes).
-		n := du.ImagesReclaimable + du.ContainersReclaimable
-		if n == 0 {
-			n = du.ImagesReclaimable + du.ContainersSize // coarse fallback
-		}
-		return n
+		// system prune -a: unused images + stopped container layers (not volumes).
+		// Build cache is also touched by system prune; include it so the hub
+		// estimate drops after [p] the same way disk df does.
+		return du.ImagesReclaimable + du.ContainersReclaimable + du.BuildCacheReclaimable
 	case domain.ActionPruneBuildxSourceCache:
-		// Source-preserving prune cannot exceed reclaimable; often close to it.
-		if du.BuildCacheReclaimable > 0 {
-			return du.BuildCacheReclaimable
-		}
-		return du.BuildCacheSize / 2
+		// Dangling/unused build cache only (builder prune without -a).
+		return du.BuildCacheReclaimable
 	case domain.ActionPruneBuildxAll:
-		if du.BuildCacheSize > 0 {
-			return du.BuildCacheSize
-		}
+		// All unused build cache (builder prune -a). In-use records stay;
+		// never advertise the full Size as freeable.
 		return du.BuildCacheReclaimable
 	case domain.ActionRemoveStopped:
-		if du.ContainersReclaimable > 0 {
-			return du.ContainersReclaimable
-		}
-		return 0
+		return du.ContainersReclaimable
 	case domain.ActionPruneOrphanVolumes:
-		if du.VolumesReclaimable > 0 {
-			return du.VolumesReclaimable
-		}
-		return 0
+		return du.VolumesReclaimable
 	case domain.ActionPruneNetworks, domain.ActionRestartAll, domain.ActionGenerateReport:
 		return 0
 	case domain.ActionUpdateAllImages, domain.ActionUpdateImage:
-		// May free superseded layers later; not predictable up front.
 		return 0
+	case domain.ActionOpenCleanupForm:
+		return du.ImagesReclaimable + du.ContainersReclaimable + du.VolumesReclaimable + du.BuildCacheReclaimable
 	default:
 		return 0
 	}
 }
 
-// recommendedActionKinds picks safe high-value cleanups from current pressure.
+// recommendedActionKinds marks Actions Hub entries that are worth running
+// *right now*. Policy (all must hold for a badge):
+//
+//  1. The action would free a meaningful amount (or fix a concrete hygiene
+//     problem) — never recommend on Size alone or on 0 reclaimable.
+//  2. Under normal load the bar is higher; under host/Docker disk pressure it
+//     lowers slightly, but never to "any positive byte".
+//  3. Prefer the safest action that covers the bulk of reclaimable data;
+//     aggressive [B] only under severe pressure.
+//  4. Badges clear as soon as diskUsage / lists refresh after a successful run.
 func (m *Model) recommendedActionKinds() map[domain.ActionType]bool {
 	du := m.diskUsage
 	rec := map[domain.ActionType]bool{}
+
+	const mb = int64(1024 * 1024)
+	const gb = 1024 * mb
 
 	dockerTotal := du.ImagesSize + du.ContainersSize + du.VolumesSize + du.BuildCacheSize
 	if dockerTotal == 0 {
@@ -640,7 +641,21 @@ func (m *Model) recommendedActionKinds() map[domain.ActionType]bool {
 	if du.HostTotalBytes > 0 && dockerTotal > 0 {
 		dockerOfHost = float64(dockerTotal) / float64(du.HostTotalBytes) * 100
 	}
+	// Pressure = host nearly full or Docker owns a large slice of the disk.
 	pressure := hostPct >= 85 || dockerOfHost >= 25
+	severe := hostPct >= 90 || dockerOfHost >= 40
+
+	// Minimum reclaim before a disk action earns Recommended.
+	minFree := int64(100 * mb) // ~100 MiB — below this the win is noise
+	if pressure {
+		minFree = 50 * mb
+	}
+
+	imgsR := du.ImagesReclaimable
+	contR := du.ContainersReclaimable
+	volsR := du.VolumesReclaimable
+	buildR := du.BuildCacheReclaimable
+	sysR := imgsR + contR + buildR // what [p] actually targets (no volumes)
 
 	stopped := 0
 	for _, c := range m.containers {
@@ -655,43 +670,65 @@ func (m *Model) recommendedActionKinds() map[domain.ActionType]bool {
 		}
 	}
 
-	const mb = int64(1024 * 1024)
-	const gb = 1024 * mb
-
-	// Prefer the largest safe reclaim first.
-	if du.ImagesReclaimable+du.ContainersReclaimable >= 500*mb || (pressure && du.ImagesReclaimable+du.ContainersReclaimable > 0) {
+	// --- [p] Prune System / Prune Docker ---
+	// Broad safe cleanup when combined unused images+containers+build cache
+	// is worth the run. Requires real reclaimable, not just "pressure".
+	if sysR >= minFree {
 		rec[domain.ActionPruneSystem] = true
 	}
-	if du.BuildCacheReclaimable >= 300*mb || du.BuildCacheSize >= 500*mb || (pressure && du.BuildCacheSize > 100*mb) {
-		rec[domain.ActionPruneBuildxSourceCache] = true
+
+	// --- [b] Clean Build Cache ---
+	// Targeted alternative to [p] when unused build cache itself is large.
+	// Skip if build cache is a tiny slice of an already-recommended [p]
+	// (user should just run system prune once).
+	if buildR >= minFree {
+		buildDominates := sysR == 0 || buildR*100/sysR >= 40 || buildR >= 300*mb
+		if buildDominates || !rec[domain.ActionPruneSystem] {
+			rec[domain.ActionPruneBuildxSourceCache] = true
+		}
 	}
-	if stopped > 0 && (du.ContainersReclaimable >= 50*mb || stopped >= 3) {
+
+	// --- [C] Remove Stopped ---
+	// Only when stopped containers exist AND their layers are worth removing.
+	// Count-only recommendations (stopped>=3, 0 bytes) produced badges with
+	// "no disk freed" — not a recommendation.
+	if stopped > 0 && contR >= minFree {
 		rec[domain.ActionRemoveStopped] = true
 	}
-	if orphans > 0 || du.VolumesReclaimable >= 200*mb {
+	// Hygiene exception: many stopped containers even if layers are modest.
+	if stopped >= 5 && contR >= 10*mb {
+		rec[domain.ActionRemoveStopped] = true
+	}
+
+	// --- [v] Prune Orphan Volumes ---
+	// Meaningful volume data only — never recommend for a few KB.
+	if volsR >= minFree {
 		rec[domain.ActionPruneOrphanVolumes] = true
 	}
-	// Aggressive full build-cache wipe only under real disk pressure + large cache.
-	if hostPct >= 90 && du.BuildCacheSize >= 2*gb {
+	if orphans >= 2 && volsR >= 50*mb {
+		rec[domain.ActionPruneOrphanVolumes] = true
+	}
+
+	// --- [B] Clean ALL Build Cache (aggressive) ---
+	// Same reclaimable pool as [b] for unused records; only push the
+	// aggressive path when the host is in trouble and the win is large.
+	if severe && buildR >= 1*gb {
 		rec[domain.ActionPruneBuildxAll] = true
 	}
-	// Guided form when overall reclaim is large.
-	if du.ReclaimableSpace >= 2*gb || (du.ImagesReclaimable+du.ContainersReclaimable+du.VolumesReclaimable+du.BuildCacheReclaimable) >= 2*gb {
-		// Navigate action uses Kind zero; Disk Cleanup is identified by Navigate.
-		// Handled in render via Key "c".
+
+	// --- [c] Disk Cleanup (guided form) ---
+	// Multi-scope form when total reclaimable is large enough to plan.
+	totalR := imgsR + contR + volsR + buildR
+	if totalR >= 2*gb {
+		rec[domain.ActionOpenCleanupForm] = true
 	}
+
 	return rec
 }
 
 func (m *Model) isHubRecommended(a domain.DiagnosticAction, rec map[domain.ActionType]bool) bool {
-	if a.Navigate != nil {
-		// Recommend guided cleanup when total reclaim is large.
-		du := m.diskUsage
-		total := du.ImagesReclaimable + du.ContainersReclaimable + du.VolumesReclaimable + du.BuildCacheReclaimable
-		if total == 0 {
-			total = du.ReclaimableSpace
-		}
-		return total >= 2*1024*1024*1024
+	if a.Navigate != nil || a.Kind == domain.ActionOpenCleanupForm {
+		return rec[domain.ActionOpenCleanupForm]
 	}
 	return rec[a.Kind]
 }
@@ -966,12 +1003,12 @@ func defaultReportFileName(now time.Time) string {
 func diagnosticActionCopy(kind domain.ActionType, du domain.DiskUsageInfo) (frees, keeps string) {
 	switch kind {
 	case domain.ActionPruneSystem:
-		n := du.ImagesReclaimable + du.ContainersReclaimable
-		return fmt.Sprintf("unused images+containers (~%s)", formatBytes(n)), "volumes, running containers, build cache"
+		n := du.ImagesReclaimable + du.ContainersReclaimable + du.BuildCacheReclaimable
+		return fmt.Sprintf("unused images+containers+build cache (~%s)", formatBytes(n)), "volumes, running containers, in-use build cache"
 	case domain.ActionPruneBuildxSourceCache:
-		return fmt.Sprintf("build artifacts (~%s reclaimable)", formatBytes(du.BuildCacheReclaimable)), "source/git local context cache"
+		return fmt.Sprintf("unused build cache (~%s reclaimable)", formatBytes(du.BuildCacheReclaimable)), "in-use build cache records"
 	case domain.ActionPruneBuildxAll:
-		return fmt.Sprintf("all buildx cache (%s)", formatBytes(du.BuildCacheSize)), "only buildx metadata; sources may re-download"
+		return fmt.Sprintf("all unused build cache (~%s reclaimable)", formatBytes(du.BuildCacheReclaimable)), "in-use build cache; sources may re-download"
 	case domain.ActionPruneNetworks:
 		return "dangling/unused networks", "networks still attached to containers"
 	case domain.ActionPruneOrphanVolumes:

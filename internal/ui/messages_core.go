@@ -6,6 +6,8 @@
 package ui
 
 import (
+	"time"
+
 	tea "github.com/charmbracelet/bubbletea"
 
 	"dockerman/internal/docker"
@@ -99,12 +101,21 @@ func (m *Model) handleCoreMessages(msg tea.Msg) (stop bool, cmds []tea.Cmd) {
 		} else {
 			m.statusNotification = msg.Message
 		}
-		// Always refresh lists + disk stats so Storage / System are not left
-		// stale after prune/cleanup (including partial failure).
-		cmds = append(cmds, m.refreshCurrentSectionCmd())
-		cmds = append(cmds, m.dockerService.FetchSystemStatsCmd())
+		// Refresh resource lists + disk after prune/cleanup so sidebar counts
+		// and Storage stay current. Avoid firing FetchAllContainerStatsCmd
+		// immediately: system prune saturates the daemon, and a concurrent
+		// stats storm made the UI feel frozen (keys appeared dead) until the
+		// daemon recovered. Heavy stats ride the delayed DiskRefreshTickMsg.
+		cmds = append(cmds, m.dockerService.FetchContainersCmd())
+		cmds = append(cmds, m.dockerService.FetchImagesCmd())
+		cmds = append(cmds, m.dockerService.FetchVolumesCmd())
+		cmds = append(cmds, m.dockerService.FetchNetworksCmd())
 		cmds = append(cmds, m.dockerService.FetchDiskUsageCmd())
-		cmds = append(cmds, m.dockerService.FetchAllContainerStatsCmd())
+		// Disk accounting (esp. Build Cache) lags prune by 1–2s; second pass
+		// also pulls system stats + container stats once the daemon is quiet.
+		cmds = append(cmds, tea.Tick(2*time.Second, func(t time.Time) tea.Msg {
+			return DiskRefreshTickMsg(t)
+		}))
 		if msg.Err == nil {
 			if m.currentSection == domain.SectionContainers {
 				if m.currentTab == domain.TabFiles {
@@ -179,9 +190,13 @@ func (m *Model) handleCoreMessages(msg tea.Msg) (stop bool, cmds []tea.Cmd) {
 		} else {
 			m.compose = msg.Stacks
 			m.applySort(domain.SectionCompose)
-			m.clampSelection(len(m.compose))
-			m.restoreSectionSelection()
-			cmds = append(cmds, m.loadSectionEntityCmd())
+			// selectedIdx is shared; only clamp/restore when on Compose so a
+			// background stack refresh cannot move the cursor on another section.
+			if m.currentSection == domain.SectionCompose {
+				m.clampSelection(len(m.compose))
+				m.restoreSectionSelection()
+				cmds = append(cmds, m.loadSectionEntityCmd())
+			}
 			m.updateCounts()
 		}
 
@@ -191,12 +206,12 @@ func (m *Model) handleCoreMessages(msg tea.Msg) (stop bool, cmds []tea.Cmd) {
 		} else {
 			m.volumes = msg.Volumes
 			m.applySort(domain.SectionVolumes)
-			m.clampSelection(len(m.volumes))
-			m.restoreSectionSelection()
-			// Only reload entity panels for the Volumes section. When we are on
-			// Compose→Volumes, reloading would re-enter loadComposeTabContentCmd
-			// and was previously causing a fetch/select-reset loop.
+			// Only touch selectedIdx when the user is on Volumes. Diagnostics
+			// (and others) also fetch volumes in the background for orphan
+			// counts; clamping here used to jump the Actions-hub selection.
 			if m.currentSection == domain.SectionVolumes {
+				m.clampSelection(len(m.volumes))
+				m.restoreSectionSelection()
 				cmds = append(cmds, m.loadSectionEntityCmd())
 			} else if m.currentSection == domain.SectionCompose {
 				m.clampComposeSubSelection()
@@ -219,7 +234,10 @@ func (m *Model) handleCoreMessages(msg tea.Msg) (stop bool, cmds []tea.Cmd) {
 		} else {
 			m.networks = msg.Networks
 			m.applySort(domain.SectionNetworks)
-			m.clampSelection(len(m.networks))
+			if m.currentSection == domain.SectionNetworks {
+				m.clampSelection(len(m.networks))
+				m.restoreSectionSelection()
+			}
 			m.updateCounts()
 		}
 
@@ -229,9 +247,11 @@ func (m *Model) handleCoreMessages(msg tea.Msg) (stop bool, cmds []tea.Cmd) {
 		} else {
 			m.images = msg.Images
 			m.applySort(domain.SectionImages)
-			m.clampSelection(len(m.images))
-			m.restoreSectionSelection()
-			cmds = append(cmds, m.loadSectionEntityCmd())
+			if m.currentSection == domain.SectionImages {
+				m.clampSelection(len(m.images))
+				m.restoreSectionSelection()
+				cmds = append(cmds, m.loadSectionEntityCmd())
+			}
 			m.updateCounts()
 		}
 
@@ -242,6 +262,12 @@ func (m *Model) handleCoreMessages(msg tea.Msg) (stop bool, cmds []tea.Cmd) {
 			}
 		} else {
 			m.diskUsage = msg.DiskUsage
+			// Recompute alerts immediately so System badges, Diagnostics
+			// Alerts tab, and footer chips drop stale reclaim figures after
+			// prune — do not wait for the 10s TickMsg debounce.
+			m.activeAlerts = m.evaluateAlerts()
+			m.alertsGen++
+			m.lastAlertEval = time.Now()
 		}
 
 	case docker.SystemStatsMsg:

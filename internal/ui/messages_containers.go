@@ -82,8 +82,14 @@ func (m *Model) handleContainerMessages(msg tea.Msg) []tea.Cmd {
 				}
 			}
 			m.applySort(domain.SectionContainers)
-			m.syncContainerSelection()
-			m.clampSelection(len(m.containers))
+			// selectedIdx is shared across sections. Only clamp/sync when the
+			// user is actually on Containers — otherwise a background refresh
+			// (e.g. Diagnostics ListTick fetching containers for orphan counts)
+			// would clamp the Actions-hub cursor down to len(containers).
+			if m.currentSection == domain.SectionContainers {
+				m.syncContainerSelection()
+				m.clampSelection(len(m.containers))
+			}
 			m.updateCounts()
 		}
 

@@ -389,14 +389,58 @@ type DFEntry struct {
 func parseDockerSystemDF() map[string]DFEntry {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
-	// A explicit --format avoids depending on column alignment, which varies
+	// Explicit --format avoids depending on column alignment, which varies
 	// with the human-readable sizes Docker prints.
 	out, err := CommandContext(ctx, "system", "df",
 		"--format", "{{.Type}}\t{{.Size}}\t{{.Reclaimable}}").Output()
-	if err != nil {
+	if err == nil {
+		if m := ParseSystemDFOutput(string(out)); len(m) > 0 {
+			return m
+		}
+	}
+	// Fallback: plain table output (some engines ignore/alter --format).
+	out2, err2 := CommandContext(ctx, "system", "df").Output()
+	if err2 != nil {
 		return map[string]DFEntry{}
 	}
-	return ParseSystemDFOutput(string(out))
+	return parseSystemDFTable(string(out2))
+}
+
+// parseSystemDFTable parses the default human-readable `docker system df`
+// table: TYPE  TOTAL  ACTIVE  SIZE  RECLAIMABLE
+// TYPE may be one or two words ("Images", "Local Volumes", "Build Cache").
+// RECLAIMABLE may be "1.23GB" or "1.23GB (45%)".
+func parseSystemDFTable(out string) map[string]DFEntry {
+	result := map[string]DFEntry{}
+	for _, line := range strings.Split(out, "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" || strings.HasPrefix(strings.ToUpper(line), "TYPE") {
+			continue
+		}
+		fields := strings.Fields(line)
+		n := len(fields)
+		if n < 5 {
+			continue
+		}
+		// Strip trailing "(NN%)" if present as its own token.
+		reclaimStr := fields[n-1]
+		sizeStr := fields[n-2]
+		typeEnd := n - 4 // TOTAL ACTIVE SIZE RECLAIMABLE
+		if strings.HasPrefix(fields[n-1], "(") {
+			reclaimStr = fields[n-2]
+			sizeStr = fields[n-3]
+			typeEnd = n - 5
+		}
+		if typeEnd < 1 {
+			continue
+		}
+		category := strings.Join(fields[:typeEnd], " ")
+		result[category] = DFEntry{
+			Size:        ParseDockerSize(sizeStr),
+			Reclaimable: ParseDockerSize(reclaimStr),
+		}
+	}
+	return result
 }
 
 // parseSystemDFOutput parses tab-separated "Type\tSize\tReclaimable" rows.

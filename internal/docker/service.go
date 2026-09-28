@@ -1956,13 +1956,21 @@ func (d *DockerService) FetchDiskUsageCmd() tea.Cmd {
 			}
 		}
 
+		// SDK BuildCache (API ≥ 1.42): accurate per-record sizes from the same
+		// daemon the UI is connected to — independent of CLI DOCKER_HOST.
+		var sdkBuildCache, sdkBuildCacheReclaim int64
+		for _, bc := range du.BuildCache {
+			sdkBuildCache += bc.Size
+			if !bc.InUse {
+				sdkBuildCacheReclaim += bc.Size
+			}
+		}
+
 		// Get host disk usage for Docker root directory (usually /var/lib/docker)
 		hostTotal, hostUsed, hostFree := getHostDiskUsage("/var/lib/docker")
 
-		// Cross-fill per-category sizes + reclaimable + build cache from
-		// `docker system df`, which gives a stable breakdown (Images / Containers /
-		// Local Volumes / Build Cache) with Size + Reclaimable. The SDK has no
-		// build-cache figure at all, and no per-category reclaimable.
+		// Prefer `docker system df` for per-category Size + Reclaimable when the
+		// CLI reaches the same daemon; fall back to SDK aggregates.
 		df := parseDockerSystemDF()
 		imagesReclaim := df["Images"].Reclaimable
 		containersReclaim := df["Containers"].Reclaimable
@@ -1970,24 +1978,31 @@ func (d *DockerService) FetchDiskUsageCmd() tea.Cmd {
 		buildCache := df["Build Cache"].Size
 		buildCacheReclaim := df["Build Cache"].Reclaimable
 
-		// Prefer the SDK sizes, falling back to `docker system df` when the SDK
-		// reports nothing (e.g. containers without size accounting).
-		if imgSize == 0 {
-			imgSize = df["Images"].Size
+		if s := df["Images"].Size; s > 0 {
+			imgSize = s
 		}
-		if contSize == 0 {
-			contSize = df["Containers"].Size
+		if s := df["Containers"].Size; s > 0 {
+			contSize = s
 		}
-		if volSize == 0 {
-			volSize = df["Local Volumes"].Size
+		if s := df["Local Volumes"].Size; s > 0 {
+			volSize = s
+		}
+		// Prefer SDK build-cache when CLI returned nothing (or different host).
+		if buildCache == 0 && sdkBuildCache > 0 {
+			buildCache = sdkBuildCache
+		}
+		if buildCacheReclaim == 0 && sdkBuildCacheReclaim > 0 {
+			buildCacheReclaim = sdkBuildCacheReclaim
+		}
+		if buildCache == 0 {
+			buildCache = sdkBuildCache
 		}
 
-		// ReclaimableSpace is what a full cleanup would actually free. When the
-		// CLI is unavailable, fall back to the coarse "everything unused" sum.
+		// ReclaimableSpace is the sum of per-category reclaimable figures only.
+		// Never fall back to full Size totals — that left System / Storage /
+		// Alerts showing gigabytes "reclaimable" after a successful prune when
+		// df correctly reported 0 reclaimable per category.
 		reclaimable = imagesReclaim + containersReclaim + volumesReclaim + buildCacheReclaim
-		if reclaimable == 0 {
-			reclaimable = imgSize + contSize + volSize
-		}
 
 		return DiskUsageMsg{
 			DiskUsage: domain.DiskUsageInfo{
@@ -2045,51 +2060,103 @@ func formatBytes(b int64) string {
 	return fmt.Sprintf("%.1f %cB", float64(b)/float64(div), "KMGTPE"[exp])
 }
 
-// PruneBuildxSourceCacheCmd runs: docker buildx prune --filter "type!=exec.cachemount" -f
-// Removes all build cache except exec.cachemount (source cache: git, local context).
-func (d *DockerService) PruneBuildxSourceCacheCmd() tea.Cmd {
-	return func() tea.Msg {
-		if !SupportsBuildx() {
-			return ActionResultMsg{Err: fmt.Errorf("build cache prune is not available on %s (Docker buildx only)", DetectRuntime())}
-		}
-		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
-		defer cancel()
-
-		if !isBuildxAvailable() {
-			return ActionResultMsg{Err: fmt.Errorf("docker buildx plugin not found. Please install buildx: https://docs.docker.com/buildx/working-with-buildx/")}
-		}
-
-		cmd := CommandContext(ctx, "buildx", "prune", "--filter", "type!=exec.cachemount", "-f")
-		output, err := cmd.CombinedOutput()
-		if err != nil {
-			return ActionResultMsg{Err: fmt.Errorf("buildx prune source cache: %w\nOutput: %s", err, string(output))}
-		}
-		// The raw CLI output (a build-cache table with a Total line) must not
-		// reach the status line: it is multi-line and would inflate the footer.
-		return ActionResultMsg{Message: "Buildx source cache pruned (git, local context preserved; exec.cachemount kept)"}
-	}
+// buildCachePruner is satisfied by *client.Client without widening DockerClient.
+type buildCachePruner interface {
+	BuildCachePrune(ctx context.Context, opts types.BuildCachePruneOptions) (*types.BuildCachePruneReport, error)
 }
 
-// PruneBuildxAllCmd runs: docker buildx prune -a -f
-// Removes ALL build cache including source cache and exec.cachemount.
-func (d *DockerService) PruneBuildxAllCmd() tea.Cmd {
+// pruneBuildCacheAPI uses the Engine API when available (same daemon as the
+// SDK, no CLI host mismatch). all=true removes all unused cache records.
+func (d *DockerService) pruneBuildCacheAPI(ctx context.Context, all bool) (spaceReclaimed uint64, ok bool) {
+	if err := d.ensureClient(); err != nil {
+		return 0, false
+	}
+	p, yes := d.cli.(buildCachePruner)
+	if !yes {
+		return 0, false
+	}
+	report, err := p.BuildCachePrune(ctx, types.BuildCachePruneOptions{All: all})
+	if err != nil || report == nil {
+		return 0, false
+	}
+	return report.SpaceReclaimed, true
+}
+
+// PruneBuildxSourceCacheCmd removes dangling/unused build cache.
+// Prefer Engine API (same socket as UI stats), then builder/buildx CLI with
+// DOCKER_HOST injected so they target the same daemon.
+func (d *DockerService) PruneBuildxSourceCacheCmd() tea.Cmd {
 	return func() tea.Msg {
-		if !SupportsBuildx() {
-			return ActionResultMsg{Err: fmt.Errorf("build cache prune is not available on %s (Docker buildx only)", DetectRuntime())}
+		if IsPodman() {
+			return ActionResultMsg{Err: fmt.Errorf("build cache prune is not available on %s (Docker only)", DetectRuntime())}
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
 		defer cancel()
 
-		if !isBuildxAvailable() {
-			return ActionResultMsg{Err: fmt.Errorf("docker buildx plugin not found. Please install buildx: https://docs.docker.com/buildx/working-with-buildx/")}
+		if reclaimed, ok := d.pruneBuildCacheAPI(ctx, false); ok {
+			if reclaimed > 0 {
+				return ActionResultMsg{Message: fmt.Sprintf("Build cache pruned (dangling/unused) — reclaimed: %s", formatBytes(int64(reclaimed)))}
+			}
+			return ActionResultMsg{Message: "Build cache pruned (dangling/unused) — nothing to reclaim"}
 		}
 
-		cmd := CommandContext(ctx, "buildx", "prune", "-a", "-f")
-		output, err := cmd.CombinedOutput()
+		out, err := CommandContext(ctx, "builder", "prune", "-f").CombinedOutput()
 		if err != nil {
-			return ActionResultMsg{Err: fmt.Errorf("buildx prune all: %w\nOutput: %s", err, string(output))}
+			out2, err2 := CommandContext(ctx, "buildx", "prune", "-f").CombinedOutput()
+			if err2 != nil {
+				return ActionResultMsg{Err: fmt.Errorf("build cache prune: API unavailable; builder: %v (%s); buildx: %v (%s)",
+					err, strings.TrimSpace(string(out)), err2, strings.TrimSpace(string(out2)))}
+			}
+			out = out2
 		}
-		return ActionResultMsg{Message: "Buildx cache fully pruned (all cache types removed)"}
+		if r := extractReclaimedSpace(string(out)); r != "" {
+			return ActionResultMsg{Message: fmt.Sprintf("Build cache pruned (dangling/unused) — reclaimed: %s", r)}
+		}
+		return ActionResultMsg{Message: "Build cache pruned (dangling/unused)"}
+	}
+}
+
+// PruneBuildxAllCmd removes ALL unused build cache (All: true on the API /
+// builder prune -a). Also runs buildx prune -a for the selected builder's
+// internal/frontend records.
+func (d *DockerService) PruneBuildxAllCmd() tea.Cmd {
+	return func() tea.Msg {
+		if IsPodman() {
+			return ActionResultMsg{Err: fmt.Errorf("build cache prune is not available on %s (Docker only)", DetectRuntime())}
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 180*time.Second)
+		defer cancel()
+
+		var parts []string
+		apiOK := false
+		if reclaimed, ok := d.pruneBuildCacheAPI(ctx, true); ok {
+			apiOK = true
+			if reclaimed > 0 {
+				parts = append(parts, "API reclaimed "+formatBytes(int64(reclaimed)))
+			} else {
+				parts = append(parts, "API: nothing to reclaim")
+			}
+		}
+
+		out, err := CommandContext(ctx, "builder", "prune", "-a", "-f").CombinedOutput()
+		if err != nil {
+			parts = append(parts, fmt.Sprintf("builder: %v", err))
+		} else if r := extractReclaimedSpace(string(out)); r != "" {
+			parts = append(parts, "builder reclaimed "+r)
+		} else {
+			parts = append(parts, "builder ok")
+		}
+
+		if out2, err2 := CommandContext(ctx, "buildx", "prune", "-a", "-f").CombinedOutput(); err2 != nil {
+			parts = append(parts, fmt.Sprintf("buildx: %v", err2))
+		} else if r := extractReclaimedSpace(string(out2)); r != "" {
+			parts = append(parts, "buildx reclaimed "+r)
+		}
+
+		if !apiOK && err != nil {
+			return ActionResultMsg{Err: fmt.Errorf("build cache full prune failed: %s", strings.Join(parts, "; "))}
+		}
+		return ActionResultMsg{Message: "Build cache fully pruned (" + strings.Join(parts, "; ") + ")"}
 	}
 }
 

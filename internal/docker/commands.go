@@ -219,45 +219,59 @@ func parseVolumeMounts(spec string) []string {
 
 func (d *DockerService) BuildxPruneReserveCmd(reserved string) tea.Cmd {
 	return func() tea.Msg {
-		if !SupportsBuildx() {
-			return ActionResultMsg{Err: fmt.Errorf("build cache prune is not available on %s (Docker buildx only)", DetectRuntime())}
+		if IsPodman() {
+			return ActionResultMsg{Err: fmt.Errorf("build cache prune is not available on %s (Docker only)", DetectRuntime())}
 		}
 		if strings.TrimSpace(reserved) == "" {
 			reserved = "5g"
 		}
-		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
 		defer cancel()
 
-		cmd := CommandContext(ctx, "buildx", "prune", "--reserved-space", reserved, "-f")
-		out, err := cmd.CombinedOutput()
+		// builder --keep-storage is the portable equivalent of reserved space.
+		out, err := CommandContext(ctx, "builder", "prune", "-a", "-f", "--keep-storage", reserved).CombinedOutput()
 		if err != nil {
-			return ActionResultMsg{Err: fmt.Errorf("buildx prune (reserved %s): %v: %s", reserved, err, string(out))}
+			// Fallback to buildx reserved-space on the selected builder.
+			out2, err2 := CommandContext(ctx, "buildx", "prune", "-f", "--reserved-space", reserved).CombinedOutput()
+			if err2 != nil {
+				return ActionResultMsg{Err: fmt.Errorf("build cache prune (reserved %s): builder: %v (%s); buildx: %v (%s)",
+					reserved, err, strings.TrimSpace(string(out)), err2, strings.TrimSpace(string(out2)))}
+			}
+			out = out2
 		}
 		reclaimed := extractReclaimedSpace(string(out))
 		if reclaimed != "" {
-			return ActionResultMsg{Message: fmt.Sprintf("Buildx cache pruned (reserved %s) — reclaimed: %s", reserved, reclaimed)}
+			return ActionResultMsg{Message: fmt.Sprintf("Build cache pruned (keep %s) — reclaimed: %s", reserved, reclaimed)}
 		}
-		return ActionResultMsg{Message: fmt.Sprintf("Buildx cache pruned (reserved %s)", reserved)}
+		return ActionResultMsg{Message: fmt.Sprintf("Build cache pruned (keep %s)", reserved)}
 	}
 }
 
 func (d *DockerService) BuildxPruneUntilCmd(until string) tea.Cmd {
 	return func() tea.Msg {
-		if !SupportsBuildx() {
-			return ActionResultMsg{Err: fmt.Errorf("build cache prune is not available on %s (Docker buildx only)", DetectRuntime())}
+		if IsPodman() {
+			return ActionResultMsg{Err: fmt.Errorf("build cache prune is not available on %s (Docker only)", DetectRuntime())}
 		}
-		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
 		defer cancel()
 
-		args := []string{"buildx", "prune", "-f"}
+		args := []string{"builder", "prune", "-f"}
 		until = strings.TrimSpace(until)
 		if until != "" {
 			args = append(args, "--filter", "until="+until)
 		}
-		cmd := CommandContext(ctx, args...)
-		out, err := cmd.CombinedOutput()
+		out, err := CommandContext(ctx, args...).CombinedOutput()
 		if err != nil {
-			return ActionResultMsg{Err: fmt.Errorf("buildx prune: %v: %s", err, string(out))}
+			bArgs := []string{"buildx", "prune", "-f"}
+			if until != "" {
+				bArgs = append(bArgs, "--filter", "until="+until)
+			}
+			out2, err2 := CommandContext(ctx, bArgs...).CombinedOutput()
+			if err2 != nil {
+				return ActionResultMsg{Err: fmt.Errorf("build cache prune: builder: %v (%s); buildx: %v (%s)",
+					err, strings.TrimSpace(string(out)), err2, strings.TrimSpace(string(out2)))}
+			}
+			out = out2
 		}
 		reclaimed := extractReclaimedSpace(string(out))
 		scope := "all ages"
@@ -265,9 +279,9 @@ func (d *DockerService) BuildxPruneUntilCmd(until string) tea.Cmd {
 			scope = "until " + until
 		}
 		if reclaimed != "" {
-			return ActionResultMsg{Message: fmt.Sprintf("Buildx cache pruned (%s) — reclaimed: %s", scope, reclaimed)}
+			return ActionResultMsg{Message: fmt.Sprintf("Build cache pruned (%s) — reclaimed: %s", scope, reclaimed)}
 		}
-		return ActionResultMsg{Message: fmt.Sprintf("Buildx cache pruned (%s)", scope)}
+		return ActionResultMsg{Message: fmt.Sprintf("Build cache pruned (%s)", scope)}
 	}
 }
 
@@ -276,7 +290,10 @@ func (d *DockerService) SystemPruneUntilCmd(until string) tea.Cmd {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 		defer cancel()
 
-		args := []string{"system", "prune", "-f"}
+		// -a removes unused (not just dangling) images so the action matches its
+		// description ("unused containers, networks and images"). Volumes stay
+		// untouched — never pass --volumes here.
+		args := []string{"system", "prune", "-a", "-f"}
 		until = strings.TrimSpace(until)
 		if until != "" {
 			args = append(args, "--filter", "until="+until)

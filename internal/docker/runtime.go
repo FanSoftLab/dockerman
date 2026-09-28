@@ -51,6 +51,13 @@ var (
 	runtimeEngine Engine
 	runtimeCLI    string // binary name: "docker" or "podman"
 	runtimeHost   string // DOCKER_HOST used for the SDK client (may be empty = default)
+
+	// buildxProbe is resolved once: SupportsBuildx used to exec
+	// `docker buildx version` on every Caps()/hubGroups() call (every UI
+	// frame). After a heavy `system prune` the daemon is busy, those probes
+	// block the event loop, and subsequent Actions Hub keys appear dead.
+	buildxOnce sync.Once
+	buildxOK   bool
 )
 
 // DetectRuntime resolves the engine once and caches the result.
@@ -83,12 +90,17 @@ func IsPodman() bool {
 }
 
 // SupportsBuildx is true only when the active CLI exposes a working buildx plugin.
+// Result is cached after the first probe — this is called from render paths
+// (hubGroups, storageCategories, Caps) and must never exec per frame.
 func SupportsBuildx() bool {
 	if IsPodman() {
 		return false
 	}
-	cmd := exec.Command(CLI(), "buildx", "version")
-	return cmd.Run() == nil
+	buildxOnce.Do(func() {
+		// Use Command so DOCKER_HOST matches the SDK daemon.
+		buildxOK = Command("buildx", "version").Run() == nil
+	})
+	return buildxOK
 }
 
 // SupportsSwarm is true only for Docker Engine (Podman has no Swarm mode).
@@ -111,17 +123,17 @@ type EngineCaps struct {
 	Compose  bool // engine CLI has a working "compose" subcommand (best-effort)
 }
 
-// Caps returns capability flags for the active engine (cheap after DetectRuntime).
+// Caps returns capability flags for the active engine. Cheap: DetectRuntime and
+// SupportsBuildx are memoized; never spawns a process on the hot path.
 func Caps() EngineCaps {
 	DetectRuntime()
-	c := EngineCaps{
+	return EngineCaps{
 		Engine:   DetectRuntime(),
 		Buildx:   SupportsBuildx(),
 		Swarm:    SupportsSwarm(),
 		Contexts: SupportsDockerContexts(),
 		Compose:  true, // assumed; failures surface as action errors
 	}
-	return c
 }
 
 // UnsupportedMsg returns a user-facing explanation when a feature is missing
@@ -146,13 +158,46 @@ func ErrUnsupported(feature string) error {
 }
 
 // CommandContext builds an *exec.Cmd for the active engine CLI.
+// DOCKER_HOST is injected so CLI prune/df hit the same daemon as the SDK
+// client (rootless sockets, remote hosts, DOCKERMAN_ENGINE overrides).
 func CommandContext(ctx context.Context, args ...string) *exec.Cmd {
-	return exec.CommandContext(ctx, CLI(), args...)
+	cmd := exec.CommandContext(ctx, CLI(), args...)
+	cmd.Env = engineCLIEnv()
+	return cmd
 }
 
 // Command builds an *exec.Cmd without a context.
 func Command(args ...string) *exec.Cmd {
-	return exec.Command(CLI(), args...)
+	cmd := exec.Command(CLI(), args...)
+	cmd.Env = engineCLIEnv()
+	return cmd
+}
+
+// engineCLIEnv returns os.Environ() with DOCKER_HOST set to RuntimeHost when
+// the SDK is bound to a non-default socket/host. Without this, `docker
+// builder prune` and `docker system df` can talk to a different engine than
+// the one the UI shows stats for — so actions appear to "do nothing".
+func engineCLIEnv() []string {
+	env := os.Environ()
+	host := RuntimeHost()
+	if host == "" {
+		return env
+	}
+	// Replace any existing DOCKER_HOST; append if absent.
+	out := make([]string, 0, len(env)+1)
+	found := false
+	for _, e := range env {
+		if strings.HasPrefix(e, "DOCKER_HOST=") {
+			out = append(out, "DOCKER_HOST="+host)
+			found = true
+			continue
+		}
+		out = append(out, e)
+	}
+	if !found {
+		out = append(out, "DOCKER_HOST="+host)
+	}
+	return out
 }
 
 // ComposeArgs prefixes the compose subcommand. Both Docker Compose v2 and

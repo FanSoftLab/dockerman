@@ -102,6 +102,10 @@ type VolumeState struct {
 type NetworkState struct {
 	networks []domain.NetworkItem
 
+	// Stable identity so a background re-sort/refresh does not move the cursor
+	// onto a different network (mirrors selectedImageID / selectedVolumeName).
+	selectedNetworkID string
+
 	// In-section fuzzy quick-find filter (toggled with '/').
 	listFilterQuery  string
 	listFilterActive bool

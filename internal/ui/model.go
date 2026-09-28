@@ -50,6 +50,12 @@ type ListTickMsg time.Time
 // Scheduled flag is enabled (after explicit enable).
 type ScheduledCleanupTickMsg time.Time
 
+// DiskRefreshTickMsg is a one-shot delayed disk/stats refresh after prune
+// actions. Docker's `system df` / build-cache accounting can lag a second or
+// two behind the prune command, so an immediate refresh alone often shows
+// stale reclaimable numbers on Diagnostics and System.
+type DiskRefreshTickMsg time.Time
+
 // Progress animation is now driven by bubbles/spinner (spinner.TickMsg) instead
 // of a hand-rolled OpTickMsg.
 
@@ -328,11 +334,13 @@ func (m *Model) evaluateAlerts() []domain.ResourceAlert {
 	if m.diskUsage.HostTotalBytes > 0 {
 		hostUsedPct = 100.0 * float64(m.diskUsage.HostUsedBytes) / float64(m.diskUsage.HostTotalBytes)
 	}
-	dockerTotal := m.diskUsage.ImagesSize + m.diskUsage.ContainersSize + m.diskUsage.VolumesSize
-	if m.diskUsage.HostTotalBytes > 0 {
+	dockerTotal := m.diskUsage.ImagesSize + m.diskUsage.ContainersSize + m.diskUsage.VolumesSize + m.diskUsage.BuildCacheSize
+	if m.diskUsage.HostTotalBytes > 0 && dockerTotal > 0 {
 		dockerStoragePct = 100.0 * float64(dockerTotal) / float64(m.diskUsage.HostTotalBytes)
 	}
-	return domain.EvaluateThresholds(hostUsedPct, m.systemStats.RAMUsagePct, dockerStoragePct, m.diskUsage.BuildCacheSize, m.thresholds)
+	// Threshold compares against reclaimable build cache so alerts clear after
+	// [p]/[b] once diskUsage refreshes (in-use cache alone is not an alert).
+	return domain.EvaluateThresholds(hostUsedPct, m.systemStats.RAMUsagePct, dockerStoragePct, m.diskUsage.BuildCacheReclaimable, m.thresholds)
 }
 
 // alertBanner renders the persistent alert banner shown above the footer when
@@ -474,6 +482,10 @@ func (m *Model) syncSectionSelection() {
 		if m.selectedIdx >= 0 && m.selectedIdx < len(m.volumes) {
 			m.selectedVolumeName = m.volumes[m.selectedIdx].Name
 		}
+	case domain.SectionNetworks:
+		if m.selectedIdx >= 0 && m.selectedIdx < len(m.networks) {
+			m.selectedNetworkID = m.networks[m.selectedIdx].ID
+		}
 	case domain.SectionCompose:
 		if m.selectedIdx >= 0 && m.selectedIdx < len(m.compose) {
 			m.selectedComposeName = m.compose[m.selectedIdx].Name
@@ -498,6 +510,15 @@ func (m *Model) restoreSectionSelection() {
 		if m.selectedVolumeName != "" {
 			for i, v := range m.volumes {
 				if v.Name == m.selectedVolumeName {
+					m.selectedIdx = i
+					return
+				}
+			}
+		}
+	case domain.SectionNetworks:
+		if m.selectedNetworkID != "" {
+			for i, n := range m.networks {
+				if n.ID == m.selectedNetworkID {
 					m.selectedIdx = i
 					return
 				}
@@ -1101,6 +1122,7 @@ func (m *Model) handleMouseMsg(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 	if idx := m.visibleListIndex(n, y, dataTop, m.selectedIdx); idx >= 0 {
 		m.currentFocus = domain.FocusWorkspace
 		m.selectedIdx = idx
+		m.afterListSelectionChange()
 	}
 	return m, tea.Batch(cmds...)
 }
@@ -1426,13 +1448,15 @@ func (m *Model) executeConfirmAction() tea.Cmd {
 		cmds = append(cmds, m.deletePendingCmd())
 		m.pendingDeletes = nil
 	case domain.ActionPruneBuildxSourceCache:
-		if !docker.SupportsBuildx() {
+		// builder prune works on Docker Engine even when the buildx plugin
+		// binary is missing; only Podman is unsupported.
+		if docker.IsPodman() {
 			m.statusNotification = docker.UnsupportedMsg("buildx")
 			return nil
 		}
 		cmds = append(cmds, m.startOperation("Cleaning build cache", m.dockerService.PruneBuildxSourceCacheCmd()))
 	case domain.ActionPruneBuildxAll:
-		if !docker.SupportsBuildx() {
+		if docker.IsPodman() {
 			m.statusNotification = docker.UnsupportedMsg("buildx")
 			return nil
 		}
@@ -3362,7 +3386,9 @@ func (m *Model) renderSidebar() string {
 	var items []string
 	for i, sec := range domain.SectionNavOrder() {
 		label := fmt.Sprintf("[%d] %s", i+1, sec.Label)
-		if sec.Sec != domain.SectionSystem {
+		// System and Diagnostics are host-wide views, not entity lists —
+		// a parenthesized action-count ("Diagnostics (10)") is misleading.
+		if sec.Sec != domain.SectionSystem && sec.Sec != domain.SectionDiagnostics {
 			label = fmt.Sprintf("%-13s (%d)", label, m.countsFor(sec.Sec))
 		}
 		if sec.Sec == m.currentSection {
@@ -3919,19 +3945,27 @@ func (m *Model) systemBodyLines(width int) []string {
 		hostUsedPct = float64(diskUsage.HostUsedBytes) / float64(diskUsage.HostTotalBytes) * 100
 	}
 
-	// Total Docker disk usage
-	dockerTotalMB := (diskUsage.LayersSize + diskUsage.ImagesSize + diskUsage.ContainersSize + diskUsage.VolumesSize) / (1024 * 1024)
-	dockerTotalGB := float64(dockerTotalMB) / 1024
+	// Total Docker disk usage (include build cache so System matches Storage analyzer).
+	dockerBytes := diskUsage.ImagesSize + diskUsage.ContainersSize + diskUsage.VolumesSize + diskUsage.BuildCacheSize
+	if dockerBytes == 0 {
+		dockerBytes = diskUsage.LayersSize
+	}
+	dockerTotalMB := dockerBytes / (1024 * 1024)
+	dockerTotalGB := float64(dockerBytes) / (1024 * 1024 * 1024)
 	dockerPctOfHost := 0.0
-	if diskUsage.HostTotalBytes > 0 {
-		dockerPctOfHost = float64(diskUsage.LayersSize+diskUsage.ImagesSize+diskUsage.ContainersSize+diskUsage.VolumesSize) / float64(diskUsage.HostTotalBytes) * 100
+	if diskUsage.HostTotalBytes > 0 && dockerBytes > 0 {
+		dockerPctOfHost = float64(dockerBytes) / float64(diskUsage.HostTotalBytes) * 100
+	}
+	reclaimBytes := diskUsage.ImagesReclaimable + diskUsage.ContainersReclaimable + diskUsage.VolumesReclaimable + diskUsage.BuildCacheReclaimable
+	if reclaimBytes == 0 {
+		reclaimBytes = diskUsage.ReclaimableSpace
 	}
 
 	diskLines := []string{
 		m.styles.MutedText.Render("  host partition that holds Docker root · breakdown in Diagnostics → Storage"),
 		fmt.Sprintf("%s %s", m.styles.FieldKey.Render("  Host:"), m.styles.FieldValue.Render(fmt.Sprintf("%.1f GB used / %.1f GB total (%.0f%%) · free %.1f GB", hostUsedGB, hostTotalGB, hostUsedPct, hostFreeGB))),
 		fmt.Sprintf("%s %s", m.styles.FieldKey.Render("  Docker:"), m.styles.FieldValue.Render(fmt.Sprintf("%d MB (%.2f GB) · %.0f%% of host disk", dockerTotalMB, dockerTotalGB, dockerPctOfHost))),
-		fmt.Sprintf("%s %s", m.styles.FieldKey.Render("  Reclaimable:"), m.styles.FieldValue.Render(fmt.Sprintf("%d MB unused layers/cache (see Diagnostics → Actions Hub)", diskUsage.ReclaimableSpace/(1024*1024)))),
+		fmt.Sprintf("%s %s", m.styles.FieldKey.Render("  Reclaimable:"), m.styles.FieldValue.Render(fmt.Sprintf("%s unused (see Diagnostics → Actions Hub)", formatBytes(reclaimBytes)))),
 	}
 
 	daemonLines := []string{
@@ -4347,8 +4381,9 @@ func (m *Model) renderResourceAlerts() string {
 			add(domain.RiskModerate, fmt.Sprintf("Docker storage is %.0f%% of the disk", pct))
 		}
 	}
-	if du.BuildCacheSize > th.BuildCacheBytes {
-		add(domain.RiskModerate, fmt.Sprintf("Build cache at %s — [b] cleans it safely", formatBytes(du.BuildCacheSize)))
+	// Alert only when unused build cache is large enough that [b] would free space.
+	if du.BuildCacheReclaimable > th.BuildCacheBytes {
+		add(domain.RiskModerate, fmt.Sprintf("Build cache reclaimable %s — [b] cleans it", formatBytes(du.BuildCacheReclaimable)))
 	}
 	orphans := 0
 	for _, v := range m.volumes {
