@@ -45,7 +45,7 @@ A terminal-based Docker management application (TUI) built with Bubble Tea. Mana
 
 ### Prerequisites
 
-- Go 1.23+ (for building from source)
+- Go 1.26.6+ (for building from source)
 - Docker **or Podman** daemon accessible via API socket
   - Docker: `/var/run/docker.sock` (default)
   - Podman: user socket `$XDG_RUNTIME_DIR/podman/podman.sock` or set `DOCKER_HOST`

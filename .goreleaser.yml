@@ -1,0 +1,121 @@
+version: 2
+
+before:
+  hooks:
+    - go mod tidy
+    - go generate ./...
+
+builds:
+  - id: dockerman
+    main: ./cmd/dockerman
+    binary: dockerman
+    env:
+      - CGO_ENABLED=0
+    goos:
+      - linux
+      - darwin
+      - windows
+    goarch:
+      - amd64
+      - arm64
+    ignore:
+      - goos: windows
+        goarch: arm64
+    ldflags:
+      - -s -w -X dockerman/internal/domain.AppVersion={{.Version}}
+    flags:
+      - -trimpath
+
+archives:
+  - id: default
+    name_template: "{{.ProjectName}}_{{.Version}}_{{.Os}}_{{.Arch}}"
+    formats:
+      - tar.gz
+      - binary
+    files:
+      - README.md
+      - LICENSE
+      - CHANGELOG.md
+
+checksum:
+  name_template: "{{.ProjectName}}_{{.Version}}_checksums.txt"
+  algorithm: sha256
+
+snapshot:
+  version_template: "{{.Tag}}-next"
+  name_template: "{{.Tag}}-next"
+
+changelog:
+  sort: asc
+  filters:
+    exclude:
+      - "^docs:"
+      - "^test:"
+      - "^chore:"
+      - Merge pull request
+      - Merge branch
+  groups:
+    - title: "### Added"
+      regexp: "^feat:"
+      order: 10
+    - title: "### Fixed"
+      regexp: "^fix:"
+      order: 20
+    - title: "### Changed"
+      regexp: "^(change|refactor|perf):"
+      order: 30
+    - title: "### Security"
+      regexp: "^security:"
+      order: 40
+    - title: "### Removed"
+      regexp: "^remove:"
+      order: 50
+    - title: "### Other"
+      order: 999
+
+dockers:
+  - id: dockerman
+    goos: linux
+    goarch:
+      - amd64
+      - arm64
+    binary: dockerman
+    image_templates:
+      - "ghcr.io/nikolya/dockerman:{{.Version}}"
+      - "ghcr.io/nikolya/dockerman:latest"
+      - "docker.io/nikolya/dockerman:{{.Version}}"
+      - "docker.io/nikolya/dockerman:latest"
+    dockerfile: Dockerfile
+    build_flag_templates:
+      - "--platform=linux/{{.Arch}}"
+    extra_files:
+      - LICENSE
+    use: buildx
+
+release:
+  github:
+    owner: nikolya
+    name: dockerman
+  draft: false
+  prerelease: auto
+  mode: replace
+  name_template: "Dockerman {{.Version}}"
+
+nfpms:
+  - id: deb
+    package_name: dockerman
+    maintainer: Nikolay <nikolya@example.com>
+    description: Terminal-based Docker management TUI
+    license: MIT
+    homepage: https://github.com/nikolya/dockerman
+    formats:
+      - deb
+      - rpm
+      - apk
+    bindir: /usr/bin
+    section: utils
+    priority: optional
+    depends:
+      - docker.io | docker-ce | podman
+    recommends:
+      - docker-compose-plugin | podman-compose

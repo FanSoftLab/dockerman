@@ -1,0 +1,176 @@
+# Dockerman Configuration Reference
+
+Configuration persists to `~/.config/dockerman/prefs.json`. The wire keys are pinned by struct tags and locked by a test (`TestPrefsWireKeysAreStable`), so upgrades cannot orphan an existing file.
+
+## Configuration File Location
+
+| Platform | Path |
+|----------|------|
+| Linux/macOS | `~/.config/dockerman/prefs.json` |
+| Windows | `%APPDATA%\dockerman\prefs.json` |
+
+## Complete Schema
+
+```json
+{
+  "sort": {
+    "Containers": { "Column": 1, "Asc": true },
+    "Images":     { "Column": 1, "Asc": true },
+    "Networks":   { "Column": 1, "Asc": true },
+    "Volumes":    { "Column": 1, "Asc": true },
+    "Compose":    { "Column": 1, "Asc": true },
+    "Processes":  { "Column": 1, "Asc": true }
+  },
+  "sectionName": "Containers",
+  "thresholds": {
+    "DiskUsagePct": 80,
+    "MemUsagePct": 85,
+    "DockerStoragePct": 90,
+    "BuildCacheBytes": 2147483648
+  },
+  "cleanupPolicies": [
+    {
+      "id": "system-prune",
+      "name": "System prune (stopped containers, unused networks/images)",
+      "enabled": false,
+      "scopes": ["system"],
+      "imagesOlderThan": "168h",
+      "keepLastImages": 0,
+      "buildCacheMaxAge": "168h",
+      "scheduled": false
+    }
+  ]
+}
+```
+
+## Field Reference
+
+### Sort Configuration
+
+Controls default sort order for each section's list view.
+
+| Section | Default Column | Default Order | Available Columns |
+|---------|---------------|---------------|-------------------|
+| Containers | 1 (Name) | Ascending | 0=Status, 1=Name, 2=Image, 3=CPU%, 4=MEM%, 5=NET, 6=Created |
+| Images | 1 (Repository) | Ascending | 0=Tag, 1=Repository, 2=Size, 3=Created |
+| Networks | 1 (Name) | Ascending | 0=ID, 1=Name, 2=Driver, 3=Scope, 4=Created |
+| Volumes | 1 (Name) | Ascending | 0=Driver, 1=Name, 2=Size, 3=Created |
+| Compose | 1 (Name) | Ascending | 0=Status, 1=Name, 2=Services, 3=Created |
+| Processes | 1 (PID) | Ascending | 0=PID, 1=User, 2=CPU%, 3=MEM%, 4=Command |
+
+Values:
+- `Column`: Integer column index (0-based)
+- `Asc`: Boolean, `true` for ascending, `false` for descending
+
+### Section Name
+
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `sectionName` | string | `"Containers"` | Last visited section, restored on startup |
+
+Only the last section is persisted. The active tab per workspace (Details/Logs/…, Image History, Volume Files, Compose Details…) is intentionally session state and not persisted.
+
+### Thresholds
+
+Alert thresholds used in Diagnostics section and System overview.
+
+| Field | Type | Default | Unit | Description |
+|-------|------|---------|------|-------------|
+| `DiskUsagePct` | int | 80 | % | Host disk usage alert threshold |
+| `MemUsagePct` | int | 85 | % | Host memory usage alert threshold |
+| `DockerStoragePct` | int | 90 | % | Docker storage (images/containers/volumes) alert threshold |
+| `BuildCacheBytes` | int | 2147483648 | bytes | Build cache size alert threshold (2 GiB) |
+
+Thresholds can be adjusted in the Diagnostics section (Section 7, Alerts tab) or by editing the config file directly.
+
+### Cleanup Policies
+
+Automated cleanup policies for Docker resources. Each policy defines what to clean and when.
+
+| Field | Type | Required | Description |
+|-------|------|----------|-------------|
+| `id` | string | Yes | Unique identifier |
+| `name` | string | Yes | Human-readable name |
+| `enabled` | bool | Yes | Whether policy is active |
+| `scopes` | []string | Yes | Resource types: `system`, `images`, `volumes`, `networks`, `buildcache` |
+| `imagesOlderThan` | string | No | Duration (e.g., `168h`, `720h`) - only for image pruning |
+| `keepLastImages` | int | No | Number of recent images to keep per repository (0 = all) |
+| `buildCacheMaxAge` | string | No | Duration for build cache pruning |
+| `scheduled` | bool | No | If true, runs automatically on a schedule (not yet implemented) |
+
+**Example: Image cleanup policy**
+```json
+{
+  "id": "image-prune",
+  "name": "Remove dangling images older than 30 days",
+  "enabled": true,
+  "scopes": ["images"],
+  "imagesOlderThan": "720h",
+  "keepLastImages": 3
+}
+```
+
+## Environment Variables
+
+These environment variables override configuration and control engine detection:
+
+| Variable | Values | Description |
+|----------|--------|-------------|
+| `DOCKERMAN_ENGINE` | `docker`, `podman` | Force specific container engine |
+| `DOCKER_HOST` | Unix socket path or `tcp://host:port` | Override Docker API endpoint |
+| `DOCKER_CONFIG` | Path | Alternative Docker config directory |
+| `XDG_RUNTIME_DIR` | Path | Used for Podman socket discovery (`$XDG_RUNTIME_DIR/podman/podman.sock`) |
+
+### Engine Detection Priority
+
+1. `DOCKERMAN_ENGINE=podman|docker` — explicit override
+2. `DOCKER_HOST` — use given API socket (works with both)
+3. Probe `/var/run/docker.sock` (Docker)
+4. Probe Podman sockets in order:
+   - `$XDG_RUNTIME_DIR/podman/podman.sock`
+   - `/run/user/$UID/podman/podman.sock`
+   - `/run/podman/podman.sock`
+
+CLI operations (`compose`, `system df`, `prune`, `exec`, `run`, …) call the matching binary (`docker` or `podman`) based on the detected engine.
+
+## Configuration Persistence
+
+- Config is loaded on startup
+- Changes made in the UI (Diagnostics → Alerts tab) are saved immediately
+- The `TestPrefsWireKeysAreStable` test ensures JSON field names never change between versions
+- No migration needed; unknown fields are ignored, missing fields get defaults
+
+## Editing Configuration
+
+### Via UI (Recommended)
+1. Navigate to Section 7 (Diagnostics) → Tab 1 (Alerts)
+2. Modify thresholds
+3. Changes auto-save
+
+### Via File Editor
+```bash
+# Edit with your preferred editor
+$EDITOR ~/.config/dockerman/prefs.json
+```
+
+### Via Command Line (jq)
+```bash
+# Update disk threshold to 85%
+jq '.thresholds.DiskUsagePct = 85' ~/.config/dockerman/prefs.json > /tmp/prefs.json && mv /tmp/prefs.json ~/.config/dockerman/prefs.json
+```
+
+## Troubleshooting Config Issues
+
+| Issue | Solution |
+|-------|----------|
+| Config not loading | Check file permissions (`chmod 600 ~/.config/dockerman/prefs.json`) |
+| Invalid JSON | Validate with `jq . ~/.config/dockerman/prefs.json` |
+| Settings reset | Ensure `TestPrefsWireKeysAreStable` passes (run `go test ./internal/domain/...`) |
+| Thresholds not alerting | Verify Docker daemon is reachable and stats are collecting |
+
+## Related Files
+
+- `internal/domain/types.go` — `Prefs` struct definition with JSON tags
+- `internal/domain/cleanup_policy.go` — `CleanupPolicy` struct and validation
+- `internal/ui/model.go` — Config load/save logic
+- `internal/ui/diagnostics_view.go` — Threshold editing UI
