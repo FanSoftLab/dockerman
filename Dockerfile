@@ -1,50 +1,75 @@
 # syntax=docker/dockerfile:1.4
+
+# Global ARGs - MUST NOT be used in system stage
+ARG BUILD_TARGET=cli
+ARG PLATFORMS=linux/amd64
+ARG GO_VERSION=1.23
+ARG APP_VERSION=dev
+ARG BUILD_TIME=unknown
+ARG BUILD_COMMIT=unknown
+ARG TARGET_UID=1000
+ARG TARGET_GID=1000
 ARG RUN_TESTS=false
-ARG APP_NAME=dockerman
-ARG VERSION=dev
 
-FROM golang:1.26.7-alpine AS builder
+# --- stable OS deps (no VERSION/TIME/COMMIT) ---
+FROM golang:${GO_VERSION}-bookworm AS system
+RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
+    --mount=type=cache,target=/var/lib/apt,sharing=locked \
+    rm -f /etc/apt/apt.conf.d/docker-clean && \
+    apt-get update && apt-get install -y --no-install-recommends \
+    build-essential git ca-certificates \
+    && rm -rf /var/lib/apt/lists/*
 
+FROM system AS builder
+ARG BUILD_TARGET
+ARG PLATFORMS
+ARG APP_VERSION
+ARG BUILD_TIME
+ARG BUILD_COMMIT
+ARG TARGET_UID
+ARG TARGET_GID
 ARG RUN_TESTS
-ARG APP_NAME
-ARG VERSION=dev
-
 WORKDIR /app
 
-COPY go.mod* go.sum* ./
-
-RUN go clean -modcache
-
-RUN if [ ! -f go.mod ]; then \
-        echo "go.mod не знайдено. Ініціалізуємо модуль '$APP_NAME'..." && \
-        go mod init "$APP_NAME"; \
-    fi && \
-    if [ ! -f go.sum ]; then \
-        touch go.sum; \
-    fi && \
-    go mod download 2>/dev/null || true
+# Go modules — invalidate only when go.mod/go.sum change
+COPY go.mod go.sum ./
+RUN --mount=type=cache,target=/go/pkg/mod \
+    --mount=type=cache,target=/root/.cache/go-build \
+    go mod download
 
 COPY . .
+RUN --mount=type=cache,target=/go/pkg/mod \
+    --mount=type=cache,target=/root/.cache/go-build \
+    go mod tidy && go mod verify
 
-RUN go mod tidy && go mod verify
-
-# The -race detector needs cgo (a C toolchain). The golang:alpine base ships
-# without gcc, so install build-base and enable CGO only for the test stage.
-# The final binary is still built with CGO_ENABLED=0 below for a static binary.
-RUN apk add --no-cache build-base >/dev/null 2>&1 || true
-
-RUN touch test_results.log && \
+# Tests
+RUN --mount=type=cache,target=/go/pkg/mod \
+    --mount=type=cache,target=/root/.cache/go-build \
     if [ "$RUN_TESTS" = "true" ]; then \
         CGO_ENABLED=1 go test -v -race ./... 2>&1 | tee test_results.log; \
     else \
         echo "Tests skipped" > test_results.log; \
     fi
 
-RUN CGO_ENABLED=0 GOOS=linux go build -buildvcs=false \
-        -ldflags="-s -w -X dockerman/internal/domain.AppVersion=${VERSION}" \
-        -o "$APP_NAME" "./cmd/$APP_NAME"
+# Build for each platform
+ARG VERSION_LDFLAGS="-X dockerman/internal/domain.AppVersion=${APP_VERSION} -X dockerman/internal/domain.BuildTime=${BUILD_TIME} -X dockerman/internal/domain.BuildCommit=${BUILD_COMMIT}"
 
+RUN --mount=type=cache,target=/go/pkg/mod \
+    --mount=type=cache,target=/root/.cache/go-build \
+    set -e; \
+    for platform in ${PLATFORMS//,/ }; do \
+        GOOS="${platform%/*}"; \
+        GOARCH="${platform#*/}"; \
+        echo "Building for $GOOS/$GOARCH..."; \
+        CGO_ENABLED=0 GOOS="$GOOS" GOARCH="$GOARCH" \
+        go build -trimpath -ldflags="-s -w ${VERSION_LDFLAGS}" \
+        -o "build/bin/${APP_NAME}-${GOOS}-${GOARCH}" "./cmd/${APP_NAME}"; \
+    done
+
+# Fix ownership for host
+RUN chown -R "${TARGET_UID}:${TARGET_GID}" build/bin test_results.log
+
+# Export stage for `docker build --output`
 FROM scratch AS exporter
-ARG APP_NAME
-COPY --from=builder /app/$APP_NAME /$APP_NAME
+COPY --from=builder /app/build/bin /build/bin
 COPY --from=builder /app/test_results.log /test_results.log

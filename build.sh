@@ -1,74 +1,145 @@
 #!/bin/bash
-set -e
+set -euo pipefail
 
 APP_NAME="dockerman"
 TARGET_UID=$(id -u)
 TARGET_GID=$(id -g)
-RUN_TESTS=false
 
-for arg in "$@"; do
-    case "$arg" in
+# Defaults
+RUN_TESTS=false
+BUILD_TARGET="cli"
+PLATFORMS="linux/amd64"
+VERSION=""
+NO_CACHE=false
+
+usage() {
+    cat <<EOF
+Usage: $0 [options]
+
+Options:
+  -target <cli|gui|all>   Build target (default: cli)
+  -os <os>                Target OS: linux, windows, darwin (default: linux)
+  -arch <arch>            Target arch: amd64, arm64 (default: amd64)
+  -run-tests              Run tests during build
+  -v <version>            Explicit version (overrides git)
+  -no-cache               Disable BuildKit cache (full rebuild)
+  -h, --help              Show this help
+
+Examples:
+  $0                           # Build CLI for linux/amd64
+  $0 -target all               # Build all targets
+  $0 -os windows -arch amd64   # Cross-compile for Windows
+  $0 -v 1.2.3                  # Explicit version
+  $0 -no-cache                 # Full rebuild without cache
+EOF
+}
+
+# Parse arguments
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        -target)
+            BUILD_TARGET="$2"
+            shift 2
+            ;;
+        -os)
+            PLATFORMS="${2}/$(echo "$PLATFORMS" | cut -d'/' -f2)"
+            shift 2
+            ;;
+        -arch)
+            PLATFORMS="$(echo "$PLATFORMS" | cut -d'/' -f1)/${2}"
+            shift 2
+            ;;
         -run-tests|--run-tests)
             RUN_TESTS=true
+            shift
+            ;;
+        -v)
+            VERSION="$2"
+            shift 2
+            ;;
+        -no-cache)
+            NO_CACHE=true
+            shift
+            ;;
+        -h|--help)
+            usage
+            exit 0
+            ;;
+        *)
+            echo "Unknown option: $1" >&2
+            usage
+            exit 1
             ;;
     esac
 done
 
-CDPATH= cd -- "$(dirname -- "$0")" && pwd > /dev/null
+# Resolve version
+if [[ -z "$VERSION" ]]; then
+    if git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+        VERSION="$(git describe --tags --always --dirty 2>/dev/null || true)"
+    fi
+    if [[ -z "$VERSION" && -f VERSION ]]; then
+        VERSION="$(tr -d '[:space:]' < VERSION)"
+    fi
+    if [[ -z "$VERSION" ]]; then
+        VERSION="dev-$(date -u +%Y%m%d%H%M%S)"
+    fi
+fi
 
-# ---------------------------------------------------------------------------
-# Version stamp injected into domain.AppVersion via -ldflags.
-# Preference: git describe (tag + commits + dirty) → VERSION file → date.
-# ---------------------------------------------------------------------------
-if git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
-	VERSION="$(git describe --tags --always --dirty 2>/dev/null || true)"
-fi
-if [ -z "$VERSION" ] && [ -f VERSION ]; then
-	VERSION="$(tr -d '[:space:]' < VERSION)"
-fi
-if [ -z "$VERSION" ]; then
-	VERSION="dev-$(date -u +%Y%m%d%H%M%S)"
-fi
-# Allow override: VERSION=1.2.3 ./build.sh
-VERSION="${VERSION:-dev}"
+BUILD_TIME="$(date -u +'%Y-%m-%dT%H:%M:%SZ')"
+BUILD_COMMIT="$(git rev-parse --short HEAD 2>/dev/null || echo 'unknown')"
 
 echo "──────────────────────────────────────────────────"
 echo "Building $APP_NAME via Docker BuildKit..."
-echo "Version: $VERSION"
+echo "Target:   $BUILD_TARGET"
+echo "Platform: $PLATFORMS"
+echo "Version:  $VERSION"
+echo "Time:     $BUILD_TIME"
+echo "Commit:   $BUILD_COMMIT"
+echo "Tests:    $RUN_TESTS"
 echo "──────────────────────────────────────────────────"
 
-# Track whether the build succeeded so cleanup only removes the exported
-# artifacts when the build failed (a successful run must leave the binary).
-BUILD_OK=false
-cleanup() {
-	# Drop any dangling images left behind by the builder stage.
-	docker image prune -f >/dev/null 2>&1 || true
-	if [ "$BUILD_OK" != "true" ]; then
-		rm -f "$APP_NAME" test_results.log
-	fi
-}
-trap cleanup EXIT INT TERM
+# BuildKit cache options
+DOCKER_CACHE_OPTS=()
+[[ "$NO_CACHE" == "true" ]] && DOCKER_CACHE_OPTS+=(--no-cache)
 
-rm -f "$APP_NAME" test_results.log
+# Output directory
+OUT_DIR=".buildout"
 
+# Clean previous output
+rm -rf "$OUT_DIR"
+
+# Build
 export DOCKER_BUILDKIT=1
+
 docker build \
-  --no-cache \
-  --build-arg RUN_TESTS="$RUN_TESTS" \
-  --build-arg APP_NAME="$APP_NAME" \
-  --build-arg VERSION="$VERSION" \
-  --target exporter \
-  --output type=local,dest=. .
+    "${DOCKER_CACHE_OPTS[@]}" \
+    --build-arg RUN_TESTS="$RUN_TESTS" \
+    --build-arg APP_VERSION="$VERSION" \
+    --build-arg BUILD_TIME="$BUILD_TIME" \
+    --build-arg BUILD_COMMIT="$BUILD_COMMIT" \
+    --build-arg BUILD_TARGET="$BUILD_TARGET" \
+    --build-arg PLATFORMS="$PLATFORMS" \
+    --build-arg TARGET_UID="$TARGET_UID" \
+    --build-arg TARGET_GID="$TARGET_GID" \
+    --target exporter \
+    --output "type=local,dest=$OUT_DIR" \
+    .
 
-chown "${TARGET_UID}:${TARGET_GID}" "$APP_NAME" test_results.log 2>/dev/null || true
-
-if [ -f "$APP_NAME" ]; then
-    chmod +x "$APP_NAME"
-    BUILD_OK=true
+# Copy artifacts to host workspace
+if [[ -d "$OUT_DIR/build/bin" ]]; then
+    mkdir -p dist
+    cp -r "$OUT_DIR/build/bin"/* dist/
+    chown -R "${TARGET_UID}:${TARGET_GID}" dist/
+    chmod +x dist/*
     echo "──────────────────────────────────────────────────"
-    echo "Build complete: $(pwd)/$APP_NAME  (version $VERSION)"
+    echo "Build complete: $(pwd)/dist/"
+    ls -la dist/
     echo "──────────────────────────────────────────────────"
 else
-    echo "Build failed: binary $APP_NAME not found."
+    echo "Build failed: no binaries found in $OUT_DIR/build/bin"
     exit 1
 fi
+
+# Cleanup - only remove .buildout, never prune BuildKit cache
+rm -rf "$OUT_DIR"
