@@ -3,13 +3,14 @@
 # Global ARGs - MUST NOT be used in system stage
 ARG BUILD_TARGET=cli
 ARG PLATFORMS=linux/amd64
-ARG GO_VERSION=1.23
+ARG GO_VERSION=1.27
 ARG APP_VERSION=dev
 ARG BUILD_TIME=unknown
 ARG BUILD_COMMIT=unknown
 ARG TARGET_UID=1000
 ARG TARGET_GID=1000
 ARG RUN_TESTS=false
+ARG APP_NAME=dockerman
 
 # --- stable OS deps (no VERSION/TIME/COMMIT) ---
 FROM golang:${GO_VERSION}-bookworm AS system
@@ -29,6 +30,7 @@ ARG BUILD_COMMIT
 ARG TARGET_UID
 ARG TARGET_GID
 ARG RUN_TESTS
+ARG APP_NAME
 WORKDIR /app
 
 # Go modules — invalidate only when go.mod/go.sum change
@@ -51,15 +53,18 @@ RUN --mount=type=cache,target=/go/pkg/mod \
         echo "Tests skipped" > test_results.log; \
     fi
 
-# Build for each platform
+# Build for each platform (POSIX-compatible; /bin/sh is dash)
 ARG VERSION_LDFLAGS="-X dockerman/internal/domain.AppVersion=${APP_VERSION} -X dockerman/internal/domain.BuildTime=${BUILD_TIME} -X dockerman/internal/domain.BuildCommit=${BUILD_COMMIT}"
 
 RUN --mount=type=cache,target=/go/pkg/mod \
     --mount=type=cache,target=/root/.cache/go-build \
     set -e; \
-    for platform in ${PLATFORMS//,/ }; do \
-        GOOS="${platform%/*}"; \
-        GOARCH="${platform#*/}"; \
+    mkdir -p build/bin; \
+    # turn "linux/amd64,linux/arm64" into space-separated list without bash
+    platforms=$(echo "$PLATFORMS" | tr ',' ' '); \
+    for platform in $platforms; do \
+        GOOS=$(echo "$platform" | cut -d/ -f1); \
+        GOARCH=$(echo "$platform" | cut -d/ -f2); \
         echo "Building for $GOOS/$GOARCH..."; \
         CGO_ENABLED=0 GOOS="$GOOS" GOARCH="$GOARCH" \
         go build -trimpath -ldflags="-s -w ${VERSION_LDFLAGS}" \

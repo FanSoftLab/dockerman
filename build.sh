@@ -122,6 +122,7 @@ docker build \
     --build-arg PLATFORMS="$PLATFORMS" \
     --build-arg TARGET_UID="$TARGET_UID" \
     --build-arg TARGET_GID="$TARGET_GID" \
+    --build-arg APP_NAME="$APP_NAME" \
     --target exporter \
     --output "type=local,dest=$OUT_DIR" \
     .

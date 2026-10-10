@@ -6,7 +6,7 @@ Thank you for your interest in contributing to Dockerman! This guide will help y
 
 ### Prerequisites
 
-- **Go 1.26.7+** - [Install Go](https://go.dev/doc/install)
+- **Go 1.27+** - [Install Go](https://go.dev/doc/install)
 - **Docker** - Running Docker daemon for integration tests
 - **Make** - For build automation
 
