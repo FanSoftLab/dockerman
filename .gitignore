@@ -16,6 +16,7 @@ nbproject
 .git/*
 .kilo/*
 test_results.log
+dist/*
 
 /dockerman*
 ui.test
