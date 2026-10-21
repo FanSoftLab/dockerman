@@ -96,6 +96,28 @@ type Model struct {
 	footerCache  string
 	footerCacheK footerCacheKey
 	alertsGen    int
+
+	// detailCache memoizes the rendered container detail block. It is
+	// invalidated when the selected container changes, real-time stats
+	// update, or a new resource-history sample arrives.
+	detailCache  string
+	detailCacheK detailCacheKey
+
+	// sparklineCache memoizes the rendered resource-history sparklines.
+	// Keyed by the sample count and the last sample's values so a new
+	// 3-second tick triggers a rebuild.
+	sparklineCache  string
+	sparklineCacheK sparklineCacheKey
+
+	// sidebarCache memoizes the rendered sidebar. Invalidated when section
+	// selection, counts, or focus changes.
+	sidebarCache  string
+	sidebarCacheK sidebarCacheKey
+
+	// headerCache memoizes the rendered header. Invalidated when connection
+	// status, active container, or host/engine info changes.
+	headerCache  string
+	headerCacheK headerCacheKey
 }
 
 // NewModel constructs the root application model. It initializes all embedded
@@ -3318,13 +3340,6 @@ func (m *Model) renderHeader() string {
 		connPlain = "○ Disconnected"
 	}
 
-	headLabel := "DOCKERMAN " + domain.AppVersion + "  |  Host: "
-	const midLabel = "  |  Engine: "
-	const tailLabel = "  |  "
-	const actPrefix = "  |  Active: "
-
-	host := m.systemStats.HostName
-	engine := m.systemStats.EngineVer
 	activeName := ""
 	if m.currentSection == domain.SectionContainers && len(m.containers) > 0 {
 		idx := m.containerIndexBySelection()
@@ -3332,6 +3347,27 @@ func (m *Model) renderHeader() string {
 			activeName = m.containers[idx].Name
 		}
 	}
+
+	key := headerCacheKey{
+		termWidth:  m.termWidth,
+		connected:  m.systemStats.Connected,
+		hostName:   m.systemStats.HostName,
+		engineVer:  m.systemStats.EngineVer,
+		activeName: activeName,
+		appVersion: domain.AppVersion,
+	}
+
+	if key == m.headerCacheK && m.headerCache != "" {
+		return m.headerCache
+	}
+
+	headLabel := "DOCKERMAN " + domain.AppVersion + "  |  Host: "
+	const midLabel = "  |  Engine: "
+	const tailLabel = "  |  "
+	const actPrefix = "  |  Active: "
+
+	host := m.systemStats.HostName
+	engine := m.systemStats.EngineVer
 
 	// The title must stay on one line: a wrapped header grows the frame past
 	// the terminal height, the terminal scrolls every frame, and all mouse
@@ -3375,6 +3411,7 @@ func (m *Model) renderHeader() string {
 			m.styles.AccentText.Render(actPrefix+activeName),
 	)
 
+	m.headerCacheK, m.headerCache = key, title
 	return title
 }
 
@@ -3382,6 +3419,24 @@ func (m *Model) renderSidebar() string {
 	layout := m.computeLayout()
 	sidebarWidth := layout.SidebarWidth
 	mainHeight := layout.MainHeight
+
+	key := sidebarCacheKey{
+		currentSection:    m.currentSection,
+		currentFocus:      m.currentFocus,
+		containerCount:    m.counts.Containers,
+		imageCount:        m.counts.Images,
+		volumeCount:       m.counts.Volumes,
+		networkCount:      m.counts.Networks,
+		composeCount:      m.counts.Compose,
+		diagnosticsCount:  m.counts.Diagnostics,
+		eventsCount:       m.counts.Events,
+		sidebarWidth:      sidebarWidth,
+		mainHeight:        mainHeight,
+	}
+
+	if key == m.sidebarCacheK && m.sidebarCache != "" {
+		return m.sidebarCache
+	}
 
 	var items []string
 	for i, sec := range domain.SectionNavOrder() {
@@ -3403,7 +3458,9 @@ func (m *Model) renderSidebar() string {
 		style = m.styles.SidebarFocused
 	}
 
-	return style.Width(sidebarWidth - 2).Height(mainHeight - 2).Render(strings.Join(items, "\n\n"))
+	out := style.Width(sidebarWidth - 2).Height(mainHeight - 2).Render(strings.Join(items, "\n\n"))
+	m.sidebarCacheK, m.sidebarCache = key, out
+	return out
 }
 
 // countsFor returns the sidebar count for a section, or 0 for System (which is
@@ -3853,6 +3910,42 @@ func (m *Model) containerDetailBlock(wsWidth int) string {
 	} else if sel.State == "restarting" || sel.State == "paused" {
 		stateStyle = m.styles.StatusWarning
 	}
+
+	// Build cache key from all inputs that affect the rendered output.
+	samples := m.containerHistory.Samples()
+	historyLen := len(samples)
+	var historyGen uint64
+	if historyLen > 0 {
+		last := samples[historyLen-1]
+		// Use a hash of the last sample's time and net counters as generation
+		historyGen = uint64(last.Time.Unix()) ^ uint64(last.NetRx) ^ uint64(last.NetTx)
+	}
+
+	key := detailCacheKey{
+		selectedIdx:      m.selectedIdx,
+		containerID:      cid,
+		containerName:    sel.Name,
+		containerState:   sel.State,
+		containerStatus:  sel.Status,
+		containerImage:   sel.Image,
+		containerCreated: sel.CreatedAt,
+		containerPorts:   sel.Ports,
+		cpuPercent:       st.CPUPercent,
+		memUsage:         st.MemoryUsage,
+		memLimit:         st.MemoryLimit,
+		netRx:            st.NetworkRx,
+		netTx:            st.NetworkTx,
+		blockRead:        st.BlockRead,
+		blockWrite:       st.BlockWrite,
+		historyLen:       historyLen,
+		historyGen:       historyGen,
+		width:            wsWidth,
+	}
+
+	if key == m.detailCacheK && m.detailCache != "" {
+		return m.detailCache
+	}
+
 	divider := m.blockDivider(wsWidth)
 
 	selectedBlock := []string{
@@ -3890,7 +3983,9 @@ func (m *Model) containerDetailBlock(wsWidth int) string {
 	sb.WriteString("\n")
 	sb.WriteString(m.styles.MutedText.Render(
 		"Deep inspection (health, limits, security, mounts, sockets) lives on the [Diagnostics] tab — [alt+6]"))
-	return sb.String()
+
+	m.detailCacheK, m.detailCache = key, sb.String()
+	return m.detailCache
 }
 
 // blockDivider renders the horizontal rule used to separate blocks inside a
@@ -4133,22 +4228,73 @@ func (m *Model) sortIndicator() string {
 
 // footerCacheKey captures every input renderFooter depends on.
 type footerCacheKey struct {
-	status, opLabel string
-	// spinnerView is populated only while an operation animates; building it
-	// costs one tiny styled render, so it is skipped on idle frames.
+	status      string
+	opLabel     string
 	spinnerView string
 	opRunning   bool
 	opTotal     int
 	opDone      int
 	width       int
-	// alertsGen bumps whenever activeAlerts is recomputed, so the cached
-	// footer never outlives an alert state change.
-	alertsGen int
-	// filter carries the active quick-find query ("" when none) so the footer
-	// chip repaints when filtering starts/stops/updates.
-	filter string
-	// contextKeys is the dynamic primary-key strip for the current section/tab.
+	alertsGen   int
+	filter      string
 	contextKeys string
+}
+
+// detailCacheKey captures every input containerDetailBlock depends on.
+type detailCacheKey struct {
+	selectedIdx   int
+	containerID   string
+	containerName string
+	containerState string
+	containerStatus string
+	containerImage string
+	containerCreated string
+	containerPorts string
+	cpuPercent    float64
+	memUsage      uint64
+	memLimit      uint64
+	netRx         uint64
+	netTx         uint64
+	blockRead     uint64
+	blockWrite    uint64
+	historyLen    int
+	historyGen    uint64 // generation counter from containerHistory
+	width         int
+}
+
+// sparklineCacheKey captures every input renderContainerResourceHistory depends on.
+type sparklineCacheKey struct {
+	historyLen    int
+	historyGen    uint64
+	lastCPU       float64
+	lastMem       float64
+	lastNetRate   float64
+	width         int
+}
+
+// sidebarCacheKey captures every input renderSidebar depends on.
+type sidebarCacheKey struct {
+	currentSection domain.Section
+	currentFocus   domain.FocusArea
+	containerCount int
+	imageCount     int
+	volumeCount    int
+	networkCount   int
+	composeCount   int
+	diagnosticsCount int
+	eventsCount    int
+	sidebarWidth   int
+	mainHeight     int
+}
+
+// headerCacheKey captures every input renderHeader depends on.
+type headerCacheKey struct {
+	termWidth       int
+	connected       bool
+	hostName        string
+	engineVer       string
+	activeName      string
+	appVersion      string
 }
 
 func (m *Model) renderFooter() string {
@@ -4792,6 +4938,26 @@ func (m *Model) renderContainerResourceHistory(width int) string {
 		lastRate = rates[len(rates)-1]
 	}
 
+	// Build cache key from all inputs that affect the rendered output.
+	var historyGen uint64
+	if len(samples) > 0 {
+		lastSample := samples[len(samples)-1]
+		historyGen = uint64(lastSample.Time.Unix()) ^ uint64(lastSample.NetRx) ^ uint64(lastSample.NetTx)
+	}
+
+	key := sparklineCacheKey{
+		historyLen:   len(samples),
+		historyGen:   historyGen,
+		lastCPU:      last.CPU,
+		lastMem:      last.Mem,
+		lastNetRate:  lastRate,
+		width:        width,
+	}
+
+	if key == m.sparklineCacheK && m.sparklineCache != "" {
+		return m.sparklineCache
+	}
+
 	head := fmt.Sprintf("RESOURCE HISTORY (3s samples · %d pts", len(samples))
 	if peak > 0 {
 		head += " · net peak " + domain.FormatRate(peak)
@@ -4805,7 +4971,7 @@ func (m *Model) renderContainerResourceHistory(width int) string {
 			m.styles.MutedText.Render(aggregates))
 	}
 
-	return strings.Join([]string{
+	out := strings.Join([]string{
 		m.styles.TableHeader.Render(head),
 		row("CPU", m.sparkline(cpuSeries(samples), sw), fmt.Sprintf("%6.1f%%", last.CPU),
 			aggregateLine(samples, now, func(a domain.ResourceAverages) string { return formatAvgPct(a, a.CPU) })),
@@ -4814,6 +4980,9 @@ func (m *Model) renderContainerResourceHistory(width int) string {
 		row("NET", m.sparkline(netSeries, sw), fmt.Sprintf("%9s", domain.FormatRate(lastRate)),
 			aggregateLine(samples, now, formatAvgRate)),
 	}, "\n")
+
+	m.sparklineCacheK, m.sparklineCache = key, out
+	return out
 }
 
 func (m *Model) renderContainerDiagnostics(containerID string) string {

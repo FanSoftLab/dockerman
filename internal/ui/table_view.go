@@ -163,7 +163,9 @@ func (t *TableView) RenderContainers(containers []domain.ContainerItem, selected
 	cols := distributeCols(bodyW, []int{12, 16, 18, 10, 14}, 6)
 	idW, nameW, imgW, stateW, portsW, ipW := cols[0], cols[1], cols[2], cols[3], cols[4], cols[5]
 
+	// Pre-render header
 	var hdr strings.Builder
+	hdr.Grow(t.width)
 	padWrite(&hdr, t.colHeader("CONTAINER ID", 0), idW)
 	writeGap(&hdr)
 	padWrite(&hdr, t.colHeader("NAME", 1), nameW)
@@ -178,23 +180,34 @@ func (t *TableView) RenderContainers(containers []domain.ContainerItem, selected
 	b.WriteString(t.header(hdr.String()))
 	b.WriteByte('\n')
 
+	// Pre-compute state strings for common states to avoid per-row style.Render
+	runningState := t.styles.StatusRunning.Render(padLine("● running", stateW))
+	restartingState := t.styles.StatusWarning.Render(padLine("◐ restarting", stateW))
+	pausedState := t.styles.StatusWarning.Render(padLine("◐ paused", stateW))
+	stoppedStateBase := padLine("○ ", stateW) // base for other stopped states
+
+	// Reusable row builder to avoid per-row allocation
+	var row strings.Builder
+
 	for i := startIdx; i < endIdx; i++ {
 		c := containers[i]
-		stateStyle := t.styles.StatusStopped
-		stateLabel := c.State
-		if c.State == "running" {
-			stateStyle = t.styles.StatusRunning
-			stateLabel = "● " + c.State
-		} else if c.State == "restarting" || c.State == "paused" {
-			stateStyle = t.styles.StatusWarning
-			stateLabel = "◐ " + c.State
-		} else if c.State != "" {
-			stateLabel = "○ " + c.State
+
+		// Select pre-rendered state or render on the fly for less common states
+		var state string
+		switch c.State {
+		case "running":
+			state = runningState
+		case "restarting":
+			state = restartingState
+		case "paused":
+			state = pausedState
+		case "":
+			state = t.styles.StatusStopped.Render(stoppedStateBase)
+		default:
+			state = t.styles.StatusStopped.Render(padLine("○ "+c.State, stateW))
 		}
 
-		state := stateStyle.Render(padLine(stateLabel, stateW))
-
-		var row strings.Builder
+		row.Reset()
 		row.Grow(t.width)
 		padWrite(&row, c.ID, idW)
 		writeGap(&row)
@@ -220,6 +233,32 @@ func padWrite(b *strings.Builder, s string, width int) {
 	if width <= 0 {
 		return
 	}
+	// Fast path for ASCII strings (most container fields): avoid []rune allocation.
+	// If all bytes are < 0x80, byte length == rune count.
+	isASCII := true
+	for i := 0; i < len(s); i++ {
+		if s[i] >= 0x80 {
+			isASCII = false
+			break
+		}
+	}
+	if isASCII {
+		if len(s) > width {
+			if width == 1 {
+				b.WriteRune('…')
+				return
+			}
+			b.WriteString(s[:width-1])
+			b.WriteRune('…')
+			return
+		}
+		b.WriteString(s)
+		if n := width - len(s); n > 0 {
+			b.WriteString(spaces(n))
+		}
+		return
+	}
+	// Fallback for non-ASCII: use rune-based logic.
 	runes := []rune(s)
 	if len(runes) > width {
 		if width == 1 {
@@ -236,11 +275,55 @@ func padWrite(b *strings.Builder, s string, width int) {
 	}
 }
 
+// spaces returns a string of n spaces, using a small cache to avoid allocations.
+func spaces(n int) string {
+	// Common small widths are cached.
+	const maxCached = 64
+	if n <= maxCached {
+		return spaceCache[n]
+	}
+	return strings.Repeat(" ", n)
+}
+
+// spaceCache holds pre-computed space strings for common widths.
+var spaceCache [65]string
+
+func init() {
+	for i := 0; i <= 64; i++ {
+		spaceCache[i] = strings.Repeat(" ", i)
+	}
+}
+
 // padWriteRight is like padWrite but left-pads so numbers/sizes align on the right.
 func padWriteRight(b *strings.Builder, s string, width int) {
 	if width <= 0 {
 		return
 	}
+	// Fast path for ASCII strings.
+	isASCII := true
+	for i := 0; i < len(s); i++ {
+		if s[i] >= 0x80 {
+			isASCII = false
+			break
+		}
+	}
+	if isASCII {
+		if len(s) > width {
+			if width == 1 {
+				b.WriteRune('…')
+				return
+			}
+			b.WriteString(s[:width-1])
+			b.WriteRune('…')
+			return
+		}
+		if n := width - len(s); n > 0 {
+			b.WriteString(spaces(n))
+		}
+		b.WriteString(s)
+		return
+	}
+	// Fallback for non-ASCII.
 	runes := []rune(s)
 	if len(runes) > width {
 		if width == 1 {
@@ -252,7 +335,7 @@ func padWriteRight(b *strings.Builder, s string, width int) {
 		return
 	}
 	if n := width - len(runes); n > 0 {
-		b.WriteString(strings.Repeat(" ", n))
+		b.WriteString(spaces(n))
 	}
 	b.WriteString(s)
 }
@@ -696,6 +779,9 @@ func (t *TableView) RenderFiles(files []domain.FileItem, selectedIdx int, select
 	b.WriteString(t.styles.TableHeader.Render(padLine(headerStr, contentWidth)))
 	b.WriteByte('\n')
 
+	// Reusable row builder to avoid per-row allocation
+	var rowBuilder strings.Builder
+
 	for i := startIdx; i < endIdx; i++ {
 		f := files[i]
 		name := f.Name
@@ -703,13 +789,12 @@ func (t *TableView) RenderFiles(files []domain.FileItem, selectedIdx int, select
 			name += "/"
 		}
 
-		sizeStr := "<DIR>"
-		if !f.IsDir {
-			var sizeBuilder strings.Builder
-			sizeBuilder.Grow(16)
-			sizeBuilder.WriteString(strconv.FormatInt(f.Size, 10))
-			sizeBuilder.WriteString(" B")
-			sizeStr = sizeBuilder.String()
+		var sizeStr string
+		if f.IsDir {
+			sizeStr = "<DIR>"
+		} else {
+			// Format size directly without intermediate builder for small values
+			sizeStr = strconv.FormatInt(f.Size, 10) + " B"
 		}
 
 		modStr := ""
@@ -724,7 +809,7 @@ func (t *TableView) RenderFiles(files []domain.FileItem, selectedIdx int, select
 			mark = "* "
 		}
 
-		var rowBuilder strings.Builder
+		rowBuilder.Reset()
 		rowBuilder.Grow(paneWidth)
 		rowBuilder.WriteString(mark)
 		padWrite(&rowBuilder, name, nameCol)
@@ -769,14 +854,29 @@ func padLine(s string, w int) string {
 	if w <= 0 {
 		return s
 	}
-	// Fast path: most callers pass a string already exactly w runes wide (rows
-	// built with %-*s, or the blank padding line). Avoiding the []rune
-	// conversion + string copy here eliminates the dominant per-row allocation in
-	// the render hot path (runs on every ticker tick).
-	if utf8.RuneCountInString(s) == w {
+	// Fast path for ASCII strings: byte length == rune count
+	isASCII := true
+	for i := 0; i < len(s); i++ {
+		if s[i] >= 0x80 {
+			isASCII = false
+			break
+		}
+	}
+	if isASCII {
+		if len(s) == w {
+			return s
+		}
+		if len(s) > w {
+			return s[:w]
+		}
+		// pad with spaces
+		return s + spaces(w - len(s))
+	}
+	// Fallback for non-ASCII: use rune-based logic
+	n := utf8.RuneCountInString(s)
+	if n == w {
 		return s
 	}
-	n := utf8.RuneCountInString(s)
 	if n > w {
 		runes := []rune(s)
 		return string(runes[:w])
@@ -798,6 +898,20 @@ func truncateString(s string, maxLen int) string {
 	// (since each rune is at least 1 byte). Avoids []rune allocation.
 	if len(s) <= maxLen {
 		return s
+	}
+	// Fast path for ASCII strings: byte length == rune count
+	isASCII := true
+	for i := 0; i < len(s); i++ {
+		if s[i] >= 0x80 {
+			isASCII = false
+			break
+		}
+	}
+	if isASCII {
+		if maxLen > 3 {
+			return s[:maxLen-3] + "..."
+		}
+		return s[:maxLen]
 	}
 	runes := []rune(s)
 	if len(runes) > maxLen {
