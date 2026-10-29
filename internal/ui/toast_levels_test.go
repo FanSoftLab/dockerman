@@ -13,8 +13,8 @@ import (
 // for the footer and the tests that assert on it.
 func TestNotifyErrorMirrorsStatusAndQueues(t *testing.T) {
 	m := newTestModel()
-	m.notifyError("Image cleanup failed: connection refused")
-	if m.statusNotification != "Image cleanup failed: connection refused" {
+	m.notifyError("Cannot prune images: connection refused. Check daemon connection.")
+	if m.statusNotification != "Cannot prune images: connection refused. Check daemon connection." {
 		t.Errorf("notifyError must mirror into statusNotification, got %q", m.statusNotification)
 	}
 	if len(m.queue) != 1 {
@@ -77,7 +77,7 @@ func TestFooterStatusSeverityColors(t *testing.T) {
 	m := newTestModel()
 	m.termWidth, m.termHeight = 120, 40
 
-	m.notifyError("Backup failed: permission denied")
+	m.notifyError("Cannot restore volume: permission denied. Verify archive integrity and permissions.")
 	footer := plainVisible(m.renderFooter())
 	if !strings.Contains(footer, "⚠") {
 		t.Errorf("error status must carry the warning glyph, got %q", footer)

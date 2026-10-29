@@ -1,0 +1,95 @@
+# Architecture Overview
+
+## Core Concepts
+
+- **Model-View-Update (MVU)** pattern using Bubble Tea
+- **Embedded State** — Model embeds multiple state structs via Go embedding
+- **Embedded Functions** — Methods promoted from embedded structs
+- **Commands** — Async operations via `tea.Cmd`
+- **Messages** — Async responses via message types
+
+## Key Types
+
+- **Model** — Main application state (embeds all state structs)
+- **DockerService** — Docker API operations (interface for testing)
+- **Domain Types** — Pure data types in `internal/domain/`
+- **Commands/Messages** — Async operations via tea.Cmd/tea.Msg
+
+## State Management
+
+The model uses embedded structs for different concerns:
+
+```go
+type Model struct {
+    NavigationState   // Section, tab, focus
+    ContainerState    // Containers, selection, history
+    ImageState        // Images, search, detail
+    VolumeState       // Volumes, browse state
+    ComposeState      // Compose stacks, services
+    NetworkState      // Networks
+    SystemState       // System stats, resource history
+    ModalState        // Modal state, operation progress
+    LogState          // Log streaming state
+    // ... more
+}
+```
+
+## Message Flow
+
+1. User input → `Update()` receives `tea.Msg`
+2. `Update()` dispatches to per-domain handlers (`messages_*.go`)
+3. Handlers return follow-up `tea.Cmd` for async work
+4. Async work completes → DockerService sends result message
+5. Handler processes result → updates state
+6. `View()` renders new frame
+
+## Docker Service
+
+`DockerService` exposes six role interfaces for testability:
+
+- `SystemAPI` — System stats, disk usage, events
+- `ContainerAPI` — Container CRUD, stats, logs, exec
+- `ImageAPI` — Image CRUD, history, layers, search
+- `NetworkAPI` — Network CRUD
+- `VolumeAPI` — Volume CRUD, backup/restore
+- `EventsAPI` — Event streaming
+
+## Adding New Features
+
+1. **Define domain types** in `internal/domain/types.go`
+2. **Add Docker commands** in `internal/docker/` (e.g., `*_ext.go`)
+3. **Add UI state** in `internal/ui/model_state.go` (embedded struct)
+4. **Add UI logic** in `internal/ui/` (e.g., `images.go`, `volumes.go`)
+5. **Wire up in `model.go`** — Update `Init`, `Update`, `View`
+6. **Add tests** in corresponding `*_test.go` files
+
+## Concurrency
+
+- `errgroup` for parallel fetches
+- Proper context propagation through call chains
+- Channels for streaming (logs, events, pull progress)
+
+## Error Handling
+
+- Always handle errors, use `fmt.Errorf("context: %w", err)` for wrapping
+- No panics in production code
+- Structured error types in `internal/docker/`
+
+## Resource Cleanup
+
+- `defer` for response bodies, connections
+- `tea.Cmd` cleanup on modal close
+- Graceful shutdown on SIGTERM/SIGINT
+
+## Testing
+
+- Unit tests: `*_test.go` — pure logic, fast
+- Integration tests: require Docker daemon, tagged `integration`
+- UI tests: test Bubble Tea model behavior
+- Benchmarks: `BenchmarkView` for frame rendering
+
+## Related
+
+- [Development Setup](../DEVELOPMENT_SETUP.md) — Getting started
+- [Code Style](../CODE_STYLE.md) — Formatting and linting
+- [PR Guidelines](../PR_GUIDELINES.md) — Contribution workflow

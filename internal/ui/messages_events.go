@@ -25,7 +25,7 @@ func (m *Model) handleEventsMessages(msg tea.Msg) []tea.Cmd {
 	case docker.EventsStreamChunkMsg:
 		if msg.Gen == m.eventStreamGen {
 			if msg.Err != nil {
-				m.notifyError("Events error: " + msg.Err.Error())
+				m.notifyError("Cannot receive events: " + msg.Err.Error() + ". Check daemon connection.")
 			} else if !m.eventPaused {
 				m.events = append(m.events, msg.Events...)
 				if len(m.events) > eventBufferCap {

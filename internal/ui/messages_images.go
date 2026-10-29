@@ -20,7 +20,7 @@ func (m *Model) handleImageMessages(msg tea.Msg) []tea.Cmd {
 	switch msg := msg.(type) {
 	case docker.ImageHistoryMsg:
 		if msg.Err != nil {
-			m.notifyError("History failed: " + msg.Err.Error())
+			m.notifyError("Cannot load image history: " + msg.Err.Error() + ". Check daemon connection.")
 		} else {
 			if m.imageHistoryCache == nil {
 				m.imageHistoryCache = map[string][]domain.ImageHistoryEntry{}
@@ -36,7 +36,7 @@ func (m *Model) handleImageMessages(msg tea.Msg) []tea.Cmd {
 
 	case docker.ImageLayersMsg:
 		if msg.Err != nil {
-			m.notifyError("Layers failed: " + msg.Err.Error())
+			m.notifyError("Cannot load image layers: " + msg.Err.Error() + ". Check daemon connection.")
 		} else {
 			if m.imageLayersCache == nil {
 				m.imageLayersCache = map[string][]domain.ImageLayer{}
@@ -48,7 +48,7 @@ func (m *Model) handleImageMessages(msg tea.Msg) []tea.Cmd {
 
 	case docker.ContainersUsingImageMsg:
 		if msg.Err != nil {
-			m.notifyError("Containers-using failed: " + msg.Err.Error())
+			m.notifyError("Cannot load containers using image: " + msg.Err.Error() + ". Check daemon connection.")
 		} else {
 			if m.containersUsingCache == nil {
 				m.containersUsingCache = map[string][]domain.ContainerItem{}
@@ -59,7 +59,7 @@ func (m *Model) handleImageMessages(msg tea.Msg) []tea.Cmd {
 
 	case docker.ImageTagMsg:
 		if msg.Err != nil {
-			m.notifyError("Tag failed: " + msg.Err.Error())
+			m.notifyError("Cannot tag image: " + msg.Err.Error() + ". Verify image name and registry access.")
 		} else {
 			m.statusNotification = "Image tagged"
 			cmds = append(cmds, m.dockerService.FetchImagesCmd())
@@ -67,14 +67,14 @@ func (m *Model) handleImageMessages(msg tea.Msg) []tea.Cmd {
 
 	case docker.ImagePushMsg:
 		if msg.Err != nil {
-			m.notifyError("Push failed: " + msg.Err.Error())
+			m.notifyError("Cannot push image: " + msg.Err.Error() + ". Verify registry credentials and network.")
 		} else {
 			m.statusNotification = "Push complete"
 		}
 
 	case docker.ImageSearchMsg:
 		if msg.Err != nil {
-			m.notifyError("Search failed: " + msg.Err.Error())
+			m.notifyError("Cannot search images: " + msg.Err.Error() + ". Check registry connectivity.")
 		} else {
 			m.statusNotification = fmt.Sprintf("Found %d results", len(msg.Results))
 			m.imageSearchResults = msg.Results
@@ -88,7 +88,7 @@ func (m *Model) handleImageMessages(msg tea.Msg) []tea.Cmd {
 		m.opTotal = 0
 		m.opDone = 0
 		if msg.Err != nil {
-			m.notifyError("Update failed: " + msg.Err.Error())
+			m.notifyError("Cannot update images: " + msg.Err.Error() + ". Check daemon connection.")
 		} else {
 			m.statusNotification = msg.Message
 			cmds = append(cmds, m.dockerService.FetchImagesCmd())
@@ -100,7 +100,7 @@ func (m *Model) handleImageMessages(msg tea.Msg) []tea.Cmd {
 		m.opTotal = 0
 		m.opDone = 0
 		if msg.Err != nil {
-			m.notifyError("Image cleanup failed: " + msg.Err.Error())
+			m.notifyError("Cannot prune images: " + msg.Err.Error() + ". Check daemon connection.")
 		} else {
 			m.statusNotification = msg.Message
 			cmds = append(cmds, m.dockerService.FetchImagesCmd())
@@ -109,7 +109,7 @@ func (m *Model) handleImageMessages(msg tea.Msg) []tea.Cmd {
 
 	case docker.ImageDetailMsg:
 		if msg.Err != nil {
-			m.notifyError("Image detail failed: " + msg.Err.Error())
+			m.notifyError("Cannot load image detail: " + msg.Err.Error() + ". Check daemon connection.")
 		} else {
 			if m.imageDetailCache == nil {
 				m.imageDetailCache = map[string]domain.ImageDetail{}
@@ -124,7 +124,7 @@ func (m *Model) handleImageMessages(msg tea.Msg) []tea.Cmd {
 
 	case docker.ImageCompareMsg:
 		if msg.Err != nil {
-			m.notifyError("Compare failed: " + msg.Err.Error())
+			m.notifyError("Cannot compare images: " + msg.Err.Error() + ". Check daemon connection.")
 		} else {
 			m.statusNotification = msg.Summary
 		}

@@ -29,7 +29,7 @@ func (m *Model) handleFileBrowserMessages(msg tea.Msg) []tea.Cmd {
 		if msg.Err != nil {
 			m.volumeBrowseFiles = nil
 			m.volumeBrowseNote = msg.Err.Error()
-			m.notifyError("Volume browse failed: " + msg.Err.Error())
+			m.notifyError("Cannot browse volume: " + msg.Err.Error() + ". Check volume exists and daemon access.")
 		} else {
 			m.volumeBrowseName = msg.VolumeName
 			m.volumeBrowseMount = msg.MountPoint
@@ -57,7 +57,7 @@ func (m *Model) handleFileBrowserMessages(msg tea.Msg) []tea.Cmd {
 
 	case docker.FileContentLoadedMsg:
 		if msg.Err != nil {
-			m.notifyError("Error reading file: " + msg.Err.Error())
+			m.notifyError("Cannot read file: " + msg.Err.Error() + ". Check file exists and permissions.")
 			m.volumeBrowseReturn = false
 		} else if isBinaryContent(msg.Content) {
 			// Safety net: extension looked text-like but content is binary.

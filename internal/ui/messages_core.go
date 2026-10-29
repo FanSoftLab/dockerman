@@ -31,7 +31,7 @@ func (m *Model) handleCoreMessages(msg tea.Msg) (stop bool, cmds []tea.Cmd) {
 
 	case docker.DiagnosticReportMsg:
 		if msg.Err != nil {
-			m.notifyError("Report failed: " + msg.Err.Error())
+			m.notifyError("Cannot generate report: " + msg.Err.Error() + ". Check daemon connection.")
 		} else {
 			m.diagnosticReport = msg.Report
 			m.statusNotification = "Diagnostic report ready — [i] to view, [s] inside to save"
@@ -39,7 +39,7 @@ func (m *Model) handleCoreMessages(msg tea.Msg) (stop bool, cmds []tea.Cmd) {
 
 	case docker.ConnectivityMsg:
 		if msg.Err != nil {
-			m.notifyError("Connectivity failed: " + msg.Err.Error())
+			m.notifyError("Cannot run connectivity test: " + msg.Err.Error() + ". Check network and daemon.")
 		} else {
 			m.connectivityResults = msg.Results
 			m.connectivityNetwork = msg.Network
@@ -70,7 +70,7 @@ func (m *Model) handleCoreMessages(msg tea.Msg) (stop bool, cmds []tea.Cmd) {
 			m.opTotal = 0
 			m.opDone = 0
 			if msg.Err != nil {
-				m.notifyError("Fetch failed: " + msg.Err.Error())
+				m.notifyError("Cannot fetch file: " + msg.Err.Error() + ". Check path and daemon access.")
 			} else {
 				// Display in inspect modal with save hint
 				m.inspectTitle = "Dockerfile"
@@ -92,7 +92,7 @@ func (m *Model) handleCoreMessages(msg tea.Msg) (stop bool, cmds []tea.Cmd) {
 			m.opDone++
 			if m.opDone < m.opTotal {
 				if msg.Err != nil {
-					m.notifyError("Step failed: " + msg.Err.Error())
+					m.notifyError("Cleanup step failed: " + msg.Err.Error() + ". Check daemon connection.")
 				} else {
 					m.statusNotification = msg.Message
 				}
@@ -107,7 +107,7 @@ func (m *Model) handleCoreMessages(msg tea.Msg) (stop bool, cmds []tea.Cmd) {
 		m.opTotal = 0
 		m.opDone = 0
 		if msg.Err != nil {
-			m.notifyError("Action failed: " + msg.Err.Error())
+			m.notifyError("Action failed: " + msg.Err.Error() + ". Check daemon connection.")
 		} else {
 			// Operation results were previously footer-only and easy to miss;
 			// surface them as an informational toast too.
@@ -155,7 +155,7 @@ func (m *Model) handleCoreMessages(msg tea.Msg) (stop bool, cmds []tea.Cmd) {
 			m.inspectViewport.GotoTop()
 			m.activeModal = domain.ModalInspect
 		} else {
-			m.notifyError("Swarm inspect failed: " + msg.Err.Error())
+			m.notifyError("Cannot inspect swarm: " + msg.Err.Error() + ". Check swarm mode and daemon.")
 		}
 
 	case docker.ContextSwitchMsg:
@@ -163,7 +163,7 @@ func (m *Model) handleCoreMessages(msg tea.Msg) (stop bool, cmds []tea.Cmd) {
 			m.statusNotification = "Switched to context " + msg.Name + "; refreshing data..."
 			cmds = append(cmds, m.refreshAllData()...)
 		} else {
-			m.notifyError("Context switch failed: " + msg.Err.Error())
+			m.notifyError("Cannot switch context: " + msg.Err.Error() + ". Check context name and daemon.")
 		}
 
 	case docker.DockerContextsMsg:
@@ -173,12 +173,12 @@ func (m *Model) handleCoreMessages(msg tea.Msg) (stop bool, cmds []tea.Cmd) {
 				m.activeModal = domain.ModalContexts
 			}
 		} else {
-			m.notifyError("Contexts failed: " + msg.Err.Error())
+			m.notifyError("Cannot load contexts: " + msg.Err.Error() + ". Check daemon connection.")
 		}
 
 	case docker.InspectLoadedMsg:
 		if msg.Err != nil {
-			m.notifyError("Inspect failed: " + msg.Err.Error())
+			m.notifyError("Cannot inspect: " + msg.Err.Error() + ". Check target exists and daemon.")
 			break
 		}
 		switch msg.Kind {
@@ -202,7 +202,7 @@ func (m *Model) handleCoreMessages(msg tea.Msg) (stop bool, cmds []tea.Cmd) {
 	case docker.ComposeStacksLoadedMsg:
 		if msg.Err != nil {
 			m.markListError(domain.SectionCompose, msg.Err.Error())
-			m.notifyError("Error loading compose stacks: " + msg.Err.Error())
+			m.notifyError("Cannot load compose stacks: " + msg.Err.Error() + ". Check daemon and compose labels.")
 		} else {
 			m.markListLoaded(domain.SectionCompose)
 			m.compose = msg.Stacks
@@ -220,7 +220,7 @@ func (m *Model) handleCoreMessages(msg tea.Msg) (stop bool, cmds []tea.Cmd) {
 	case docker.VolumesLoadedMsg:
 		if msg.Err != nil {
 			m.markListError(domain.SectionVolumes, msg.Err.Error())
-			m.notifyError("Error loading volumes: " + msg.Err.Error())
+			m.notifyError("Cannot load volumes: " + msg.Err.Error() + ". Check daemon connection.")
 		} else {
 			m.markListLoaded(domain.SectionVolumes)
 			m.volumes = msg.Volumes
@@ -250,7 +250,7 @@ func (m *Model) handleCoreMessages(msg tea.Msg) (stop bool, cmds []tea.Cmd) {
 	case docker.NetworksLoadedMsg:
 		if msg.Err != nil {
 			m.markListError(domain.SectionNetworks, msg.Err.Error())
-			m.notifyError("Error loading networks: " + msg.Err.Error())
+			m.notifyError("Cannot load networks: " + msg.Err.Error() + ". Check daemon connection.")
 		} else {
 			m.markListLoaded(domain.SectionNetworks)
 			m.networks = msg.Networks
@@ -265,7 +265,7 @@ func (m *Model) handleCoreMessages(msg tea.Msg) (stop bool, cmds []tea.Cmd) {
 	case docker.ImagesLoadedMsg:
 		if msg.Err != nil {
 			m.markListError(domain.SectionImages, msg.Err.Error())
-			m.notifyError("Error loading images: " + msg.Err.Error())
+			m.notifyError("Cannot load images: " + msg.Err.Error() + ". Check daemon connection.")
 		} else {
 			m.markListLoaded(domain.SectionImages)
 			m.images = msg.Images
@@ -281,7 +281,7 @@ func (m *Model) handleCoreMessages(msg tea.Msg) (stop bool, cmds []tea.Cmd) {
 	case docker.DiskUsageMsg:
 		if msg.Err != nil {
 			if m.statusNotification == "" {
-				m.notifyError("Disk usage refresh failed: " + msg.Err.Error())
+				m.notifyError("Cannot refresh disk usage: " + msg.Err.Error() + ". Check daemon connection.")
 			}
 		} else {
 			m.diskUsage = msg.DiskUsage

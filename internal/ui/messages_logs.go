@@ -28,7 +28,7 @@ func (m *Model) handleLogMessages(msg tea.Msg) (stop bool, cmds []tea.Cmd) {
 
 	case docker.AllContainerLogsMsg:
 		if msg.Err != nil {
-			m.notifyError("All-container logs failed: " + msg.Err.Error())
+			m.notifyError("Cannot load all container logs: " + msg.Err.Error() + ". Check daemon connection.")
 		} else {
 			m.logLines = msg.Lines
 			m.logCursorLine = 0
@@ -55,7 +55,7 @@ func (m *Model) handleLogMessages(msg tea.Msg) (stop bool, cmds []tea.Cmd) {
 			return true, cmds
 		}
 		if msg.Err != nil {
-			m.notifyError("Log stream error: " + msg.Err.Error())
+			m.notifyError("Cannot stream logs: " + msg.Err.Error() + ". Check container exists and daemon connection.")
 			return true, cmds
 		}
 		m.logLines = append(m.logLines, msg.Lines...)

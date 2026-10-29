@@ -3062,7 +3062,7 @@ func (m *Model) runLogSearch() {
 		return
 	}
 	if m.logSearchQuery != "" {
-		m.notifyWarn(fmt.Sprintf("No matches for %q in the visible log buffer", m.logSearchQuery))
+		m.notifyWarn(fmt.Sprintf("No matches for %q in visible log buffer. Try a different search term.", m.logSearchQuery))
 	}
 }
 

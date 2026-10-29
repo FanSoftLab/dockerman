@@ -2,6 +2,30 @@
 
 Configuration persists to `~/.config/dockerman/prefs.json`. The wire keys are pinned by struct tags and locked by a test (`TestPrefsWireKeysAreStable`), so upgrades cannot orphan an existing file.
 
+## Audience
+
+This reference is for **operators** who need to:
+- Understand all configuration options
+- Edit `prefs.json` directly (advanced)
+- Automate configuration via scripts
+- Troubleshoot configuration issues
+
+You should be familiar with JSON syntax and basic terminal usage.
+
+## Scope
+
+This document covers:
+- Configuration file location and schema
+- All fields with types, defaults, and valid values
+- Environment variable overrides
+- Engine detection priority
+- Persistence behavior
+- Editing methods (UI, file editor, CLI)
+- Troubleshooting common issues
+
+For UI-based configuration tasks, see the in-app help (`?` in Diagnostics → Alerts tab).
+For terminology, see [GLOSSARY.md](./GLOSSARY.md).
+
 ## Configuration File Location
 
 | Platform | Path |
@@ -175,24 +199,23 @@ CLI operations (`compose`, `system df`, `prune`, `exec`, `run`, …) call the ma
 
 ## Editing Configuration
 
-### Via UI (Recommended)
-1. Navigate to Section 7 (Diagnostics) → Tab 1 (Alerts)
-2. Modify thresholds
-3. Changes auto-save
+For UI-based threshold configuration, see [How to Configure Alert Thresholds](./docs/how-to-configure-alerts.md).
 
 ### Via File Editor
+
 ```bash
 # Edit with your preferred editor
 $EDITOR ~/.config/dockerman/prefs.json
 ```
 
 ### Via Command Line (jq)
+
 ```bash
 # Update disk threshold to 85%
 jq '.thresholds.DiskUsagePct = 85' ~/.config/dockerman/prefs.json > /tmp/prefs.json && mv /tmp/prefs.json ~/.config/dockerman/prefs.json
 ```
 
-## Troubleshooting Config Issues
+## Troubleshooting Configuration Issues
 
 | Issue | Solution |
 |-------|----------|

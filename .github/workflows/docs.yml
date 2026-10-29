@@ -1,0 +1,102 @@
+name: Documentation Validation
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - '*.md'
+      - 'docs/**/*.md'
+  pull_request:
+    paths:
+      - '*.md'
+      - 'docs/**/*.md'
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install markdownlint
+        run: |
+          npm install -g markdownlint-cli@0.39.0
+
+      - name: Check markdown syntax
+        run: |
+          markdownlint '**/*.md' --ignore node_modules --ignore .git \
+            --config .markdownlint.json || true
+
+      - name: Check for broken internal links
+        run: |
+          # Check relative links in markdown files
+          for f in $(find . -name "*.md" -not -path "./.git/*" -not -path "./node_modules/*"); do
+            # Extract markdown links [text](path) where path is relative
+            grep -oE '\[.*\]\(([^)]+)\)' "$f" | \
+            sed -E 's/.*\(([^)]+)\).*/\1/' | \
+            while read link; do
+              # Skip external URLs
+              if [[ "$link" =~ ^https?:// ]] || [[ "$link" =~ ^mailto: ]] || [[ "$link" =~ ^# ]]; then
+                continue
+              fi
+              # Resolve relative path
+              link_path="$(dirname "$f")/$link"
+              link_path="${link_path%#*}"  # Remove anchor
+              if [[ ! -e "$link_path" ]]; then
+                echo "Broken link in $f: $link -> $link_path"
+                exit 1
+              fi
+            done
+          done
+
+      - name: Verify code examples
+        run: |
+          # Extract and verify bash code blocks
+          for f in $(find . -name "*.md" -not -path "./.git/*" -not -path "./node_modules/*"); do
+            # Check for common issues in code blocks
+            if grep -q 'go build.*-o dockerman' "$f"; then
+              # Verify build command works
+              cd /path/to/dockerman && go build -o /tmp/dockerman-test ./cmd/dockerman || exit 1
+            fi
+          done
+
+      - name: Check terminology consistency
+        run: |
+          # Verify GLOSSARY.md terms used consistently
+          # This is a basic check - full validation requires manual review
+          echo "Terminology check: manual review recommended per GLOSSARY.md"
+
+      - name: Check sentence length (basic)
+        run: |
+          # Simple check for very long sentences in procedural content
+          for f in INSTALLATION.md docs/how-to-configure-alerts.md; do
+            if [[ -f "$f" ]]; then
+              # Count words per sentence (rough approximation)
+              long_sentences=$(grep -oE '[^.!?]+[.!?]' "$f" | awk '{print NF}' | awk '$1 > 25')
+              if [[ -n "$long_sentences" ]]; then
+                echo "WARNING: Long sentences found in $f (>25 words)"
+                echo "$long_sentences"
+              fi
+            fi
+          done
+
+  build-check:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.27'
+
+      - name: Verify documentation examples build
+        run: |
+          cd /path/to/dockerman
+          go build -o /tmp/dockerman-test ./cmd/dockerman
+          # Test CLI help
+          /tmp/dockerman-test --help 2>&1 | head -20

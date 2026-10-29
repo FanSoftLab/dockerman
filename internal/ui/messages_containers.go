@@ -67,7 +67,7 @@ func (m *Model) handleContainerMessages(msg tea.Msg) []tea.Cmd {
 	case docker.ContainersLoadedMsg:
 		if msg.Err != nil {
 			m.markListError(domain.SectionContainers, msg.Err.Error())
-			m.notifyError("Error loading containers: " + msg.Err.Error())
+			m.notifyError("Cannot load containers: " + msg.Err.Error() + ". Check daemon connection.")
 		} else {
 			m.markListLoaded(domain.SectionContainers)
 			// Preserve already-loaded per-container details (e.g. Env) that are

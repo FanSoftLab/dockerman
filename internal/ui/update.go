@@ -603,14 +603,14 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				// reverts to the plain list (see splitDetailActive) rather
 				// than clipping every column.
 				if m.splitDetail == false && m.termWidth-(m.termWidth/3)-2 < splitMinWorkspaceWidth {
-					m.notifyWarn(fmt.Sprintf("Split needs a workspace of at least %d columns (resize the terminal and press z again)", splitMinWorkspaceWidth))
+					m.notifyWarn(fmt.Sprintf("Workspace too narrow for split: need %d columns. Resize terminal and press z again.", splitMinWorkspaceWidth))
 					return m, nil
 				}
 				m.splitDetail = !m.splitDetail
 				if m.splitDetail {
-					m.notifyInfo("Split detail panes on")
+					m.notifyInfo("Split view enabled")
 				} else {
-					m.notifyInfo("Split detail panes off")
+					m.notifyInfo("Split view disabled")
 				}
 			}
 
@@ -619,9 +619,9 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			if m.activeModal == domain.ModalNone {
 				m.actionBarExpanded = !m.actionBarExpanded
 				if m.actionBarExpanded {
-					m.notifyInfo("Action bar expanded")
+					m.notifyInfo("Action bar expanded: full keys shown")
 				} else {
-					m.notifyInfo("Action bar compact")
+					m.notifyInfo("Action bar compact: primary keys only")
 				}
 			}
 

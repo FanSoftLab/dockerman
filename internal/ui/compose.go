@@ -445,7 +445,7 @@ func (m *Model) openSelectedComposeConfig() tea.Cmd {
 	path := paths[m.composeConfigSel]
 	data, err := os.ReadFile(path)
 	if err != nil {
-		m.notifyError("Failed to read " + path + ": " + err.Error())
+		m.notifyError("Cannot read " + path + ": " + err.Error() + ". Check file exists and permissions.")
 		return nil
 	}
 	content := string(data)
