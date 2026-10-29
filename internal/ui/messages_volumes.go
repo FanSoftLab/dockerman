@@ -19,7 +19,7 @@ func (m *Model) handleVolumeTransferMessages(msg tea.Msg) []tea.Cmd {
 		m.opTotal = 0
 		m.opDone = 0
 		if msg.Err != nil {
-			m.statusNotification = "Backup failed: " + msg.Err.Error()
+			m.notifyError("Backup failed: " + msg.Err.Error())
 		} else {
 			m.statusNotification = msg.Output
 		}
@@ -28,7 +28,7 @@ func (m *Model) handleVolumeTransferMessages(msg tea.Msg) []tea.Cmd {
 		m.opTotal = 0
 		m.opDone = 0
 		if msg.Err != nil {
-			m.statusNotification = "Restore failed: " + msg.Err.Error()
+			m.notifyError("Restore failed: " + msg.Err.Error())
 		} else {
 			m.statusNotification = msg.Output
 		}
@@ -37,7 +37,7 @@ func (m *Model) handleVolumeTransferMessages(msg tea.Msg) []tea.Cmd {
 		m.opTotal = 0
 		m.opDone = 0
 		if msg.Err != nil {
-			m.statusNotification = "Export failed: " + msg.Err.Error()
+			m.notifyError("Export failed: " + msg.Err.Error())
 		} else {
 			m.statusNotification = "Exported to " + msg.FilePath
 		}

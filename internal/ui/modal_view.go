@@ -182,6 +182,7 @@ func (m *ModalView) RenderConfirm(data domain.ConfirmModalData, termWidth, termH
 		sepW = 12
 	}
 	sep := m.styles.ModalSeparator.Render(strings.Repeat("─", sepW))
+	hints := m.renderKeyHints("[ Enter/y ] Confirm  |  [ Esc/n ] Cancel  |  [ ←/→ or Tab ] Switch")
 	target := ""
 	if data.TargetName != "" {
 		target = m.styles.FieldKey.Render("Target: ") + m.styles.AccentText.Render(data.TargetName)
@@ -194,7 +195,7 @@ func (m *ModalView) RenderConfirm(data domain.ConfirmModalData, termWidth, termH
 	if target != "" {
 		parts = append(parts, "", target)
 	}
-	parts = append(parts, "", sep, "", buttons)
+	parts = append(parts, "", sep, "", buttons, "", hints)
 	content := strings.Join(parts, "\n")
 	return centerModal(style.Render(content), termWidth, termHeight)
 }
@@ -228,7 +229,7 @@ func (m *ModalView) renderDangerConfirm(style lipgloss.Style, title string, data
 	}
 	sep := lipgloss.NewStyle().Foreground(ColorDanger).Render(strings.Repeat("═", 40))
 	buttons := m.renderButtonRow([]string{"Confirm", "Cancel"}, data.ActiveButton, true)
-	hints := m.renderKeyHints("[ Enter ] Confirm  |  [ Esc ] Cancel  |  [ ←/→ ] Switch")
+	hints := m.renderKeyHints("[ Enter/y ] Confirm  |  [ Esc/n ] Cancel  |  [ ←/→ or Tab ] Switch")
 
 	var parts []string
 	parts = append(parts, title, "", warn)
@@ -243,7 +244,7 @@ func (m *ModalView) renderDangerConfirm(style lipgloss.Style, title string, data
 	return centerModal(style.Render(content), termWidth, termHeight)
 }
 
-func riskColor(risk domain.RiskLevel) lipgloss.Color {
+func riskColor(risk domain.RiskLevel) lipgloss.TerminalColor {
 	switch risk {
 	case domain.RiskSafe:
 		return ColorRunning

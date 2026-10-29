@@ -239,7 +239,7 @@ func (d *DockerService) GenerateDiagnosticReportCmd(recentEvents []domain.Docker
 				VolumesSize:      volSize,
 				ReclaimableSpace: imgSize + contSize + volSize,
 			}
-			df := parseDockerSystemDF()
+			df := d.cachedSystemDF()
 			report.Disk.ImagesReclaimable = df["Images"].Reclaimable
 			report.Disk.ContainersReclaimable = df["Containers"].Reclaimable
 			report.Disk.VolumesReclaimable = df["Local Volumes"].Reclaimable
@@ -404,6 +404,37 @@ func parseDockerSystemDF() map[string]DFEntry {
 		return map[string]DFEntry{}
 	}
 	return parseSystemDFTable(string(out2))
+}
+
+// systemDFCacheTTL bounds how long the CLI `system df` breakdown is reused.
+// Prune/cleanup flows fetch with force (see FetchDiskUsageCmdForce) so a fresh
+// cleanup is never masked by the cache.
+const systemDFCacheTTL = 15 * time.Second
+
+// cachedSystemDF returns the `docker system df` breakdown, re-running the CLI
+// subprocess at most once per TTL. FetchDiskUsageCmd fires on the 10s list
+// tick, after every prune step and from the delayed DiskRefreshTickMsg; the
+// double subprocess exec of an uncached run made every one of those tick
+// cadences several times heavier than it needed to be.
+func (d *DockerService) cachedSystemDF() map[string]DFEntry {
+	d.dfMu.Lock()
+	defer d.dfMu.Unlock()
+	if d.dfCache != nil && time.Since(d.dfCacheT) < systemDFCacheTTL {
+		return d.dfCache
+	}
+	d.dfCache = parseDockerSystemDF()
+	d.dfCacheT = time.Now()
+	return d.dfCache
+}
+
+// InvalidateSystemDFCache drops the memoized `system df` breakdown so the
+// next fetch re-measures. Prune/cleanup paths fetch disk with force so freed
+// space shows up immediately instead of after the cache TTL.
+func (d *DockerService) InvalidateSystemDFCache() {
+	d.dfMu.Lock()
+	d.dfCache = nil
+	d.dfCacheT = time.Time{}
+	d.dfMu.Unlock()
 }
 
 // parseSystemDFTable parses the default human-readable `docker system df`

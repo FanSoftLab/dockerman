@@ -91,12 +91,86 @@ func BenchmarkView(b *testing.B) {
 		CPUPercent: 12.5, MemoryUsage: 256 << 20, MemoryLimit: 1024 << 20,
 		NetworkRx: 1 << 20, NetworkTx: 512 << 10,
 	}
-	m.statusNotification = "Ready"
 	m.activeAlerts = []domain.ResourceAlert{{
 		Label: "Disk", Message: "usage 91%", Level: domain.AlertWarn,
 	}}
 	b.ReportAllocs()
-	for b.Loop() {
+	for i := 0; i < b.N; i++ {
 		_ = m.View()
+	}
+}
+
+// BenchmarkViewLogs measures a full-frame render on the Logs tab with a full
+// buffer: the styled content was re-styled and re-bound on every frame, so
+// both the render and the viewport re-wrap ran per keypress/tick before the
+// memoized cache.
+func BenchmarkViewLogs(b *testing.B) {
+	m := newTestModel()
+	m.currentSection = domain.SectionContainers
+	m.currentTab = domain.TabLogs
+	m.containers = benchContainers
+	m.selectedIdx = 0
+	m.termWidth, m.termHeight = 120, 40
+	for i := 0; i < 5000; i++ {
+		m.logLines = append(m.logLines, fmt.Sprintf(
+			"2026-10-25T20:00:%02dZ INFO  request handled svc=%02d path=/api/v1/items id=%04d took=%dms",
+			i%60, i%16, i, i%9))
+	}
+	m.refreshLogView()
+	m.activeLogs = "warm"
+	b.ReportAllocs()
+	for i := 0; i < b.N; i++ {
+		_ = m.View()
+	}
+}
+
+// BenchmarkViewLogsCursorMove measures the per-keypress cost of scrolling a
+// full log: the cursor moves and the whole frame re-renders. This was the
+// dominant "logs are laggy" path before per-line row caching.
+func BenchmarkViewLogsCursorMove(b *testing.B) {
+	m := newTestModel()
+	m.currentSection = domain.SectionContainers
+	m.currentTab = domain.TabLogs
+	m.currentFocus = domain.FocusWorkspace
+	m.containers = benchContainers
+	m.termWidth, m.termHeight = 120, 40
+	for i := 0; i < 5000; i++ {
+		m.logLines = append(m.logLines, fmt.Sprintf(
+			"2026-10-25T20:00:%02dZ INFO  request handled svc=%02d path=/api/v1/items id=%04d took=%dms",
+			i%60, i%16, i, i%9))
+	}
+	m.refreshLogView()
+	m.logCursorLine = 1000
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		m.logCursorLine = 1000 + (i % 500)
+		_ = m.View()
+	}
+}
+
+// BenchmarkComposeLogsCursorMove mirrors the container benchmark for the
+// Compose → Logs pane, which previously re-styled and re-wrapped the whole
+// buffer with zero memoization on every frame.
+func BenchmarkComposeLogsCursorMove(b *testing.B) {
+	m := newTestModel()
+	m.currentSection = domain.SectionCompose
+	m.composeTab = domain.ComposeTabLogs
+	m.currentFocus = domain.FocusWorkspace
+	m.termWidth, m.termHeight = 120, 40
+	m.compose = []domain.ComposeStackItem{{Name: "stack", ConfigPath: "/tmp/x.yml"}}
+	m.selectedIdx = 0
+	for i := 0; i < 5000; i++ {
+		m.composeLogLines = append(m.composeLogLines, fmt.Sprintf(
+			"2026-10-25T20:00:%02dZ INFO  request handled svc=%02d path=/api/v1/items id=%04d took=%dms",
+			i%60, i%16, i, i%9))
+	}
+	m.refreshComposeLogView()
+	m.composeLogCursorLine = 1000
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		m.composeLogCursorLine = 1000 + (i % 500)
+		_ = m.renderComposeLogs(m.termWidth-10, m.termHeight)
 	}
 }

@@ -26,6 +26,35 @@ import (
 // "n/a" instead of a misleading 0 B.
 const VolumeSizeUnknown int64 = -1
 
+// volumeSizeCacheTTL bounds how long a host `du -sb` measurement is reused.
+// du walks the entire volume tree — seconds on large volumes — so repeating
+// it on every 10s list tick hammered the disk indefinitely; sizes move slowly
+// enough for a TTL. Mutating commands drop the entry (InvalidateVolumeSize).
+const volumeSizeCacheTTL = 60 * time.Second
+
+// volumeSizeEntry is one memoized `du` result.
+type volumeSizeEntry struct {
+	size int64
+	at   time.Time
+}
+
+func (d *DockerService) storeVolumeSize(name string, size int64, now time.Time) {
+	d.volSizeMu.Lock()
+	if d.volSizeCache == nil {
+		d.volSizeCache = map[string]volumeSizeEntry{}
+	}
+	d.volSizeCache[name] = volumeSizeEntry{size: size, at: now}
+	d.volSizeMu.Unlock()
+}
+
+// InvalidateVolumeSize drops the memoized size for one volume (after restore,
+// create or remove) so the next fetch re-measures instead of reusing the TTL.
+func (d *DockerService) InvalidateVolumeSize(name string) {
+	d.volSizeMu.Lock()
+	delete(d.volSizeCache, name)
+	d.volSizeMu.Unlock()
+}
+
 // VolumeBackupMsg / VolumeRestoreMsg / VolumeExportMsg results.
 type VolumeBackupMsg struct {
 	Output string
@@ -100,27 +129,50 @@ func BuildVolumeItems(vols []*volume.Volume, containers []container.Summary) []d
 		items = append(items, item)
 	}
 
-	measureVolumeSizes(items)
+	// Size measurement is a service-level step (it consults the per-service
+	// `du` cache); callers invoke d.measureVolumeSizes where sizes matter.
 	return items
 }
 
 // measureVolumeSizes fills in UsageBytes for volumes whose size is still
-// unknown, using a bounded pool of concurrent `du` calls.
-func measureVolumeSizes(items []domain.VolumeItem) {
+// unknown, using a bounded pool of concurrent `du` calls. Measurements are
+// memoized per volume for volumeSizeCacheTTL so the recurring list tick
+// re-uses them instead of re-walking every mountpoint; mutating commands
+// drop the entry via InvalidateVolumeSize.
+func (d *DockerService) measureVolumeSizes(items []domain.VolumeItem) {
 	const maxParallel = 4
-	sem := make(chan struct{}, maxParallel)
-	var wg sync.WaitGroup
+	now := time.Now()
+	// Consult the cache under one pass so a refresh burst re-measures only
+	// what actually expired.
+	d.volSizeMu.Lock()
+	var pending []int
 	for i := range items {
 		if items[i].UsageBytes != VolumeSizeUnknown || items[i].MountPoint == "" {
 			continue
 		}
+		if e, ok := d.volSizeCache[items[i].Name]; ok && now.Sub(e.at) < volumeSizeCacheTTL {
+			items[i].UsageBytes = e.size
+			continue
+		}
+		pending = append(pending, i)
+	}
+	d.volSizeMu.Unlock()
+	if len(pending) == 0 {
+		return
+	}
+
+	sem := make(chan struct{}, 2)
+	var wg sync.WaitGroup
+	for _, idx := range pending {
 		wg.Add(1)
-		go func(idx int) {
+		go func(i int) {
 			defer wg.Done()
 			sem <- struct{}{}
 			defer func() { <-sem }()
-			items[idx].UsageBytes = duVolume(items[idx].MountPoint)
-		}(i)
+			size := duVolume(items[idx].MountPoint)
+			items[idx].UsageBytes = size
+			d.storeVolumeSize(items[idx].Name, size, time.Now())
+		}(idx)
 	}
 	wg.Wait()
 }
@@ -559,6 +611,9 @@ func (d *DockerService) VolumeRestoreCmd(volumeName, hostSrc string) tea.Cmd {
 		if err != nil {
 			return VolumeRestoreMsg{Output: out, Err: fmt.Errorf("volume restore failed: %w: %s", err, strings.TrimSpace(out))}
 		}
+		// The contents were replaced: drop the memoized size so the next
+		// list re-measures instead of showing the pre-restore value.
+		d.InvalidateVolumeSize(volumeName)
 		return VolumeRestoreMsg{Output: "Restored volume " + volumeName + " from " + hostSrc}
 	}
 }
@@ -604,6 +659,7 @@ func (d *DockerService) RemoveVolumesCmd(names []string) tea.Cmd {
 				continue
 			}
 			removed++
+			d.InvalidateVolumeSize(n)
 		}
 		if len(failures) > 0 {
 			return ActionResultMsg{Err: fmt.Errorf("removed %d/%d volumes; failed: %s", removed, len(names), strings.Join(failures, ", "))}

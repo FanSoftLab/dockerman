@@ -17,7 +17,7 @@ func TestSplitDetailOffByDefault(t *testing.T) {
 
 func TestSplitDetailLayoutWidths(t *testing.T) {
 	m := newTestModel()
-	m.termWidth, m.termHeight = 120, 40
+	m.termWidth, m.termHeight = 200, 40
 	m.splitDetail = true
 	m.currentSection = domain.SectionContainers
 	m.currentTab = domain.TabDetails
@@ -44,7 +44,7 @@ func TestSplitDetailLayoutWidths(t *testing.T) {
 
 func TestSplitDetailClickInDetailPaneIgnored(t *testing.T) {
 	m := newTestModel()
-	m.termWidth, m.termHeight = 120, 40
+	m.termWidth, m.termHeight = 200, 40
 	m.splitDetail = true
 	m.currentSection = domain.SectionContainers
 	m.currentTab = domain.TabDetails
@@ -68,7 +68,7 @@ func TestSplitDetailClickInDetailPaneIgnored(t *testing.T) {
 
 func TestSplitDetailListRowMapping(t *testing.T) {
 	m := newTestModel()
-	m.termWidth, m.termHeight = 120, 40
+	m.termWidth, m.termHeight = 200, 40
 	m.splitDetail = true
 	m.currentSection = domain.SectionContainers
 	m.currentTab = domain.TabDetails
@@ -92,5 +92,45 @@ func TestSplitDetailListRowMapping(t *testing.T) {
 	}
 	if got := m.visibleListIndex(len(m.containers), 3, 6, 0); got != -1 {
 		t.Fatalf("row above data area must return -1, got %d", got)
+	}
+}
+
+// TestSplitDetailSuppressedOnNarrowWorkspace guards the T12 floor: below
+// splitMinWorkspaceWidth the split reverts to the plain list instead of
+// clipping every column, and pressing z warns instead of toggling.
+func TestSplitDetailSuppressedOnNarrowWorkspace(t *testing.T) {
+	// The toggle guard runs through Update's key switch, which needs a docker
+	// client (degraded mode owns keys without one).
+	m := NewModel()
+	if m.dockerService == nil {
+		t.Skip("the z toggle flows through Update, which needs a docker client")
+	}
+	m.termWidth, m.termHeight = 120, 40 // wsWidth = 120 - 40 - 2 = 78 < 90
+	m.currentSection = domain.SectionContainers
+	m.currentTab = domain.TabDetails
+
+	// computeLayout falls back to the plain list even when opted in.
+	m.splitDetail = true
+	layout := m.computeLayout()
+	if layout.ListPaneWidth != layout.WorkspaceWidth || layout.DetailPaneWidth != 0 {
+		t.Errorf("narrow workspace must suppress the split, got list=%d detail=%d ws=%d",
+			layout.ListPaneWidth, layout.DetailPaneWidth, layout.WorkspaceWidth)
+	}
+
+	// Toggling below the floor warns instead of enabling.
+	m.splitDetail = false
+	m.currentFocus = domain.FocusWorkspace
+	_, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'z'}})
+	if m.splitDetail {
+		t.Error("z must not enable the split below the workspace floor")
+	}
+	if m.statusLevel != domain.ToastWarn {
+		t.Errorf("expected a warn toast explaining the width floor, level=%v status=%q", m.statusLevel, m.statusNotification)
+	}
+
+	// Wide enough again: the toggle works.
+	m.termWidth = 200
+	if _, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'z'}}); !m.splitDetail {
+		t.Error("z must toggle the split once the workspace is wide enough")
 	}
 }

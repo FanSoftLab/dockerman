@@ -22,8 +22,22 @@ const toastCapVisible = 4
 // toastCapHistory bounds how many toasts are retained for review.
 const toastCapHistory = 50
 
-// toastDefaultTTL is how long a toast stays up before the tick prunes it.
+// toastDefaultTTL is how long an informational toast stays up before the
+// tick prunes it.
 const toastDefaultTTL = 4 * time.Second
+
+// toastTTLFor returns the per-level lifetime: errors stay longer than the
+// 4s default because a missed failure is far costlier than a missed notice.
+func toastTTLFor(level domain.ToastLevel) time.Duration {
+	switch level {
+	case domain.ToastError:
+		return 8 * time.Second
+	case domain.ToastWarn:
+		return 6 * time.Second
+	default:
+		return toastDefaultTTL
+	}
+}
 
 // Toast is a single transient notification.
 type Toast struct {
@@ -42,14 +56,20 @@ type ToastState struct {
 
 // notify pushes a toast and also mirrors the message into statusNotification so
 // the existing footer + the many tests that assert on statusNotification keep
-// passing (back-compat — do not remove the field).
+// passing (back-compat — do not remove the field). Errors also ring the
+// terminal bell once (via a pending BEL in the next rendered frame), so a
+// failed operation is audible even when the user is looking away.
 func (m *Model) notify(level domain.ToastLevel, msg string) {
 	m.statusNotification = msg
+	m.statusLevel = level
+	if level == domain.ToastError {
+		m.bellPending = true
+	}
 	if msg == "" {
 		return
 	}
 	now := time.Now()
-	m.queue = append(m.queue, Toast{Msg: msg, Level: level, CreatedAt: now, TTL: toastDefaultTTL})
+	m.queue = append(m.queue, Toast{Msg: msg, Level: level, CreatedAt: now, TTL: toastTTLFor(level)})
 	if len(m.queue) > toastCapVisible {
 		m.queue = m.queue[len(m.queue)-toastCapVisible:]
 	}
@@ -160,6 +180,45 @@ func (m *Model) renderToasts() string {
 	}
 
 	return strings.Join(lines, "\n")
+}
+
+// toastRowHeight is the rendered height of one toast card (content + border)
+// plus the blank gap line that separates stacked cards.
+const toastRowHeight = 4
+
+// toastHitAt reports the index of the visible toast whose card contains the
+// screen position (x, y), or -1 when the click misses the overlay. Mirrors the
+// geometry of renderToasts: cards are right-aligned, stacked from row 0 with a
+// blank gap line between them.
+func (m *Model) toastHitAt(x, y int) int {
+	if len(m.queue) == 0 || y < 0 {
+		return -1
+	}
+	boxWidth := toastBoxWidth
+	maxW := m.termWidth - 2
+	if boxWidth > maxW {
+		boxWidth = maxW
+	}
+	if boxWidth < 20 {
+		boxWidth = 20
+	}
+	leftPad := m.termWidth - (boxWidth + 4)
+	if leftPad < 0 {
+		leftPad = 0
+	}
+	if x < leftPad || x >= leftPad+boxWidth+4 {
+		return -1
+	}
+	idx := y / toastRowHeight
+	if idx >= len(m.queue) {
+		return -1
+	}
+	// The last row of each card block is the blank gap: clicks there pass
+	// through to the UI underneath.
+	if y%toastRowHeight == toastRowHeight-1 {
+		return -1
+	}
+	return idx
 }
 
 // composeToasts overlays the toast cards onto base (an already-rendered,

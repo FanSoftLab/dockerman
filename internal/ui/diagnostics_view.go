@@ -291,7 +291,7 @@ func (m *Model) renderDiagnosticsSection() string {
 
 	// Absolute body line → action was recorded in renderDiagHub using line
 	// indices into the full body; clicks convert terminal y via scroll.
-	m.diagnosticBodyTop = workspaceFirstRow + tabH
+	m.diagnosticBodyTop = m.workspaceTopRow() + tabH
 
 	content := lipgloss.JoinVertical(lipgloss.Left, tabBar, "", visible)
 	styles := DefaultScrollbarStyles(m.styles)

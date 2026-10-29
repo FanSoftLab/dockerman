@@ -28,7 +28,7 @@ func (m *Model) renderVolumesSection() string {
 			tabRenders = append(tabRenders, m.styles.TabInactive.Render(t.String()))
 		}
 	}
-	tabBar := m.styles.TabBar.Width(wsWidth).Render(strings.Join(tabRenders, " "))
+	tabBar := m.filterPromptRow(m.styles.TabBar.Width(wsWidth).Render(strings.Join(tabRenders, " ")), wsWidth, m.getCurrentSectionListLength())
 
 	// Details keeps the entity list above the details block; Files is a full
 	// workspace tab that replaces the list entirely.
@@ -44,7 +44,12 @@ func (m *Model) renderVolumesSection() string {
 			}
 			volSel = indexOfInt(idxs, m.selectedIdx)
 		}
-		table := m.tableView.RenderVolumes(dispVols, volSel)
+		var table string
+		if len(dispVols) == 0 {
+			table = m.listEmptyMessage(domain.SectionVolumes, "volumes")
+		} else {
+			table = m.tableView.RenderVolumes(dispVols, volSel)
+		}
 		content = lipgloss.JoinVertical(lipgloss.Left, table, "", m.renderVolumeDetails(wsWidth))
 	case domain.VolumeTabFiles:
 		content = m.renderVolumeFiles(wsWidth, mainHeight)

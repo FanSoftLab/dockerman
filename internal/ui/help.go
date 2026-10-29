@@ -106,14 +106,17 @@ func (m *Model) helpContainers() string {
 		b.WriteString("  [o] Select    [m] Rename    [C] Commit    [w] Recreate\n")
 		b.WriteString("  [l] Limits    [y] Clone     [E] Export    [T] Connectivity  [D] Dockerfile\n")
 		b.WriteString("  [S] Sort col  [r] Sort dir  [/] Filter\n")
+		b.WriteString("  [PgUp/PgDn] Page  [Home/End or g/G] Top/Bottom  [ctrl+u/d] Half page\n")
 	case domain.TabLogs:
 		b.WriteString("LOGS\n")
+		b.WriteString("  [↑/↓ PgUp/PgDn Home/End] Scroll   [G] Bottom\n")
 		b.WriteString("  [f] Follow    [g] Goto line  [/] Search   [n]/[N] Next/Prev match\n")
 		b.WriteString("  [F] Filter    [p] Pause      [C] Clear    [d] Save log\n")
 		b.WriteString("  [J] JSON      [T] Timestamps [D] Dim non-match  [A] All containers\n")
 	case domain.TabTop:
 		b.WriteString("TOP (processes)\n")
 		b.WriteString("  [↑/↓] Select process   [x] Kill process   [o] Select container\n")
+		b.WriteString("  [PgUp/PgDn Home/End g/G] Page/Jump\n")
 	case domain.TabEnv:
 		b.WriteString("ENV\n")
 		b.WriteString("  [e] Env Manager   [h] Show/hide secrets   [s] Export .env   [o] Select\n")
@@ -123,7 +126,8 @@ func (m *Model) helpContainers() string {
 		b.WriteString("  [v] View   [e] Edit   [m] Move/Rename   [x] Delete   [D] Diff\n")
 	case domain.TabDiagnostics:
 		b.WriteString("CONTAINER DIAGNOSTICS\n")
-		b.WriteString("  [ctrl+r] Refresh sockets   [/] Search   [n]/[N] Jump   [f] Filter\n")
+		b.WriteString("  [↑/↓ PgUp/PgDn Home/End g/G] Sockets   [ctrl+u/d] Half page\n")
+		b.WriteString("  [ctrl+r] Refresh   [/] Search   [n]/[N] Jump   [f] Filter\n")
 		b.WriteString("  [s] State filter   [esc] Clear   [o] Select container\n")
 	}
 	return b.String()
@@ -133,9 +137,10 @@ func (m *Model) helpImages() string {
 	var b strings.Builder
 	b.WriteString("IMAGES — tabs: Details History Containers (Alt+1..3)\n\n")
 	b.WriteString("  [i] Inspect   [l] Layers    [u] Update   [t] Tag    [p] Pull\n")
-	b.WriteString("  [P] Push      [s] Save      [d] Remove   [Enter] Run\n")
-	b.WriteString("  [X] Dangling  [Z] Unused    [h] History tab  [c] Containers tab\n")
-	b.WriteString("  [S] Sort col  [r] Sort dir  [/] Filter   (Search via Ctrl+K palette)\n")
+	b.WriteString("  [P] Push      [s] Save      [d] Remove   [Enter] Run  [V] Run form\n")
+	b.WriteString("  [v] Vuln scan [X] Dangling  [Z] Unused   [h] History tab  [c] Containers tab\n")
+	b.WriteString("  [D] Details tab / Dockerfile   [F] Hub search  [S] Sort col  [r] Sort dir  [/] Filter\n")
+	b.WriteString("  [PgUp/PgDn] Page  [Home/End or g/G] Top/Bottom  [ctrl+u/d] Half page\n")
 	return b.String()
 }
 
@@ -151,6 +156,7 @@ func (m *Model) helpVolumes() string {
 		b.WriteString("  [c] Create  [d] Remove  [i] Inspect  [o] Orphans\n")
 		b.WriteString("  [B] Backup  [Z] Restore  [X] Export   [b] Browse files\n")
 		b.WriteString("  [S] Sort column  [r] Sort direction  [/] Filter\n")
+		b.WriteString("  [PgUp/PgDn] Page  [Home/End or g/G] Top/Bottom\n")
 	}
 	return b.String()
 }
@@ -213,8 +219,8 @@ func (m *Model) actionBarLines() (compact, full string) {
 		return m.containerActionBars()
 	case domain.SectionImages:
 		full = "Actions: [i] Inspect | [l] Layers | [u] Update | [t] Tag | [p] Pull | [P] Push\n" +
-			"         [s] Save | [d] Remove | [X] Dangling | [Z] Unused | [Enter] Run\n" +
-			"         Sort: [S] column | [r] direction | [/] filter   Search: Ctrl+K palette\n" +
+			"         [s] Save | [d] Remove | [X] Dangling | [Z] Unused | [Enter] Run | [v] Vuln scan\n" +
+			"         [F] Hub search | Sort: [S] column | [r] direction | [/] filter\n" +
 			"         Tabs: [D]/[alt+1] Details   [h]/[alt+2] History   [c]/[alt+3] Containers"
 		compact = "Actions: [p] Pull | [d] Remove | [i] Inspect | [S] Sort | [.] more"
 		return compact, full
@@ -273,7 +279,7 @@ func (m *Model) containerActionBars() (compact, full string) {
 		full = "Actions: [o] Select Container | [e] Env Manager | [h] Show/hide secrets | [s] Export .env"
 		compact = full
 	case domain.TabDiagnostics:
-		full = "Actions: [o] Select Container | [ctrl+r] Refresh | [↑/↓ PgUp/PgDn Home/End] Sockets | [/] Search\n" +
+		full = "Actions: [o] Select Container | [ctrl+r] Refresh | [↑/↓ PgUp/PgDn Home/End g/G] Sockets | [/] Search\n" +
 			"         [n/N] Jump | [f] Filter (state:listen port:5432 addr:172.17) | [s] State | [esc] Clear"
 		compact = "Actions: [ctrl+r] Refresh | [/] Search | [.] more"
 	default:

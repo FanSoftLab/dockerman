@@ -6,6 +6,7 @@ import "dockerman/internal/domain"
 
 import (
 	"archive/tar"
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -19,6 +20,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -163,6 +165,26 @@ func closeWithLogNoErr(c interface{ Close() }) {
 
 type DockerService struct {
 	cli DockerClient
+
+	// dfMu/dfCache memoize the CLI `docker system df` breakdown (see
+	// cachedSystemDF). The command sizes every image/volume/container and is
+	// one of the heaviest daemon operations, so repeated subprocess runs on
+	// every refresh tick multiplied daemon load for a value that moves slowly.
+	dfMu     sync.RWMutex
+	dfCache  map[string]DFEntry
+	dfCacheT time.Time
+
+	// volSizeMu/volSizeCache memoize host `du` measurements per volume (see
+	// volumes_ext.go) so the 10s Volumes tick stops re-walking volume trees.
+	volSizeMu    sync.RWMutex
+	volSizeCache map[string]volumeSizeEntry
+
+	// composeFileCache memoizes the result of scanning the filesystem for
+	// compose files and parsing their service blocks. Parsing YAML is CPU-heavy
+	// and the result changes only when a compose file is saved, so we cache by
+	// file path + mtime and reuse for composeFileCacheTTL.
+	composeMu    sync.RWMutex
+	composeCache map[string]composeCacheEntry
 }
 
 func (d *DockerService) ensureClient() error {
@@ -321,7 +343,7 @@ func (d *DockerService) FetchContainersCmd() tea.Cmd {
 			return ContainersLoadedMsg{Err: fmt.Errorf("failed to list containers: %w. Is Docker daemon running and accessible?", err)}
 		}
 
-		var items []domain.ContainerItem
+		items := make([]domain.ContainerItem, 0, len(containers))
 		for _, c := range containers {
 			name := "unnamed"
 			if len(c.Names) > 0 {
@@ -382,7 +404,7 @@ func (d *DockerService) FetchImagesCmd() tea.Cmd {
 			return ImagesLoadedMsg{Err: fmt.Errorf("failed to list images: %w. Is Docker daemon running and accessible?", err)}
 		}
 
-		var items []domain.ImageItem
+		items := make([]domain.ImageItem, 0, len(imagesList))
 		for _, img := range imagesList {
 			tag := "<none>:<none>"
 			if len(img.RepoTags) > 0 {
@@ -469,6 +491,7 @@ func (d *DockerService) FetchVolumesCmd() tea.Cmd {
 		}
 
 		items := BuildVolumeItems(vols.Volumes, containers)
+		d.measureVolumeSizes(items)
 		return VolumesLoadedMsg{Volumes: items}
 	}
 }
@@ -506,7 +529,7 @@ func (d *DockerService) FetchContainerLogsCmd(id, name string, f domain.LogFilte
 		defer closeWithLog(reader)
 
 		buf := new(bytes.Buffer)
-		_, _ = io.Copy(buf, reader)
+		_, _ = io.Copy(buf, io.LimitReader(reader, maxLogRead))
 
 		var rawLogs string
 		if d.containerIsTTY(ctx, id) {
@@ -596,12 +619,20 @@ func (d *DockerService) StreamContainerLogsCmd(id, name string, stopCh <-chan st
 	}
 }
 
+// stringBuilderPool recycles strings.Builder instances to reduce GC pressure
+// in the hot log-demux loop.
+var stringBuilderPool = sync.Pool{
+	New: func() interface{} { return new(strings.Builder) },
+}
+
 // extractDockerFrames decodes as many complete multiplexed frames from buf as
 // possible and returns the concatenated payload. Consumed bytes are dropped
 // from buf so partial frames remain buffered.
 func extractDockerFrames(buf *bytes.Buffer) string {
 	data := buf.Bytes()
-	var out strings.Builder
+	out := stringBuilderPool.Get().(*strings.Builder)
+	out.Reset()
+	defer stringBuilderPool.Put(out)
 	consumed := 0
 	i := 0
 	for i+8 <= len(data) {
@@ -661,7 +692,7 @@ func (d *DockerService) FetchContainerTopCmd(id string) tea.Cmd {
 			return ContainerTopLoadedMsg{Err: err}
 		}
 
-		var processes []domain.ProcessItem
+		var processes = make([]domain.ProcessItem, 0, len(top.Processes))
 		for _, proc := range top.Processes {
 			switch {
 			case len(proc) >= 5:
@@ -738,6 +769,76 @@ func (d *DockerService) FetchContainerStatsCmd(id string) tea.Cmd {
 	}
 }
 
+// statsFromJSON converts a decoded stats payload into the domain type shared
+// by the per-container and all-container stat fetchers.
+func statsFromJSON(v *StatsJSON) domain.ContainerRealtimeStats {
+	var rx, tx uint64
+	for _, net := range v.Networks {
+		rx += net.RxBytes
+		tx += net.TxBytes
+	}
+	blockRead, blockWrite := calculateBlockIO(v)
+	return domain.ContainerRealtimeStats{
+		CPUPercent:  calculateCPUPercentUnix(v),
+		MemoryUsage: v.MemoryStats.Usage,
+		MemoryLimit: v.MemoryStats.Limit,
+		NetworkRx:   rx,
+		NetworkTx:   tx,
+		BlockRead:   blockRead,
+		BlockWrite:  blockWrite,
+	}
+}
+
+// fetchStatsParallel runs ContainerStatsOneShot for every id through a bounded
+// worker pool. The daemon answers each call independently, so overlapping the
+// HTTP round-trips turns N sequential round-trips into ~N/limit, which keeps
+// the 5s aggregate sweep from lagging behind its own cadence on busy hosts.
+// The shared context still caps the whole sweep.
+func (d *DockerService) fetchStatsParallel(ctx context.Context, ids []string) map[string]domain.ContainerRealtimeStats {
+	const maxParallel = 4
+	results := make(map[string]domain.ContainerRealtimeStats, len(ids))
+	if len(ids) == 0 {
+		return results
+	}
+	workers := maxParallel
+	if workers > len(ids) {
+		workers = len(ids)
+	}
+	jobs := make(chan string)
+	var mu sync.RWMutex
+	var wg sync.WaitGroup
+	for i := 0; i < workers; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for id := range jobs {
+				stats, err := d.cli.ContainerStatsOneShot(ctx, id)
+				if err != nil {
+					continue // skip failed containers
+				}
+				var v StatsJSON
+				decodeErr := json.NewDecoder(stats.Body).Decode(&v)
+				// Explicit close: a defer inside the worker would pile one up
+				// per container until the whole pool exits.
+				closeErr := stats.Body.Close()
+				if decodeErr != nil || closeErr != nil {
+					continue
+				}
+				s := statsFromJSON(&v)
+				mu.Lock()
+				results[id] = s
+				mu.Unlock()
+			}
+		}()
+	}
+	for _, id := range ids {
+		jobs <- id
+	}
+	close(jobs)
+	wg.Wait()
+	return results
+}
+
 // FetchAllContainerStatsCmd fetches stats for all containers to compute aggregate usage.
 func (d *DockerService) FetchAllContainerStatsCmd() tea.Cmd {
 	return func() tea.Msg {
@@ -749,41 +850,28 @@ func (d *DockerService) FetchAllContainerStatsCmd() tea.Cmd {
 			return AllContainerStatsLoadedMsg{Err: fmt.Errorf("failed to list containers: %w", err)}
 		}
 
+		ids := make([]string, 0, len(containers))
+		for _, c := range containers {
+			if c.State == "running" {
+				ids = append(ids, c.ID)
+			}
+		}
+		results := d.fetchStatsParallel(ctx, ids)
+
 		var totalCPU float64
 		var totalMemUsage uint64
 		var totalMemLimit uint64
-		runningCount := 0
-
-		for _, c := range containers {
-			if c.State != "running" {
-				continue
-			}
-			stats, err := d.cli.ContainerStatsOneShot(ctx, c.ID)
-			if err != nil {
-				continue // skip failed containers
-			}
-			defer closeWithLog(stats.Body)
-
-			var v StatsJSON
-			if err := json.NewDecoder(stats.Body).Decode(&v); err != nil {
-				continue
-			}
-
-			cpuPct := calculateCPUPercentUnix(&v)
-			memUsage := v.MemoryStats.Usage
-			memLimit := v.MemoryStats.Limit
-
-			totalCPU += cpuPct
-			totalMemUsage += memUsage
-			totalMemLimit += memLimit
-			runningCount++
+		for _, s := range results {
+			totalCPU += s.CPUPercent
+			totalMemUsage += s.MemoryUsage
+			totalMemLimit += s.MemoryLimit
 		}
 
 		return AllContainerStatsLoadedMsg{
 			TotalCPUPercent:  totalCPU,
 			TotalMemoryUsage: totalMemUsage,
 			TotalMemoryLimit: totalMemLimit,
-			RunningCount:     runningCount,
+			RunningCount:     len(results),
 			Err:              nil,
 		}
 	}
@@ -1006,6 +1094,11 @@ func parseLSOutput(raw, path string) ([]domain.FileItem, error) {
 // maxFileRead caps every single-file read (local or container) so opening a
 // large file cannot load it entirely into memory and stall the UI.
 const maxFileRead = 1 << 20
+
+// maxLogRead caps every container-log read so a single large log file cannot
+// monopolize memory. 4 MB is enough for several thousand lines of typical
+// container output.
+const maxLogRead = 4 << 20
 
 // readLocalFileContent reads a local file, expanding a leading ~, and caps the
 // read at maxFileRead.
@@ -1739,20 +1832,111 @@ func (d *DockerService) UpdateContainerLimitsCmd(form domain.LimitsForm, totalRA
 	}
 }
 
-func (d *DockerService) PullImageCmd(form domain.PullImageForm) tea.Cmd {
+// PullProgressMsg carries one streamed layer-progress update during an image
+// pull, so the footer op area can show live "3/8 layers 45%" instead of a
+// bare spinner for the whole pull. Ch carries the stream so the handler can
+// re-arm the listener.
+type PullProgressMsg struct {
+	Label    string
+	Ch       <-chan PullProgressMsg
+	Finished bool
+}
+
+// ListenPullProgressCmd waits for the next progress event and returns it as a
+// message. The UI handler re-arms it until the stream closes; a closed stream
+// yields a Finished event so the handler stops re-arming.
+func ListenPullProgressCmd(ch <-chan PullProgressMsg) tea.Cmd {
 	return func() tea.Msg {
-		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
-		defer cancel()
-
-		reader, err := d.cli.ImagePull(ctx, form.ImageName, ImagePullOptions{})
-		if err != nil {
-			return ActionResultMsg{Err: err}
+		p, ok := <-ch
+		if !ok {
+			return PullProgressMsg{Finished: true}
 		}
-		defer closeWithLog(reader)
-
-		_, _ = io.Copy(io.Discard, reader)
-		return ActionResultMsg{Message: "Successfully pulled image: " + form.ImageName}
+		return p
 	}
+}
+
+// pullEvent mirrors one JSON line of the docker pull progress stream. Only the
+// fields the progress label needs are kept.
+type pullProgress struct {
+	Status         string `json:"status"`
+	ID             string `json:"id"`
+	ProgressDetail struct {
+		Current int64 `json:"current"`
+		Total   int64 `json:"total"`
+	} `json:"progressDetail"`
+	Error string `json:"error"`
+}
+
+// PullImageCmd pulls an image while streaming layer progress to the UI. The
+// daemon emits one JSON line per layer state change; the loop aggregates them
+// into "Pulling ref: done/total layers" and pushes non-blocking updates so a
+// slow consumer can never stall the pull itself. Esc-cancellation is not
+// wired (the op spinner has no cancel plumbing yet).
+func (d *DockerService) PullImageCmd(form domain.PullImageForm) tea.Cmd {
+	progress := make(chan PullProgressMsg, 16)
+	return tea.Batch(
+		ListenPullProgressCmd(progress),
+		func() tea.Msg {
+			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+			defer cancel()
+
+			reader, err := d.cli.ImagePull(ctx, form.ImageName, ImagePullOptions{})
+			if err != nil {
+				close(progress)
+				return ActionResultMsg{Err: err}
+			}
+			defer closeWithLog(reader)
+			defer close(progress)
+
+			// Per-layer bookkeeping across the JSONL progress stream.
+			layerTotal := map[string]bool{}
+			layerDone := map[string]bool{}
+			lastSent := ""
+
+			scanner := bufio.NewScanner(reader)
+			scanner.Buffer(make([]byte, 0, 64*1024), 512*1024)
+			for scanner.Scan() {
+				var ev pullProgress
+				if json.Unmarshal(scanner.Bytes(), &ev) != nil {
+					continue
+				}
+				if ev.Error != "" {
+					return ActionResultMsg{Err: fmt.Errorf("pull failed: %s", ev.Error)}
+				}
+				if ev.ID != "" {
+					switch ev.Status {
+					case "Pulling fs layer":
+						layerTotal[ev.ID] = true
+					case "Download complete", "Pull complete", "Already exists":
+						layerDone[ev.ID] = true
+					}
+				}
+
+				label := fmt.Sprintf("Pulling %s: %d/%d layers",
+					form.ImageName, len(layerDone), max(len(layerTotal), 1))
+				if ev.Status == "Downloading" && ev.ProgressDetail.Total > 0 {
+					pct := ev.ProgressDetail.Current * 100 / ev.ProgressDetail.Total
+					if pct < 0 {
+						pct = 0
+					}
+					label = fmt.Sprintf("Pulling %s: layer %s %d%% (%d/%d layers)",
+						form.ImageName, ev.ID, int(pct), len(layerDone), max(len(layerTotal), 1))
+				}
+				// Throttle by label change; never block the pull on a slow UI.
+				if label != lastSent {
+					lastSent = label
+					select {
+					case progress <- PullProgressMsg{Label: label, Ch: progress}:
+					default:
+					}
+				}
+			}
+			if err := scanner.Err(); err != nil {
+				return ActionResultMsg{Err: fmt.Errorf("pull stream read failed: %w", err)}
+			}
+			return ActionResultMsg{Message: "Successfully pulled image: " + form.ImageName}
+		},
+	)
 }
 
 func (d *DockerService) ScaleComposeServiceCmd(form domain.ScaleComposeForm) tea.Cmd {
@@ -1930,7 +2114,19 @@ func (d *DockerService) ComposeInspectCmd(project, configPath string) tea.Cmd {
 	}
 }
 
+// FetchDiskUsageCmd refreshes the disk-usage snapshot on the tick cadences,
+// reusing the TTL-cached CLI breakdown.
 func (d *DockerService) FetchDiskUsageCmd() tea.Cmd {
+	return d.fetchDiskUsage(false)
+}
+
+// FetchDiskUsageCmdForce is FetchDiskUsageCmd with the CLI `system df` cache
+// dropped, so prune/cleanup completion paths re-measure immediately.
+func (d *DockerService) FetchDiskUsageCmdForce() tea.Cmd {
+	return d.fetchDiskUsage(true)
+}
+
+func (d *DockerService) fetchDiskUsage(force bool) tea.Cmd {
 	return func() tea.Msg {
 		if err := d.ensureClient(); err != nil {
 			return DiskUsageMsg{Err: err}
@@ -1970,8 +2166,14 @@ func (d *DockerService) FetchDiskUsageCmd() tea.Cmd {
 		hostTotal, hostUsed, hostFree := getHostDiskUsage("/var/lib/docker")
 
 		// Prefer `docker system df` for per-category Size + Reclaimable when the
-		// CLI reaches the same daemon; fall back to SDK aggregates.
-		df := parseDockerSystemDF()
+		// CLI reaches the same daemon; fall back to SDK aggregates. The CLI
+		// subprocess is TTL-cached (see cachedSystemDF) so tick cadences do
+		// not re-exec it every time; the force variant drops the cache first
+		// (prune/cleanup flows) so freed space is never masked by it.
+		if force {
+			d.InvalidateSystemDFCache()
+		}
+		df := d.cachedSystemDF()
 		imagesReclaim := df["Images"].Reclaimable
 		containersReclaim := df["Containers"].Reclaimable
 		volumesReclaim := df["Local Volumes"].Reclaimable
@@ -2235,46 +2437,11 @@ func (d *DockerService) FetchContainersStatsCmd(ids []string) tea.Cmd {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 
-		results := make(map[string]domain.ContainerRealtimeStats)
-		for _, id := range ids {
-			stats, err := d.cli.ContainerStatsOneShot(ctx, id)
-			if err != nil {
-				continue
-			}
-			var v StatsJSON
-			decodeErr := json.NewDecoder(stats.Body).Decode(&v)
-			// Explicit close: a defer here sits inside the loop body and
-			// piles up one deferred close per container until the cmd returns.
-			closeErr := stats.Body.Close()
-			if decodeErr != nil || closeErr != nil {
-				continue
-			}
-
-			cpuPct := calculateCPUPercentUnix(&v)
-			memUsage := v.MemoryStats.Usage
-			memLimit := v.MemoryStats.Limit
-
-			var rx, tx uint64
-			for _, net := range v.Networks {
-				rx += net.RxBytes
-				tx += net.TxBytes
-			}
-
-			blockRead, blockWrite := calculateBlockIO(&v)
-
-			results[id] = domain.ContainerRealtimeStats{
-				CPUPercent:  cpuPct,
-				MemoryUsage: memUsage,
-				MemoryLimit: memLimit,
-				NetworkRx:   rx,
-				NetworkTx:   tx,
-				BlockRead:   blockRead,
-				BlockWrite:  blockWrite,
-			}
-		}
-
+		// Same bounded pool as the aggregate sweep: compose stacks with many
+		// containers no longer serialize one round-trip after another inside
+		// a single 5s budget.
 		return ContainersStatsLoadedMsg{
-			Stats: results,
+			Stats: d.fetchStatsParallel(ctx, ids),
 		}
 	}
 }

@@ -5,47 +5,11 @@ import (
 	"os"
 	"os/user"
 	"path/filepath"
-	"regexp"
 	"strings"
 	"time"
 
 	"dockerman/internal/domain"
 )
-
-var logTimeRe = regexp.MustCompile(`^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d+Z?)\s*(.*)$`)
-
-func colorizeLogLine(line string, styles Styles) string {
-	content := line
-
-	if matches := logTimeRe.FindStringSubmatch(line); len(matches) == 3 {
-		content = styles.LogTime.Render(matches[1]) + " " + matches[2]
-	}
-
-	upperContent := strings.ToUpper(content)
-	switch {
-	case strings.Contains(upperContent, "ERROR") || strings.Contains(upperContent, "ERR") || strings.Contains(upperContent, "FATAL"):
-		content = styles.LogError.Render(content)
-	case strings.Contains(upperContent, "WARN") || strings.Contains(upperContent, "WARNING"):
-		content = styles.LogWarn.Render(content)
-	case strings.Contains(upperContent, "INFO"):
-		content = styles.LogInfo.Render(content)
-	case strings.Contains(upperContent, "DEBUG") || strings.Contains(upperContent, "TRACE"):
-		content = styles.LogDebug.Render(content)
-	default:
-		content = styles.CleanText.Render(content)
-	}
-
-	return content
-}
-
-func colorizeLogLines(logs string, styles Styles) string {
-	lines := strings.Split(logs, "\n")
-	out := make([]string, len(lines))
-	for i, line := range lines {
-		out[i] = colorizeLogLine(line, styles)
-	}
-	return strings.Join(out, "\n")
-}
 
 func formatBytes(b int64) string {
 	const unit = 1024

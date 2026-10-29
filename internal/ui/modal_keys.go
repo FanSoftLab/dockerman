@@ -133,7 +133,7 @@ func (m *Model) handleModalKeys(msg tea.KeyMsg) tea.Cmd {
 	switch m.activeModal {
 	case domain.ModalConfirm:
 		switch key {
-		case "left", "h", "right", "l":
+		case "left", "h", "right", "l", "tab", "shift+tab":
 			if m.confirmData.ActiveButton == 0 {
 				m.confirmData.ActiveButton = 1
 			} else {
@@ -142,7 +142,13 @@ func (m *Model) handleModalKeys(msg tea.KeyMsg) tea.Cmd {
 		case "n":
 			m.confirmData.ActiveButton = 1
 			m.activeModal = domain.ModalNone
-		case "enter", "y":
+		case "y":
+			// Absolute confirm verb: works regardless of which button is
+			// focused, so Esc/←-then-Enter stays the safe cancel path.
+			m.activeModal = domain.ModalNone
+			return m.executeConfirmAction()
+		case "enter":
+			// Enter activates the focused button.
 			if m.confirmData.ActiveButton == 1 {
 				m.activeModal = domain.ModalNone
 				return nil
@@ -346,8 +352,7 @@ func (m *Model) handleModalKeys(msg tea.KeyMsg) tea.Cmd {
 				m.statusNotification = "No orphan volumes selected"
 				return nil
 			}
-			m.activeModal = domain.ModalConfirm
-			m.confirmData = domain.ConfirmModalData{
+			m.openConfirm(domain.ConfirmModalData{
 				Title:       "Remove Orphan Volumes",
 				Message:     fmt.Sprintf("Remove %d orphan volume(s)? This deletes their data permanently.", len(names)),
 				Action:      domain.ActionRemoveVolume,
@@ -358,7 +363,7 @@ func (m *Model) handleModalKeys(msg tea.KeyMsg) tea.Cmd {
 				ShowRisk:    true,
 				WhatFrees:   "Volumes that no container mounts, and all data inside them.",
 				WhatKeeps:   "Every volume still mounted by a container.",
-			}
+			})
 		}
 		return nil
 
@@ -433,8 +438,7 @@ func (m *Model) handleModalKeys(msg tea.KeyMsg) tea.Cmd {
 			if m.cleanupPolicySel >= 0 && m.cleanupPolicySel < len(m.cleanupPolicies) {
 				p := m.cleanupPolicies[m.cleanupPolicySel]
 				est := domain.EstimateCleanupBytes(m.diskUsage, p)
-				m.activeModal = domain.ModalConfirm
-				m.confirmData = domain.ConfirmModalData{
+				m.openConfirm(domain.ConfirmModalData{
 					Title:       "Run cleanup policy: " + p.Name,
 					Message:     fmt.Sprintf("Estimated reclaimable space: %s.\n\nThis will prune resources per the policy. This action cannot be undone.", humanBytes(est)),
 					Action:      domain.ActionRunCleanupPolicy,
@@ -445,7 +449,7 @@ func (m *Model) handleModalKeys(msg tea.KeyMsg) tea.Cmd {
 					ShowRisk:    true,
 					WhatFrees:   "Resources matched by the policy (est. " + humanBytes(est) + ").",
 					WhatKeeps:   "Everything else — nothing is removed without this confirm.",
-				}
+				})
 			}
 		}
 		return nil
@@ -585,7 +589,7 @@ func (m *Model) handleModalKeys(msg tea.KeyMsg) tea.Cmd {
 			lineEnd := m.getLineEnd(m.editEnvForm.EnvContent, m.editEnvForm.CursorPos)
 			m.editEnvForm.CursorPos = lineEnd
 		default:
-			if len([]rune(key)) == 1 {
+			if isTextInputMsg(msg) {
 				// Insert character at cursor position
 				content := []rune(m.editEnvForm.EnvContent)
 				if m.editEnvForm.CursorPos > len(content) {
@@ -610,7 +614,7 @@ func (m *Model) handleModalKeys(msg tea.KeyMsg) tea.Cmd {
 			if len(m.editFileForm.Content) > 0 {
 				m.editFileForm.Content = m.editFileForm.Content[:len(m.editFileForm.Content)-1]
 			}
-		} else if len([]rune(key)) == 1 {
+		} else if isTextInputMsg(msg) {
 			m.editFileForm.Content += key
 		}
 
@@ -622,7 +626,7 @@ func (m *Model) handleModalKeys(msg tea.KeyMsg) tea.Cmd {
 			if len(m.moveFileForm.NewName) > 0 {
 				m.moveFileForm.NewName = m.moveFileForm.NewName[:len(m.moveFileForm.NewName)-1]
 			}
-		} else if len([]rune(key)) == 1 {
+		} else if isTextInputMsg(msg) {
 			m.moveFileForm.NewName += key
 		}
 
@@ -636,7 +640,7 @@ func (m *Model) handleModalKeys(msg tea.KeyMsg) tea.Cmd {
 		case "backspace":
 			m.updateFormField(&m.limitsForm.CPUInput, &m.limitsForm.MemoryInput, nil, nil, nil, "", true)
 		default:
-			if len([]rune(key)) == 1 {
+			if isTextInputMsg(msg) {
 				m.updateFormField(&m.limitsForm.CPUInput, &m.limitsForm.MemoryInput, nil, nil, nil, key, false)
 			}
 		}
@@ -675,7 +679,7 @@ func (m *Model) handleModalKeys(msg tea.KeyMsg) tea.Cmd {
 		case "backspace":
 			m.updateFormField(&m.saveLogForm.Directory, &m.saveLogForm.FileName, nil, nil, nil, "", true)
 		default:
-			if len([]rune(key)) == 1 {
+			if isTextInputMsg(msg) {
 				m.updateFormField(&m.saveLogForm.Directory, &m.saveLogForm.FileName, nil, nil, nil, key, false)
 			}
 		}
@@ -692,7 +696,7 @@ func (m *Model) handleModalKeys(msg tea.KeyMsg) tea.Cmd {
 		case "backspace":
 			m.updateFormField(&m.pullImageForm.ImageName, nil, nil, nil, nil, "", true)
 		default:
-			if len([]rune(key)) == 1 {
+			if isTextInputMsg(msg) {
 				m.updateFormField(&m.pullImageForm.ImageName, nil, nil, nil, nil, key, false)
 			}
 		}
@@ -707,7 +711,7 @@ func (m *Model) handleModalKeys(msg tea.KeyMsg) tea.Cmd {
 		case "backspace":
 			m.updateFormField(&m.scaleComposeForm.ServiceName, &m.scaleComposeForm.Replicas, nil, nil, nil, "", true)
 		default:
-			if len([]rune(key)) == 1 {
+			if isTextInputMsg(msg) {
 				m.updateFormField(&m.scaleComposeForm.ServiceName, &m.scaleComposeForm.Replicas, nil, nil, nil, key, false)
 			}
 		}

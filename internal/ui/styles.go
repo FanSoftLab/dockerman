@@ -4,64 +4,68 @@ package ui
 
 import "github.com/charmbracelet/lipgloss"
 
-const (
+// The semantic palette adapts to the terminal's light/dark background so the
+// UI stays readable on both (T10). Each entry carries tuned pairs; the accent
+// hue stays recognizable in both modes, only the neutrals shift.
+
+var (
 	// Accent — the single accent color (soft violet). Reserved for focused/active
 	// chrome, the active tab, the primary CTA, and one key metric.
-	ColorActiveBorder = lipgloss.Color("#8B6DF0")
-	ColorAccent       = lipgloss.Color("#8B6DF0")
-	ColorDanger       = lipgloss.Color("#CC615E")
+	ColorActiveBorder = lipgloss.AdaptiveColor{Light: "#6C4FE0", Dark: "#8B6DF0"}
+	ColorAccent       = lipgloss.AdaptiveColor{Light: "#6C4FE0", Dark: "#8B6DF0"}
+	ColorDanger       = lipgloss.AdaptiveColor{Light: "#B3413E", Dark: "#CC615E"}
 
 	// Monochrome scale (grays) — canvas, text, hairline borders, subtle surfaces.
 	// Slightly warmer muted and deeper selected surface for better hierarchy.
-	ColorText             = lipgloss.Color("#E7E9F2")
-	ColorMuted            = lipgloss.Color("#8B91A3")
-	ColorFieldKey         = lipgloss.Color("#AEB4C7")
-	ColorFieldValue       = lipgloss.Color("#E7E9F2")
-	ColorBgDark           = lipgloss.Color("#0E0F14")
-	ColorBorder           = lipgloss.Color("#2A2E38")
-	ColorAccentSoft       = lipgloss.Color("#1F1A2E")
-	ColorSelectedBg       = lipgloss.Color("#252038")
+	ColorText       = lipgloss.AdaptiveColor{Light: "#26292F", Dark: "#E7E9F2"}
+	ColorMuted      = lipgloss.AdaptiveColor{Light: "#6A7080", Dark: "#8B91A3"}
+	ColorFieldKey   = lipgloss.AdaptiveColor{Light: "#4A5064", Dark: "#AEB4C7"}
+	ColorFieldValue = lipgloss.AdaptiveColor{Light: "#26292F", Dark: "#E7E9F2"}
+	ColorBgDark     = lipgloss.AdaptiveColor{Light: "#F5F6FA", Dark: "#0E0F14"}
+	ColorBorder     = lipgloss.AdaptiveColor{Light: "#C9CCD6", Dark: "#2A2E38"}
+	ColorAccentSoft = lipgloss.AdaptiveColor{Light: "#EDE9FB", Dark: "#1F1A2E"}
+	ColorSelectedBg = lipgloss.AdaptiveColor{Light: "#E4DEF7", Dark: "#252038"}
 	// Modal surface sits slightly above the canvas — elevated, not a heavy panel.
-	ColorModalBg          = lipgloss.Color("#161822")
-	ColorModalDangerBg    = lipgloss.Color("#1C1416")
-	ColorModalBorder      = lipgloss.Color("#3A3F52")
-	ColorButtonBg         = lipgloss.Color("#1A1C26")
-	ColorButtonActiveBg   = lipgloss.Color("#8B6DF0")
-	ColorButtonText       = lipgloss.Color("#C9CEDC")
-	ColorButtonActiveText = lipgloss.Color("#0E0B14")
-	ColorKeyChipBg        = lipgloss.Color("#1A1830")
-	ColorKeyChipFg        = lipgloss.Color("#B8A9F0")
-	ColorModalTitle       = lipgloss.Color("#D4CCF7")
-	ColorAlertBg          = lipgloss.Color("#2A1515")
+	ColorModalBg          = lipgloss.AdaptiveColor{Light: "#FFFFFF", Dark: "#161822"}
+	ColorModalDangerBg    = lipgloss.AdaptiveColor{Light: "#F8EFF0", Dark: "#1C1416"}
+	ColorModalBorder      = lipgloss.AdaptiveColor{Light: "#B7BDD0", Dark: "#3A3F52"}
+	ColorButtonBg         = lipgloss.AdaptiveColor{Light: "#EDEFF5", Dark: "#1A1C26"}
+	ColorButtonActiveBg   = lipgloss.AdaptiveColor{Light: "#6C4FE0", Dark: "#8B6DF0"}
+	ColorButtonText       = lipgloss.AdaptiveColor{Light: "#3A3F52", Dark: "#C9CEDC"}
+	ColorButtonActiveText = lipgloss.AdaptiveColor{Light: "#FFFFFF", Dark: "#0E0B14"}
+	ColorKeyChipBg        = lipgloss.AdaptiveColor{Light: "#EDE8FB", Dark: "#1A1830"}
+	ColorKeyChipFg        = lipgloss.AdaptiveColor{Light: "#5B45C9", Dark: "#B8A9F0"}
+	ColorModalTitle       = lipgloss.AdaptiveColor{Light: "#4C3FA0", Dark: "#D4CCF7"}
+	ColorAlertBg          = lipgloss.AdaptiveColor{Light: "#F6E3E3", Dark: "#2A1515"}
 	ColorAlertFg          = lipgloss.Color("#F0A0A0")
-	ColorProgressTrack    = lipgloss.Color("#2A2E38")
-	ColorProgressFill     = lipgloss.Color("#8B6DF0")
-	ColorDangerTitle      = lipgloss.Color("#F07178")
+	ColorProgressTrack    = lipgloss.AdaptiveColor{Light: "#C9CCD6", Dark: "#2A2E38"}
+	ColorProgressFill     = lipgloss.AdaptiveColor{Light: "#6C4FE0", Dark: "#8B6DF0"}
+	ColorDangerTitle      = lipgloss.AdaptiveColor{Light: "#B3414A", Dark: "#F07178"}
 
 	// Scrollbar — track almost invisible, thumb readable but not loud.
-	ColorScrollbarTrack = lipgloss.Color("#2A2E3A")
-	ColorScrollbarThumb = lipgloss.Color("#6B63A8")
+	ColorScrollbarTrack = lipgloss.AdaptiveColor{Light: "#DDDFE8", Dark: "#2A2E3A"}
+	ColorScrollbarThumb = lipgloss.AdaptiveColor{Light: "#8A83C4", Dark: "#6B63A8"}
 
 	// Semantic status colors — restrained and desaturated (functional, not decorative).
-	ColorRunning = lipgloss.Color("#4FAE86")
-	ColorStopped = lipgloss.Color("#CC615E")
-	ColorWarning = lipgloss.Color("#D6A241")
+	ColorRunning = lipgloss.AdaptiveColor{Light: "#2E8B66", Dark: "#4FAE86"}
+	ColorStopped = lipgloss.AdaptiveColor{Light: "#B3413E", Dark: "#CC615E"}
+	ColorWarning = lipgloss.AdaptiveColor{Light: "#A87B22", Dark: "#D6A241"}
 	ColorDir     = lipgloss.Color("#7E90B4")
 
 	// Log colors — default info/debug are muted gray, not color.
-	ColorLogTime  = lipgloss.Color("#6E7488")
-	ColorLogError = lipgloss.Color("#CC615E")
-	ColorLogWarn  = lipgloss.Color("#D6A241")
+	ColorLogTime  = lipgloss.AdaptiveColor{Light: "#7A8095", Dark: "#6E7488"}
+	ColorLogError = lipgloss.AdaptiveColor{Light: "#B3413E", Dark: "#CC615E"}
+	ColorLogWarn  = lipgloss.AdaptiveColor{Light: "#A5771F", Dark: "#D6A241"}
 	ColorLogInfo  = lipgloss.Color("#969CAE")
 	ColorLogDebug = lipgloss.Color("#6E7488")
 	// Line numbers: quieter than body text, slight surface so they read as gutter.
-	ColorLogGutterFg = lipgloss.Color("#4E5466")
-	ColorLogGutterBg = lipgloss.Color("#12131A")
+	ColorLogGutterFg  = lipgloss.Color("#4E5466")
+	ColorLogGutterBg  = lipgloss.Color("#12131A")
 	ColorLogGutterSep = lipgloss.Color("#2A2E3A")
-	ColorSearchBg = lipgloss.Color("#3A2F12")
-	ColorSearchFg = lipgloss.Color("#E6C982")
-	ColorCursorBg = lipgloss.Color("#22323F")
-	ColorCursorFg = lipgloss.Color("#A9D8E8")
+	ColorSearchBg     = lipgloss.Color("#3A2F12")
+	ColorSearchFg     = lipgloss.Color("#E6C982")
+	ColorCursorBg     = lipgloss.Color("#22323F")
+	ColorCursorFg     = lipgloss.Color("#A9D8E8")
 )
 
 type Styles struct {

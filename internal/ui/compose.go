@@ -39,7 +39,7 @@ func (m *Model) renderComposeSection() string {
 			tabRenders = append(tabRenders, m.styles.TabInactive.Render(t.String()))
 		}
 	}
-	tabBar := m.styles.TabBar.Width(wsWidth).Render(strings.Join(tabRenders, " "))
+	tabBar := m.filterPromptRow(m.styles.TabBar.Width(wsWidth).Render(strings.Join(tabRenders, " ")), wsWidth, m.getCurrentSectionListLength())
 
 	dispCompose := m.compose
 	composeSel := m.selectedIdx
@@ -61,7 +61,12 @@ func (m *Model) renderComposeSection() string {
 		)
 	} else {
 		// Details / Logs: full stack table + detail content under it.
-		table := m.tableView.RenderCompose(dispCompose, composeSel)
+		var table string
+		if len(dispCompose) == 0 {
+			table = m.listEmptyMessage(domain.SectionCompose, "stacks")
+		} else {
+			table = m.tableView.RenderCompose(dispCompose, composeSel)
+		}
 		body = lipgloss.JoinVertical(lipgloss.Left, table, "", m.renderComposeTabBody(wsWidth, mainHeight))
 	}
 
@@ -440,7 +445,7 @@ func (m *Model) openSelectedComposeConfig() tea.Cmd {
 	path := paths[m.composeConfigSel]
 	data, err := os.ReadFile(path)
 	if err != nil {
-		m.statusNotification = "Failed to read " + path + ": " + err.Error()
+		m.notifyError("Failed to read " + path + ": " + err.Error())
 		return nil
 	}
 	content := string(data)
@@ -486,7 +491,11 @@ func (m *Model) renderComposeLogs(wsWidth, mainHeight int) string {
 
 	// Render log lines with gutter and colors (width-aware wrapping).
 	content := m.renderComposeLogLines()
-	vp.SetContent(content)
+	if m.composeLogsContent != content || m.composeLogsWidth != logW {
+		vp.SetContent(content)
+		m.composeLogsContent = content
+		m.composeLogsWidth = logW
+	}
 	if m.composeLogFollow {
 		vp.GotoBottom()
 	} else {
@@ -1562,6 +1571,7 @@ func (m *Model) refreshComposeLogView() {
 	}
 	m.composeLogView = view
 	m.composeLogViewDim = dim
+	m.composeLogViewGen++
 	m.composeLogFilter.RatePerSec = docker.ComputeLogRate(m.composeLogLines)
 	if m.composeLogCursorLine >= len(m.composeLogView) {
 		m.composeLogCursorLine = len(m.composeLogView) - 1
@@ -1571,7 +1581,58 @@ func (m *Model) refreshComposeLogView() {
 	}
 }
 
-// renderComposeLogLines renders the gutter + colorized log lines for compose logs.
+// composeLogPlainRow renders one logical line as wrapped plain rows (gutter +
+// text, no colorization): row 0 carries the timestamp gutter, continuation
+// rows carry a blank gutter. The rows are cached per projection + width so
+// scrolling re-wraps nothing.
+func (m *Model) composeLogPlainRow(i int, textW int) []string {
+	line := m.composeLogView[i]
+	var gutter, text string
+	if matches := composeLogTimeRe.FindStringSubmatch(line); len(matches) == 3 {
+		gutter = fmt.Sprintf("%*s", gutterW, matches[1])
+		text = matches[2]
+	} else {
+		gutter = strings.Repeat(" ", gutterW)
+		text = line
+	}
+	wrapped := m.wrapLogLine(text, textW)
+	rows := make([]string, len(wrapped))
+	for j, w := range wrapped {
+		prefix := gutter
+		if j > 0 {
+			prefix = strings.Repeat(" ", gutterW)
+		}
+		rows[j] = prefix + " " + w
+	}
+	return rows
+}
+
+// ensureComposeLogPlainRows rebuilds the wrapped plain rows whenever the
+// compose log projection or the pane width changes. The cursor and search
+// highlights are applied on top at render time, so scrolling a long buffer
+// re-styles only the single cursor line instead of the whole buffer.
+func (m *Model) ensureComposeLogPlainRows(vw int) {
+	textW := vw - gutterW - 2
+	if textW < 20 {
+		textW = 20
+	}
+	if len(m.composeLogPlainRows) == len(m.composeLogView) &&
+		m.composeLogPlainK.gen == m.composeLogViewGen &&
+		m.composeLogPlainK.vw == vw {
+		return
+	}
+	rows := make([][]string, len(m.composeLogView))
+	for i := range m.composeLogView {
+		rows[i] = m.composeLogPlainRow(i, textW)
+	}
+	m.composeLogPlainRows = rows
+	m.composeLogPlainK.gen = m.composeLogViewGen
+	m.composeLogPlainK.vw = vw
+}
+
+// renderComposeLogLines renders the gutter + text for compose logs. Per-line
+// coloring is deliberately omitted (it cost a regexp + lipgloss render per
+// line on every frame); only the cursor and search-hit rows are highlighted.
 func (m *Model) renderComposeLogLines() string {
 	if len(m.composeLogView) == 0 {
 		return ""
@@ -1580,64 +1641,35 @@ func (m *Model) renderComposeLogLines() string {
 	if vw <= 0 {
 		vw = 80
 	}
-	gutterW := 6
-	textW := vw - gutterW - 2
-	if textW < 20 {
-		textW = 20
+	m.ensureComposeLogPlainRows(vw)
+	matched := make(map[int]bool)
+	if m.composeLogSearchQuery != "" {
+		for _, mi := range m.composeLogSearchMatches {
+			matched[mi] = true
+		}
 	}
-
-	var lines []string
-	for i, line := range m.composeLogView {
-		isDim := false
-		if i < len(m.composeLogViewDim) {
-			isDim = m.composeLogViewDim[i]
-		}
-		isCursor := i == m.composeLogCursorLine
-		isMatch := false
-		if m.composeLogSearchQuery != "" {
-			for _, mi := range m.composeLogSearchMatches {
-				if mi == i {
-					isMatch = true
-					break
-				}
+	var out []string
+	for i := range m.composeLogView {
+		rows := m.composeLogPlainRows[i]
+		if i == m.composeLogCursorLine || matched[i] {
+			style := m.styles.LogCursor
+			if matched[i] {
+				style = m.styles.LogSearchHit
 			}
-		}
-
-		// Parse timestamp and message
-		var gutter, text string
-		if matches := composeLogTimeRe.FindStringSubmatch(line); len(matches) == 3 {
-			gutter = m.styles.LogTime.Render(fmt.Sprintf("%*s", gutterW, matches[1]))
-			text = matches[2]
-		} else {
-			gutter = m.styles.LogGutter.Render(strings.Repeat(" ", gutterW))
-			text = line
-		}
-
-		// Wrap long lines
-		wrapped := m.wrapLogLine(text, textW)
-		for j, w := range wrapped {
-			var style lipgloss.Style
-			if j == 0 {
-				if isMatch {
-					style = m.styles.LogSearchHit
-				} else if isDim {
-					style = m.styles.MutedText
-				} else if isCursor {
-					style = m.styles.LogCursor
+			styled := make([]string, len(rows))
+			for j, r := range rows {
+				if j == 0 {
+					styled[j] = style.Render(r)
 				} else {
-					style = m.styles.CleanText
+					styled[j] = r
 				}
-			} else {
-				style = m.styles.MutedText
 			}
-			prefix := gutter
-			if j > 0 {
-				prefix = m.styles.LogGutter.Render(strings.Repeat(" ", gutterW))
-			}
-			lines = append(lines, prefix+" "+style.Render(w))
+			out = append(out, styled...)
+		} else {
+			out = append(out, rows...)
 		}
 	}
-	return strings.Join(lines, "\n")
+	return strings.Join(out, "\n")
 }
 
 // composeLogFilterSummary renders the active advanced-log controls for the status line.
@@ -1717,8 +1749,10 @@ func (m *Model) handleComposeLogKeys(msg tea.KeyMsg) (tea.Cmd, bool) {
 				m.composeLogGotoInput = m.composeLogGotoInput[:len(m.composeLogGotoInput)-1]
 			}
 		default:
-			if len(msg.Runes) == 1 && msg.Runes[0] >= '0' && msg.Runes[0] <= '9' {
-				m.composeLogGotoInput += string(msg.Runes[0])
+			for _, r := range msg.Runes {
+				if r >= '0' && r <= '9' {
+					m.composeLogGotoInput += string(r)
+				}
 			}
 		}
 		return nil, true
@@ -1739,8 +1773,10 @@ func (m *Model) handleComposeLogKeys(msg tea.KeyMsg) (tea.Cmd, bool) {
 				m.composeLogSearchInput = m.composeLogSearchInput[:len(m.composeLogSearchInput)-1]
 			}
 		default:
-			if len(msg.Runes) == 1 && msg.Runes[0] >= 32 && msg.Runes[0] != 127 {
-				m.composeLogSearchInput += string(msg.Runes[0])
+			for _, r := range msg.Runes {
+				if r >= 32 && r != 127 {
+					m.composeLogSearchInput += string(r)
+				}
 			}
 		}
 		return nil, true
@@ -1884,6 +1920,8 @@ func (m *Model) setComposeLogsContent() {
 	m.refreshComposeLogView()
 	content := m.renderComposeLogLines()
 	m.composeInspectViewport.SetContent(content)
+	m.composeLogsContent = content
+	m.composeLogsWidth = m.composeInspectViewport.Width
 	if m.composeLogFollow {
 		m.composeInspectViewport.GotoBottom()
 	}

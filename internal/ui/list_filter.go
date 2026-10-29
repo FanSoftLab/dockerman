@@ -11,9 +11,12 @@
 package ui
 
 import (
+	"fmt"
+
 	"dockerman/internal/domain"
 
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/lipgloss"
 )
 
 // listFilterState returns pointers to the per-section filter query/active
@@ -113,6 +116,24 @@ func (m *Model) clearListFilterQuery() {
 	}
 	*q = ""
 	m.ensureFilterSelectionVisible()
+}
+
+// filterPromptRow renders the tab bar with a right-aligned inline quick-find
+// prompt: "/query▌  (12/87)". While the capture is open the query and its live
+// match count sit directly above the list — previously the query was visible
+// only as a footer chip with no indication of how many rows matched.
+// full is the unfiltered list length; pass 0 when the section has no list.
+func (m *Model) filterPromptRow(bar string, wsWidth, full int) string {
+	q, active := m.listFilterState()
+	if active == nil || !*active {
+		return bar
+	}
+	matches := full
+	if idxs := m.currentListFilterIndices(); idxs != nil {
+		matches = len(idxs)
+	}
+	prompt := m.styles.KeyChip.Render(fmt.Sprintf("/%s▌  %d/%d", *q, matches, full))
+	return lipgloss.JoinHorizontal(lipgloss.Center, bar, "  ", prompt)
 }
 
 // currentListFilterIndices returns the matched full-list indices for the

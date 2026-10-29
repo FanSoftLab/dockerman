@@ -28,12 +28,20 @@ type NavigationState struct {
 	lastClickX          int
 	lastClickY          int
 	lastClickPane       domain.FocusArea
+
+	// listEverLoaded/listErrs record, per section, whether the first list
+	// fetch completed and what the last load error was, so empty tables can
+	// tell "loading" from "genuinely empty" from "daemon unreachable" instead
+	// of showing a static "No X found." in all three.
+	listEverLoaded map[domain.Section]bool
+	listErr        map[domain.Section]string
 }
 
 // ContainerState holds the container list and the detail/process/stats of the
 // currently focused container, plus the per-container history ring.
 type ContainerState struct {
 	containers           []domain.ContainerItem
+	containerIndex       map[string]int
 	containerDetail      domain.ContainerDetail
 	containerDetailID    string
 	activeStats          domain.ContainerRealtimeStats
@@ -148,6 +156,20 @@ type ComposeState struct {
 	composeLogCursorLine    int
 	composeLogFilter        domain.LogFilterState
 
+	// composeLogViewGen bumps when the compose log projection is rebuilt;
+	// composeLogPlainRows caches the wrapped plain rows per logical line so
+	// scrolling re-styles only the cursor line. composeLogsContent/Width
+	// guard the viewport re-wrap (SetContent) so it only runs when the buffer
+	// or the pane width actually changed.
+	composeLogViewGen   int
+	composeLogPlainRows [][]string
+	composeLogPlainK    struct {
+		gen int
+		vw  int
+	}
+	composeLogsContent string
+	composeLogsWidth   int
+
 	// Selection indices for tab tables
 	composeContainerSelIdx int // for Containers tab
 	composeImageSelIdx     int // for Images tab
@@ -191,7 +213,37 @@ type LogState struct {
 	logViewDim         []bool
 	logAllMode         bool
 	logFilterForm      domain.LogFilterForm
+
+	// logViewGen bumps whenever the styled projection (logView/logViewDim)
+	// or the search-match set is rebuilt, so the rendered-log cache can key
+	// on it. logRenderCache memoizes the styled view so View() stops
+	// re-styling the whole buffer (up to logBufferCap lines) on every frame.
+	logViewGen      int
+	logRenderCache  string
+	logRenderCacheK logRenderKey
+	logSetWidth     int
+
+	// logRowsCache memoizes the styled rendering of each logical log line
+	// (gutter + plain text), WITHOUT the moving cursor highlight. Scrolling a
+	// long buffer re-styles only the single cursor row and reuses the rest, so
+	// a 5000-line log does not re-run lipgloss per line on every arrow press.
+	logRowsCache  []string
+	logRowsCacheK int // logViewGen the cache was built for
+
+	// logRowCache memoizes the cumulative wrapped-row table used by
+	// gotoLogLine/nextLogSearch jumps (see logRowOffsets).
+	logRowCache  []int
+	logRowCacheK struct {
+		gen int
+		vw  int
+	}
+
+	// logTruncatedLines counts log lines dropped from the head of the capped
+	// buffer, so the log status can show "head 5000/N".
+	logTruncatedLines int64
 }
+
+// FileMgrState holds the two-pane file manager state.
 
 // FileMgrState holds the two-pane file manager state.
 type FileMgrState struct {
@@ -241,6 +293,10 @@ type ModalState struct {
 	// actionBarExpanded shows the full action bar instead of the compact
 	// primary-keys row. Toggled with '.' while the workspace has focus.
 	actionBarExpanded bool
+	// contextMenuCache memoizes the styled + width-padded action-hints bar
+	// (see workspaceContextMenuView).
+	contextMenuCache  string
+	contextMenuCacheK contextMenuCacheKey
 	// Pending view operation type for Dockerfile/Compose file
 	pendingViewOp    string // "dockerfile" or "compose"
 	runForm          domain.RunContainerForm
@@ -268,10 +324,19 @@ type ModalState struct {
 // SystemState holds host/Docker aggregates, alerts, cleanup policies, system
 // section scroll state and the shared diagnostic report.
 type SystemState struct {
-	systemStats         domain.SystemStats
-	counts              domain.SidebarCounts
-	diskUsage           domain.DiskUsageInfo
-	statusNotification  string
+	systemStats        domain.SystemStats
+	counts             domain.SidebarCounts
+	diskUsage          domain.DiskUsageInfo
+	statusNotification string
+	statusLevel        domain.ToastLevel
+	// bellPending rings the terminal bell once in the next rendered frame
+	// after an error notification (bubbletea v1 has no tea.Bell command).
+	bellPending bool
+	// keybinds holds the user-remapped global bindings (prefs.json
+	// "keybinds"); keyAliases is the derived physical→canonical table used by
+	// the key dispatch (see keybinds.go).
+	keybinds            domain.Keybinds
+	keyAliases          map[string]string
 	thresholds          domain.ThresholdsConfig
 	cleanupPolicies     []domain.CleanupPolicy
 	dockerfilePath      string

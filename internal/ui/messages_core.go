@@ -31,7 +31,7 @@ func (m *Model) handleCoreMessages(msg tea.Msg) (stop bool, cmds []tea.Cmd) {
 
 	case docker.DiagnosticReportMsg:
 		if msg.Err != nil {
-			m.statusNotification = "Report failed: " + msg.Err.Error()
+			m.notifyError("Report failed: " + msg.Err.Error())
 		} else {
 			m.diagnosticReport = msg.Report
 			m.statusNotification = "Diagnostic report ready — [i] to view, [s] inside to save"
@@ -39,7 +39,7 @@ func (m *Model) handleCoreMessages(msg tea.Msg) (stop bool, cmds []tea.Cmd) {
 
 	case docker.ConnectivityMsg:
 		if msg.Err != nil {
-			m.statusNotification = "Connectivity failed: " + msg.Err.Error()
+			m.notifyError("Connectivity failed: " + msg.Err.Error())
 		} else {
 			m.connectivityResults = msg.Results
 			m.connectivityNetwork = msg.Network
@@ -51,6 +51,16 @@ func (m *Model) handleCoreMessages(msg tea.Msg) (stop bool, cmds []tea.Cmd) {
 		// Continue sequential copy
 		return true, []tea.Cmd{m.executeNextCopy(msg.Index)}
 
+	case docker.PullProgressMsg:
+		// Layer-progress stream from an image pull: surface the label in the
+		// footer op area and keep listening until the stream closes.
+		if msg.Label != "" && m.opRunning {
+			m.opLabel = msg.Label
+		}
+		if !msg.Finished && msg.Ch != nil {
+			cmds = append(cmds, docker.ListenPullProgressCmd(msg.Ch))
+		}
+
 	case docker.ActionResultMsg:
 		// Handle Dockerfile/Compose file view operations
 		if m.pendingViewOp != "" {
@@ -60,7 +70,7 @@ func (m *Model) handleCoreMessages(msg tea.Msg) (stop bool, cmds []tea.Cmd) {
 			m.opTotal = 0
 			m.opDone = 0
 			if msg.Err != nil {
-				m.statusNotification = "Fetch failed: " + msg.Err.Error()
+				m.notifyError("Fetch failed: " + msg.Err.Error())
 			} else {
 				// Display in inspect modal with save hint
 				m.inspectTitle = "Dockerfile"
@@ -82,12 +92,12 @@ func (m *Model) handleCoreMessages(msg tea.Msg) (stop bool, cmds []tea.Cmd) {
 			m.opDone++
 			if m.opDone < m.opTotal {
 				if msg.Err != nil {
-					m.statusNotification = "Step failed: " + msg.Err.Error()
+					m.notifyError("Step failed: " + msg.Err.Error())
 				} else {
 					m.statusNotification = msg.Message
 				}
 				// Refresh disk between cleanup steps so Storage numbers move.
-				cmds = append(cmds, m.dockerService.FetchDiskUsageCmd())
+				cmds = append(cmds, m.dockerService.FetchDiskUsageCmdForce())
 				return true, cmds
 			}
 		}
@@ -97,9 +107,11 @@ func (m *Model) handleCoreMessages(msg tea.Msg) (stop bool, cmds []tea.Cmd) {
 		m.opTotal = 0
 		m.opDone = 0
 		if msg.Err != nil {
-			m.statusNotification = "Action failed: " + msg.Err.Error()
+			m.notifyError("Action failed: " + msg.Err.Error())
 		} else {
-			m.statusNotification = msg.Message
+			// Operation results were previously footer-only and easy to miss;
+			// surface them as an informational toast too.
+			m.notifyInfo(msg.Message)
 		}
 		// Refresh resource lists + disk after prune/cleanup so sidebar counts
 		// and Storage stay current. Avoid firing FetchAllContainerStatsCmd
@@ -110,7 +122,7 @@ func (m *Model) handleCoreMessages(msg tea.Msg) (stop bool, cmds []tea.Cmd) {
 		cmds = append(cmds, m.dockerService.FetchImagesCmd())
 		cmds = append(cmds, m.dockerService.FetchVolumesCmd())
 		cmds = append(cmds, m.dockerService.FetchNetworksCmd())
-		cmds = append(cmds, m.dockerService.FetchDiskUsageCmd())
+		cmds = append(cmds, m.dockerService.FetchDiskUsageCmdForce())
 		// Disk accounting (esp. Build Cache) lags prune by 1–2s; second pass
 		// also pulls system stats + container stats once the daemon is quiet.
 		cmds = append(cmds, tea.Tick(2*time.Second, func(t time.Time) tea.Msg {
@@ -128,7 +140,10 @@ func (m *Model) handleCoreMessages(msg tea.Msg) (stop bool, cmds []tea.Cmd) {
 				}
 			}
 		}
-		return true, cmds
+		// Do not short-circuit Update: a plain action result must still let the
+		// rest of the pipeline run (alerts, counts), per the footer regression
+		// test's contract.
+		return false, cmds
 
 	// ---- Phase 1 message handlers ----
 
@@ -140,7 +155,7 @@ func (m *Model) handleCoreMessages(msg tea.Msg) (stop bool, cmds []tea.Cmd) {
 			m.inspectViewport.GotoTop()
 			m.activeModal = domain.ModalInspect
 		} else {
-			m.statusNotification = "Swarm inspect failed: " + msg.Err.Error()
+			m.notifyError("Swarm inspect failed: " + msg.Err.Error())
 		}
 
 	case docker.ContextSwitchMsg:
@@ -148,7 +163,7 @@ func (m *Model) handleCoreMessages(msg tea.Msg) (stop bool, cmds []tea.Cmd) {
 			m.statusNotification = "Switched to context " + msg.Name + "; refreshing data..."
 			cmds = append(cmds, m.refreshAllData()...)
 		} else {
-			m.statusNotification = "Context switch failed: " + msg.Err.Error()
+			m.notifyError("Context switch failed: " + msg.Err.Error())
 		}
 
 	case docker.DockerContextsMsg:
@@ -158,12 +173,12 @@ func (m *Model) handleCoreMessages(msg tea.Msg) (stop bool, cmds []tea.Cmd) {
 				m.activeModal = domain.ModalContexts
 			}
 		} else {
-			m.statusNotification = "Contexts failed: " + msg.Err.Error()
+			m.notifyError("Contexts failed: " + msg.Err.Error())
 		}
 
 	case docker.InspectLoadedMsg:
 		if msg.Err != nil {
-			m.statusNotification = "Inspect failed: " + msg.Err.Error()
+			m.notifyError("Inspect failed: " + msg.Err.Error())
 			break
 		}
 		switch msg.Kind {
@@ -186,8 +201,10 @@ func (m *Model) handleCoreMessages(msg tea.Msg) (stop bool, cmds []tea.Cmd) {
 
 	case docker.ComposeStacksLoadedMsg:
 		if msg.Err != nil {
-			m.statusNotification = "Error loading compose stacks: " + msg.Err.Error()
+			m.markListError(domain.SectionCompose, msg.Err.Error())
+			m.notifyError("Error loading compose stacks: " + msg.Err.Error())
 		} else {
+			m.markListLoaded(domain.SectionCompose)
 			m.compose = msg.Stacks
 			m.applySort(domain.SectionCompose)
 			// selectedIdx is shared; only clamp/restore when on Compose so a
@@ -202,8 +219,10 @@ func (m *Model) handleCoreMessages(msg tea.Msg) (stop bool, cmds []tea.Cmd) {
 
 	case docker.VolumesLoadedMsg:
 		if msg.Err != nil {
-			m.statusNotification = "Error loading volumes: " + msg.Err.Error()
+			m.markListError(domain.SectionVolumes, msg.Err.Error())
+			m.notifyError("Error loading volumes: " + msg.Err.Error())
 		} else {
+			m.markListLoaded(domain.SectionVolumes)
 			m.volumes = msg.Volumes
 			m.applySort(domain.SectionVolumes)
 			// Only touch selectedIdx when the user is on Volumes. Diagnostics
@@ -230,8 +249,10 @@ func (m *Model) handleCoreMessages(msg tea.Msg) (stop bool, cmds []tea.Cmd) {
 
 	case docker.NetworksLoadedMsg:
 		if msg.Err != nil {
-			m.statusNotification = "Error loading networks: " + msg.Err.Error()
+			m.markListError(domain.SectionNetworks, msg.Err.Error())
+			m.notifyError("Error loading networks: " + msg.Err.Error())
 		} else {
+			m.markListLoaded(domain.SectionNetworks)
 			m.networks = msg.Networks
 			m.applySort(domain.SectionNetworks)
 			if m.currentSection == domain.SectionNetworks {
@@ -243,8 +264,10 @@ func (m *Model) handleCoreMessages(msg tea.Msg) (stop bool, cmds []tea.Cmd) {
 
 	case docker.ImagesLoadedMsg:
 		if msg.Err != nil {
-			m.statusNotification = "Error loading images: " + msg.Err.Error()
+			m.markListError(domain.SectionImages, msg.Err.Error())
+			m.notifyError("Error loading images: " + msg.Err.Error())
 		} else {
+			m.markListLoaded(domain.SectionImages)
 			m.images = msg.Images
 			m.applySort(domain.SectionImages)
 			if m.currentSection == domain.SectionImages {
@@ -258,7 +281,7 @@ func (m *Model) handleCoreMessages(msg tea.Msg) (stop bool, cmds []tea.Cmd) {
 	case docker.DiskUsageMsg:
 		if msg.Err != nil {
 			if m.statusNotification == "" {
-				m.statusNotification = "Disk usage refresh failed: " + msg.Err.Error()
+				m.notifyError("Disk usage refresh failed: " + msg.Err.Error())
 			}
 		} else {
 			m.diskUsage = msg.DiskUsage

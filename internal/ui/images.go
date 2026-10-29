@@ -30,7 +30,7 @@ func (m *Model) renderImagesSection() string {
 			tabRenders = append(tabRenders, m.styles.TabInactive.Render(t.String()))
 		}
 	}
-	tabBar := m.styles.TabBar.Width(wsWidth).Render(strings.Join(tabRenders, " "))
+	tabBar := m.filterPromptRow(m.styles.TabBar.Width(wsWidth).Render(strings.Join(tabRenders, " ")), wsWidth, m.getCurrentSectionListLength())
 
 	// Details keeps the entity list above the details block; the other tabs
 	// are full workspaces that replace the list entirely.
@@ -46,7 +46,12 @@ func (m *Model) renderImagesSection() string {
 			}
 			imgSel = indexOfInt(idxs, m.selectedIdx)
 		}
-		table := m.tableView.RenderImages(dispImages, imgSel)
+		var table string
+		if len(dispImages) == 0 {
+			table = m.listEmptyMessage(domain.SectionImages, "images")
+		} else {
+			table = m.tableView.RenderImages(dispImages, imgSel)
+		}
 		content = lipgloss.JoinVertical(lipgloss.Left, table, "", m.renderImageDetails(wsWidth))
 	case domain.ImageTabHistory:
 		content = m.renderImageHistory(wsWidth)

@@ -46,6 +46,12 @@ type TickMsg time.Time
 // from the 3s stats heartbeat, to avoid hammering the Docker API.
 type ListTickMsg time.Time
 
+// AllStatsTickMsg drives the 5s aggregate container-stats sweep. It is a
+// distinct message so the TickMsg handler can apply the same modal/section
+// guards to it as to the 3s heartbeat (a stats storm while a modal is open
+// made the UI feel frozen; see messages_core.go).
+type AllStatsTickMsg time.Time
+
 // ScheduledCleanupTickMsg fires on a long interval to run policies whose
 // Scheduled flag is enabled (after explicit enable).
 type ScheduledCleanupTickMsg time.Time
@@ -240,6 +246,7 @@ func (m *Model) loadPrefs() {
 		Thresholds  domain.ThresholdsConfig `json:"thresholds"`
 		Policies    []domain.CleanupPolicy  `json:"cleanupPolicies"`
 		SplitDetail bool                    `json:"splitDetail"`
+		Keybinds    domain.Keybinds         `json:"keybinds"`
 	}
 	if err := json.Unmarshal(data, &p); err != nil {
 		return
@@ -261,6 +268,10 @@ func (m *Model) loadPrefs() {
 		m.cleanupPolicies = p.Policies
 	}
 	m.splitDetail = p.SplitDetail
+	if len(p.Keybinds) > 0 {
+		m.keybinds = p.Keybinds
+		m.rebuildKeyAliases()
+	}
 }
 
 // savePrefs persists the current sort preferences and active section.
@@ -275,7 +286,8 @@ func (m *Model) savePrefs() {
 		Thresholds  domain.ThresholdsConfig `json:"thresholds"`
 		Policies    []domain.CleanupPolicy  `json:"cleanupPolicies"`
 		SplitDetail bool                    `json:"splitDetail"`
-	}{Sort: m.sortPrefs, SectionName: m.currentSection.String(), Thresholds: m.thresholds, Policies: m.cleanupPolicies, SplitDetail: m.splitDetail}
+		Keybinds    domain.Keybinds         `json:"keybinds"`
+	}{Sort: m.sortPrefs, SectionName: m.currentSection.String(), Thresholds: m.thresholds, Policies: m.cleanupPolicies, SplitDetail: m.splitDetail, Keybinds: m.keybinds}
 	data, err := json.MarshalIndent(p, "", "  ")
 	if err != nil {
 		return
@@ -393,7 +405,7 @@ func (m *Model) tickEvery() tea.Cmd {
 			return TickMsg(t)
 		}),
 		tea.Every(5*time.Second, func(t time.Time) tea.Msg {
-			return m.dockerService.FetchAllContainerStatsCmd()
+			return AllStatsTickMsg(t)
 		}),
 	)
 }
@@ -935,6 +947,14 @@ func (m *Model) handleMouseMsg(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 	}
 
 	x, y := msg.X, msg.Y
+
+	// A click on a visible toast card dismisses it; the click never falls
+	// through to the UI underneath (the toast overlays it).
+	if idx := m.toastHitAt(x, y); idx >= 0 {
+		m.dismissToast(idx)
+		return m, nil
+	}
+
 	layout := m.computeLayout()
 
 	if m.activeModal != domain.ModalNone {
@@ -942,11 +962,17 @@ func (m *Model) handleMouseMsg(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 		return m, tea.Batch(append(cmds, modalCmd)...)
 	}
 
+	// While the palette is open the pointer has no hit-testing of its own:
+	// swallow clicks so they cannot fall through onto the UI underneath.
+	if m.palette.open {
+		return m, tea.Batch(cmds...)
+	}
+
 	// Sidebar: each section occupies two terminal rows (item + blank line),
-	// starting at terminal row 2. The sidebar box is SidebarWidth-2 wide, so its
-	// content spans columns [0, SidebarWidth-2).
+	// starting at the workspace top row. The sidebar box is SidebarWidth-2 wide,
+	// so its content spans columns [0, SidebarWidth-2).
 	if x < layout.SidebarWidth-2 {
-		secIdx := (y - 2) / 2
+		secIdx := (y - m.workspaceTopRow()) / 2
 		nav := domain.SectionNavOrder()
 		if secIdx >= 0 && secIdx < len(nav) {
 			m.currentFocus = domain.FocusSidebar
@@ -967,14 +993,14 @@ func (m *Model) handleMouseMsg(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 	// In the opt-in split layout, the list pane only occupies the left
 	// ListPaneWidth columns; clicks in the right (detail) pane must not select a
 	// list row. The tab bar (row 2) is full width, so it stays clickable.
-	if m.splitDetailActive() && y > 2 && contentX >= layout.ListPaneWidth {
+	if m.splitDetailActive() && y > m.workspaceTopRow() && contentX >= layout.ListPaneWidth {
 		m.currentFocus = domain.FocusWorkspace
 		return m, tea.Batch(cmds...)
 	}
 
 	if m.currentSection == domain.SectionContainers {
 		// Container tabs sit on terminal row 2.
-		if y == 2 {
+		if y == m.workspaceTopRow() {
 			if cmd := m.sectionTabClick(contentX); cmd != nil {
 				cmds = append(cmds, cmd)
 			}
@@ -982,7 +1008,7 @@ func (m *Model) handleMouseMsg(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 		}
 		switch m.currentTab {
 		case domain.TabDetails:
-			if idx := m.visibleListIndex(len(m.containers), y, 6, m.selectedIdx); idx >= 0 {
+			if idx := m.visibleListIndex(len(m.containers), y, m.workspaceTopRow()+4, m.selectedIdx); idx >= 0 {
 				m.currentFocus = domain.FocusWorkspace
 				m.selectedIdx = idx
 				m.refreshSelectedContainerID()
@@ -990,7 +1016,7 @@ func (m *Model) handleMouseMsg(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 				cmds = append(cmds, m.loadContainerTabContentCmd())
 			}
 		case domain.TabTop:
-			if idx := m.visibleListIndex(len(m.activeProcesses), y, 6, m.selectedProcIdx); idx >= 0 {
+			if idx := m.visibleListIndex(len(m.activeProcesses), y, m.workspaceTopRow()+4, m.selectedProcIdx); idx >= 0 {
 				m.currentFocus = domain.FocusWorkspace
 				m.selectedProcIdx = idx
 			}
@@ -1004,7 +1030,7 @@ func (m *Model) handleMouseMsg(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 			paneWidth := (layout.WorkspaceWidth - 4) / 2
 			if contentX < paneWidth {
 				m.currentFocus = domain.FocusFilePaneLocal
-				if idx := m.visibleListIndex(len(m.localFiles), y, 8, m.selectedLocalIdx); idx >= 0 {
+				if idx := m.visibleListIndex(len(m.localFiles), y, m.workspaceTopRow()+6, m.selectedLocalIdx); idx >= 0 {
 					m.selectedLocalIdx = idx
 					// Check for double-click on directory
 					if m.isDoubleClick(x, y, domain.FocusFilePaneLocal) && idx < len(m.localFiles) && m.localFiles[idx].IsDir {
@@ -1021,7 +1047,7 @@ func (m *Model) handleMouseMsg(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 				}
 			} else {
 				m.currentFocus = domain.FocusFilePaneContainer
-				if idx := m.visibleListIndex(len(m.containerFiles), y, 8, m.selectedContIdx); idx >= 0 {
+				if idx := m.visibleListIndex(len(m.containerFiles), y, m.workspaceTopRow()+6, m.selectedContIdx); idx >= 0 {
 					m.selectedContIdx = idx
 					// Check for double-click on directory
 					if m.isDoubleClick(x, y, domain.FocusFilePaneContainer) && idx < len(m.containerFiles) && m.containerFiles[idx].IsDir && len(m.containers) > m.selectedIdx {
@@ -1045,7 +1071,7 @@ func (m *Model) handleMouseMsg(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 	}
 
 	// Tab bars of the other tabbed sections sit on terminal row 2 as well.
-	if y == 2 {
+	if y == m.workspaceTopRow() {
 		switch m.currentSection {
 		case domain.SectionImages, domain.SectionVolumes, domain.SectionCompose, domain.SectionDiagnostics:
 			if cmd := m.sectionTabClick(contentX); cmd != nil {
@@ -1057,7 +1083,7 @@ func (m *Model) handleMouseMsg(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 
 	// Compose section mouse handling — hit-test against the rendered frame so
 	// layout chrome (header, borders, banners, hints) cannot shift the target.
-	if m.currentSection == domain.SectionCompose && y > 2 {
+	if m.currentSection == domain.SectionCompose && y > m.workspaceTopRow() {
 		m.currentFocus = domain.FocusWorkspace
 
 		if m.composeHasSubList() {
@@ -1188,9 +1214,16 @@ func (m *Model) visibleListIndexWithMax(total, y, dataTop, selectedIdx, maxLines
 }
 
 // splitDetailActive reports whether the master-detail panes should render for
-// the current section/tab. Off unless the user opts in via prefs.
+// the current section/tab. Off unless the user opts in via prefs, and below
+// the splitMinWorkspaceWidth floor it is suppressed: each pane would fall to
+// its ~20-column floor and every table column would collapse, so the layout
+// degrades to horizontally clipped text. The workspace reverts to the plain
+// full-width list until the terminal is wide enough again.
 func (m *Model) splitDetailActive() bool {
 	if !m.splitDetail {
+		return false
+	}
+	if m.termWidth-(m.termWidth/3)-2 < splitMinWorkspaceWidth {
 		return false
 	}
 	switch m.currentSection {
@@ -1205,6 +1238,12 @@ func (m *Model) splitDetailActive() bool {
 	}
 	return false
 }
+
+// splitMinWorkspaceWidth is the narrowest workspace on which the 45/55
+// master-detail split still fits the container table's column budget.
+// Below it every column collapses to its 6-col minimum and rows clip, which
+// made the feature look broken on 80-column terminals.
+const splitMinWorkspaceWidth = 90
 
 // sectionHasSelectableList reports whether the current section shows a plain
 // entity list whose selection can be moved (used by mouse-wheel scrolling).
@@ -1369,19 +1408,77 @@ func (m *Model) sectionTabClick(contentX int) tea.Cmd {
 	return nil
 }
 
-// handleModalMouse handles clicks inside an open modal. Confirm modals get
-// distinct Confirm/Cancel halves; text-input modals focus the clicked field.
+// confirmModalGeometry renders the current confirm dialog and derives the
+// screen-space geometry needed for mouse hit-testing: the centered box
+// (mirroring composeModal's centering math) and the display-x ranges of the
+// Confirm and Cancel buttons. btnY is -1 when the button row cannot be
+// located, which must be treated as "no button is clickable". Locating the
+// buttons in the rendered output keeps hit-testing in sync with any future
+// layout change instead of duplicating the layout math.
+func (m *Model) confirmModalGeometry() (left, top, w, h, btnY, confirmX0, confirmX1, cancelX0, cancelX1 int) {
+	modal := m.modalView.RenderConfirm(m.confirmData, m.termWidth, m.termHeight)
+	mw := lipgloss.Width(modal)
+	mh := lipgloss.Height(modal)
+	if mw > m.termWidth {
+		mw = m.termWidth
+	}
+	if mh > m.termHeight {
+		mh = m.termHeight
+	}
+	left = (m.termWidth - mw) / 2
+	top = (m.termHeight - mh) / 2
+	if left < 0 {
+		left = 0
+	}
+	if top < 0 {
+		top = 0
+	}
+
+	btnY = -1
+	// A rendered button is border(1)+pad(2)+text+pad(2)+border(1): the label
+	// word starts 3 display columns into the button's own rect, and the rect
+	// extends 3 columns past the word.
+	const btnWordOffset = 3
+	lines := strings.Split(plainVisible(modal), "\n")
+	for i := len(lines) - 1; i >= 0; i-- {
+		plain := lines[i]
+		c := strings.Index(plain, "Confirm")
+		nc := strings.Index(plain, "Cancel")
+		// The hints line also mentions Confirm/Cancel but always around "|"
+		// separators, so excluding "|" pins the button row itself.
+		if c >= 0 && nc > c && !strings.Contains(plain, "|") {
+			btnY = top + i
+			confirmX0 = left + c - btnWordOffset
+			confirmX1 = confirmX0 + len(" Confirm ") + 4
+			cancelX0 = left + nc - btnWordOffset
+			cancelX1 = cancelX0 + len(" Cancel") + 4
+			break
+		}
+	}
+	return left, top, mw, mh, btnY, confirmX0, confirmX1, cancelX0, cancelX1
+}
+
+// handleModalMouse handles clicks inside an open modal. Confirm modals are
+// hit-tested against the rendered button rectangles (a click on the dimmed
+// backdrop cancels, never confirms); text-input modals focus the clicked field.
 func (m *Model) handleModalMouse(x, y int) tea.Cmd {
 	switch m.activeModal {
 	case domain.ModalConfirm:
-		if x < m.termWidth/2 {
+		l, t, w, h, btnY, c0, c1, n0, n1 := m.confirmModalGeometry()
+		switch {
+		case y < t || y >= t+h || x < l || x >= l+w:
+			// Click on the dimmed backdrop: dismiss as Cancel. A stray click
+			// must never confirm an irreversible action.
+			m.activeModal = domain.ModalNone
+		case y == btnY && x >= c0 && x < c1:
 			m.confirmData.ActiveButton = 0
 			m.activeModal = domain.ModalNone
 			return m.executeConfirmAction()
-		} else {
+		case y == btnY && x >= n0 && x < n1:
 			m.confirmData.ActiveButton = 1
 			m.activeModal = domain.ModalNone
 		}
+		// Any other click inside the box (title, body, separator) is ignored.
 	case domain.ModalRunContainer, domain.ModalCreateNetwork, domain.ModalCreateVolume, domain.ModalLimits,
 		domain.ModalSaveLog, domain.ModalPullImage, domain.ModalScaleCompose, domain.ModalMoveFile:
 		if m.lastModalInit != m.activeModal {
@@ -1762,7 +1859,7 @@ func (m *Model) submitModal() tea.Cmd {
 			dstPath := normalizeUserPath(filepath.Join(filepath.Dir(m.moveFileForm.OldPath), newName))
 			if _, err := os.Stat(dstPath); err == nil {
 				// File exists, show overwrite confirmation
-				m.confirmData = domain.ConfirmModalData{
+				m.openConfirm(domain.ConfirmModalData{
 					Title:       "File Exists",
 					Message:     fmt.Sprintf("File '%s' already exists. Overwrite?", newName),
 					Action:      domain.ActionOverwriteFile,
@@ -1772,8 +1869,7 @@ func (m *Model) submitModal() tea.Cmd {
 					DstPath:     dstPath,
 					IsContainer: false,
 					IsMove:      true,
-				}
-				m.activeModal = domain.ModalConfirm
+				})
 				return nil
 			}
 			cmd := m.dockerService.RenameLocalPathCmd(normalizeUserPath(m.moveFileForm.OldPath), newName)
@@ -1972,6 +2068,21 @@ func (m *Model) submitTextArea() tea.Cmd {
 		return cmd
 	}
 	return nil
+}
+
+// isTextInputMsg reports whether msg carries insertable text for a hand-rolled
+// input: typed runes or a bracketed paste, which arrives as ONE KeyMsg holding
+// the whole clipboard with Paste=true. Control keys return false.
+func isTextInputMsg(msg tea.KeyMsg) bool {
+	if msg.Type != tea.KeyRunes || len(msg.Runes) == 0 {
+		return false
+	}
+	for _, r := range msg.Runes {
+		if r < 32 || r == 127 {
+			return false
+		}
+	}
+	return true
 }
 
 func (m *Model) updateFormField(f1, f2, f3, f4, f5 *string, char string, backspace bool) {
@@ -2285,6 +2396,7 @@ func (m *Model) refreshLogView() {
 	}
 	m.logView = view
 	m.logViewDim = dim
+	m.logViewGen++
 	m.logFilter.RatePerSec = docker.ComputeLogRate(m.logLines)
 	if m.logCursorLine >= len(m.logView) {
 		m.logCursorLine = len(m.logView) - 1
@@ -2345,13 +2457,69 @@ func (m *Model) restartLogStreamForFilter() tea.Cmd {
 	return m.startLogStream(c.ID, c.Name)
 }
 
+// logRenderKey collects every input renderLogLines reads so cache equality
+// implies an identical styled string. viewGen covers logView/logViewDim and
+// search-match rebuilds; the rest are values the renderer reads directly.
+type logRenderKey struct {
+	viewGen  int
+	stream   int
+	nLines   int
+	first    string
+	last     string
+	cursor   int
+	query    string
+	nMatches int
+	matchIdx int
+	curMatch int
+	dimLast  bool
+}
+
+// renderLogLinesCached memoizes the styled log view. Rendering styles every
+// buffered line (up to logBufferCap), so calling it from View() on every
+// frame — any keypress, tick or spinner frame — restyled the whole buffer
+// for a viewport that shows ~40 rows. All mutations of the projection or
+// search state bump the generation (refreshLogView/recomputeLogSearch) or
+// are part of the key, so equality implies an identical string.
+func (m *Model) renderLogLinesCached() string {
+	key := logRenderKey{
+		viewGen:  m.logViewGen,
+		stream:   m.logGen,
+		nLines:   len(m.logView),
+		cursor:   m.logCursorLine,
+		query:    m.logSearchQuery,
+		matchIdx: m.logSearchIdx,
+		nMatches: len(m.logSearchMatches),
+	}
+	if n := len(m.logView); n > 0 {
+		key.first = m.logView[0]
+		key.last = m.logView[n-1]
+	}
+	if len(m.logViewDim) == len(m.logView) && len(m.logViewDim) > 0 {
+		key.dimLast = m.logViewDim[len(m.logViewDim)-1]
+	}
+	if len(m.logSearchMatches) > 0 {
+		idx := m.logSearchIdx
+		if idx >= len(m.logSearchMatches) {
+			idx = len(m.logSearchMatches) - 1
+		}
+		key.curMatch = m.logSearchMatches[idx]
+	}
+	if m.logRenderCacheK == key && m.logRenderCache != "" {
+		return m.logRenderCache
+	}
+	m.logRenderCache = m.renderLogLines()
+	m.logRenderCacheK = key
+	return m.logRenderCache
+}
+
 // setLogsContent re-renders the gutter + colorized log lines into the viewport
 // and jumps to the bottom when following (unless initial load).
 func (m *Model) setLogsContent() {
 	m.refreshLogView()
-	content := m.renderLogLines()
+	content := m.renderLogLinesCached()
 	m.logsViewport.SetContent(content)
 	m.activeLogs = content
+	m.logSetWidth = m.logsViewport.Width
 	if m.logFollow && !m.logInitialLoad {
 		m.logsViewport.GotoBottom()
 	}
@@ -2603,13 +2771,26 @@ func (m *Model) prepareCopyOperations(c domain.ContainerItem, idxs []int, files 
 	return m.executeCopyBatch()
 }
 
+// openConfirm displays a confirmation dialog and applies the safety default:
+// destructive prompts (IsDangerous or any risk above Safe) open focused on
+// Cancel, so a reflexive Enter cannot execute an irreversible action. Safe
+// prompts keep the Confirm default for one-keystroke convenience. Callers that
+// explicitly set ActiveButton keep their choice.
+func (m *Model) openConfirm(data domain.ConfirmModalData) {
+	if data.ActiveButton == 0 && (data.IsDangerous || data.Risk != domain.RiskSafe) {
+		data.ActiveButton = 1
+	}
+	m.confirmData = data
+	m.activeModal = domain.ModalConfirm
+}
+
 // showBatchOverwriteConfirm displays a confirmation dialog for batch overwrite.
 func (m *Model) showBatchOverwriteConfirm(containerToLocal bool, conflicts, total int) {
 	dir := "local"
 	if containerToLocal {
 		dir = "container"
 	}
-	m.confirmData = domain.ConfirmModalData{
+	m.openConfirm(domain.ConfirmModalData{
 		Title:       "Confirm Batch Copy",
 		Message:     fmt.Sprintf("%d of %d file(s) already exist in %s directory. Overwrite all?", conflicts, total, dir),
 		Action:      domain.ActionOverwriteBatch,
@@ -2619,8 +2800,7 @@ func (m *Model) showBatchOverwriteConfirm(containerToLocal bool, conflicts, tota
 		Risk:        domain.RiskModerate,
 		WhatFrees:   "Existing files will be replaced",
 		WhatKeeps:   "Non-conflicting files copied normally",
-	}
-	m.activeModal = domain.ModalConfirm
+	})
 }
 
 // executeCopyBatch runs all pending copy operations sequentially and refreshes panes.
@@ -2725,10 +2905,35 @@ func (m *Model) renderStepBar() string {
 	return fmt.Sprintf("%s%s%s %s", fill, mid, track, m.styles.Progress.Render(fmt.Sprintf("%3d%%", pct)))
 }
 
+// logRowPlain returns the unstyled gutter + text of logical line i, used as
+// the base for whole-row highlights (cursor, search hit, dim).
+func (m *Model) logRowPlain(i int) string {
+	return fmt.Sprintf("%5d│ %s", i+1, m.logView[i])
+}
+
+// ensureLogRowsCache rebuilds the per-line styled rows (gutter + plain text,
+// dim context rows included) whenever the projection changes. The cursor is
+// deliberately NOT part of the cache: it is applied on top at render time.
+func (m *Model) ensureLogRowsCache() {
+	if len(m.logRowsCache) == len(m.logView) && m.logRowsCacheK == m.logViewGen {
+		return
+	}
+	m.logRowsCache = make([]string, len(m.logView))
+	for i := range m.logView {
+		if i < len(m.logViewDim) && m.logViewDim[i] {
+			m.logRowsCache[i] = m.styles.MutedText.Render(m.logRowPlain(i))
+			continue
+		}
+		num := fmt.Sprintf("%5d", i+1)
+		m.logRowsCache[i] = m.styles.LogGutter.Render(num) + m.styles.LogGutterSep.Render("│") + " " + m.logView[i]
+	}
+	m.logRowsCacheK = m.logViewGen
+}
+
 func (m *Model) renderLogLines() string {
-	var b strings.Builder
+	m.ensureLogRowsCache()
 	// Build a set of matched line indices so every search hit is highlighted as a
-	// whole line (number + text), with the active match using a brighter style.
+	// whole line, with the active match using the same (brighter) style.
 	matched := make(map[int]bool)
 	curMatch := -1
 	if m.logSearchQuery != "" && len(m.logSearchMatches) > 0 {
@@ -2737,35 +2942,46 @@ func (m *Model) renderLogLines() string {
 		}
 		curMatch = m.logSearchMatches[m.logSearchIdx]
 	}
-	for i, line := range m.logView {
-		// Quiet gutter: right-aligned number + thin separator so it reads as a
-		// line index, not as part of the log payload.
-		num := fmt.Sprintf("%5d", i+1)
-		gutterPlain := num + "│"
-		if i < len(m.logViewDim) && m.logViewDim[i] {
-			// Non-matching context line: dim the whole row so matches pop.
-			b.WriteString(m.styles.MutedText.Render(gutterPlain + " " + line))
-			b.WriteString("\n")
-			continue
-		}
-		styledGutter := m.styles.LogGutter.Render(num) + m.styles.LogGutterSep.Render("│") + " "
+	var b strings.Builder
+	b.Grow(len(m.logView) * 40)
+	for i := range m.logView {
 		switch {
 		case i == curMatch || matched[i]:
-			// Search hit: highlight number + text together so the match is clear.
-			b.WriteString(m.styles.LogSearchHit.Render(gutterPlain + " " + line))
+			b.WriteString(m.styles.LogSearchHit.Render(m.logRowPlain(i)))
 		case i == m.logCursorLine:
-			b.WriteString(m.styles.LogCursor.Render(gutterPlain + " " + line))
+			b.WriteString(m.styles.LogCursor.Render(m.logRowPlain(i)))
 		default:
-			b.WriteString(styledGutter)
-			if m.logSearchQuery != "" {
-				b.WriteString(m.renderLogLineWithSearch(line, m.logSearchQuery))
-			} else {
-				b.WriteString(colorizeLogLine(line, m.styles))
-			}
+			b.WriteString(m.logRowsCache[i])
 		}
 		b.WriteString("\n")
 	}
 	return strings.TrimRight(b.String(), "\n")
+}
+
+// logRowOffsets returns the cumulative wrapped-row offsets for the current
+// logView at viewport width vw, memoized per (projection generation, width).
+// gotoLogLine calls logLineRow twice per jump; without the memo every jump
+// re-measured up to 2×logBufferCap line widths (ANSI-aware width scans) even
+// though nothing but the cursor had moved.
+func (m *Model) logRowOffsets(vw int) []int {
+	if m.logRowCache != nil && m.logRowCacheK.gen == m.logViewGen && m.logRowCacheK.vw == vw {
+		return m.logRowCache
+	}
+	offsets := make([]int, len(m.logView)+1)
+	row := 0
+	for i, line := range m.logView {
+		total := gutterW + lipgloss.Width(line)
+		rows := (total + vw - 1) / vw
+		if rows < 1 {
+			rows = 1
+		}
+		row += rows
+		offsets[i+1] = row
+	}
+	m.logRowCache = offsets
+	m.logRowCacheK.gen = m.logViewGen
+	m.logRowCacheK.vw = vw
+	return m.logRowCache
 }
 
 // logLineRow returns the cumulative number of wrapped viewport rows above the
@@ -2777,16 +2993,17 @@ func (m *Model) logLineRow(lineIdx int) int {
 	if vw < 1 {
 		vw = 1
 	}
-	row := 0
-	for i := 0; i < lineIdx && i < len(m.logView); i++ {
-		total := gutterW + lipgloss.Width(m.logView[i])
-		rows := (total + vw - 1) / vw
-		if rows < 1 {
-			rows = 1
-		}
-		row += rows
+	offsets := m.logRowOffsets(vw)
+	if lineIdx < 0 {
+		return 0
 	}
-	return row
+	if lineIdx < 0 {
+		return 0
+	}
+	if lineIdx > len(offsets)-1 {
+		lineIdx = len(offsets) - 1
+	}
+	return offsets[lineIdx]
 }
 
 func (m *Model) gotoLogLine(n int) {
@@ -2816,6 +3033,7 @@ func (m *Model) gotoLogLine(n int) {
 func (m *Model) recomputeLogSearch() {
 	if m.logSearchQuery == "" {
 		m.logSearchMatches = nil
+		m.logViewGen++
 		return
 	}
 	q := m.logSearchQuery
@@ -2825,13 +3043,15 @@ func (m *Model) recomputeLogSearch() {
 			m.logSearchMatches = append(m.logSearchMatches, i)
 		}
 	}
+	m.logViewGen++
 	if m.logSearchIdx >= len(m.logSearchMatches) {
 		m.logSearchIdx = 0
 	}
 }
 
 // runLogSearch commits the typed query, recomputes matches and jumps to the
-// first one (if any), turning off follow mode.
+// first one (if any), turning off follow mode. A miss is acknowledged with a
+// footer flash instead of being silently ignored.
 func (m *Model) runLogSearch() {
 	m.logSearchQuery = strings.ToLower(m.logSearchInput)
 	m.logSearchIdx = 0
@@ -2839,6 +3059,10 @@ func (m *Model) runLogSearch() {
 	if len(m.logSearchMatches) > 0 {
 		m.logFollow = false
 		m.gotoLogLine(m.logSearchMatches[0] + 1)
+		return
+	}
+	if m.logSearchQuery != "" {
+		m.notifyWarn(fmt.Sprintf("No matches for %q in the visible log buffer", m.logSearchQuery))
 	}
 }
 
@@ -2856,32 +3080,6 @@ func (m *Model) nextLogSearch(dir int) {
 	}
 	m.logFollow = false
 	m.gotoLogLine(m.logSearchMatches[m.logSearchIdx] + 1)
-}
-
-// renderLogLineWithSearch colorizes a log line for severity and wraps every
-// case-insensitive occurrence of query in the search-highlight style.
-func (m *Model) renderLogLineWithSearch(line, query string) string {
-	lower := strings.ToLower(line)
-	ql := len(query)
-	if ql == 0 {
-		return colorizeLogLine(line, m.styles)
-	}
-	var b strings.Builder
-	start := 0
-	for {
-		idx := strings.Index(lower[start:], query)
-		if idx < 0 {
-			b.WriteString(colorizeLogLine(line[start:], m.styles))
-			break
-		}
-		abs := start + idx
-		if idx > 0 {
-			b.WriteString(colorizeLogLine(line[start:abs], m.styles))
-		}
-		b.WriteString(m.styles.LogSearchHit.Render(line[abs : abs+ql]))
-		start = abs + ql
-	}
-	return b.String()
 }
 
 func listenLogStream(ch <-chan docker.LogChunkMsg) tea.Cmd {
@@ -3329,7 +3527,14 @@ func (m *Model) View() string {
 		layout = m.composeModal(layout, modal)
 	}
 
-	return m.composePalette(m.composeToasts(layout))
+	frame := m.composePalette(m.composeToasts(layout))
+	if m.bellPending {
+		// Terminal bell for the last error notification: bubbletea v1 has no
+		// bell command, so the BEL rides the next frame once and clears.
+		m.bellPending = false
+		return "\a" + frame
+	}
+	return frame
 }
 
 func (m *Model) renderHeader() string {
@@ -3421,17 +3626,17 @@ func (m *Model) renderSidebar() string {
 	mainHeight := layout.MainHeight
 
 	key := sidebarCacheKey{
-		currentSection:    m.currentSection,
-		currentFocus:      m.currentFocus,
-		containerCount:    m.counts.Containers,
-		imageCount:        m.counts.Images,
-		volumeCount:       m.counts.Volumes,
-		networkCount:      m.counts.Networks,
-		composeCount:      m.counts.Compose,
-		diagnosticsCount:  m.counts.Diagnostics,
-		eventsCount:       m.counts.Events,
-		sidebarWidth:      sidebarWidth,
-		mainHeight:        mainHeight,
+		currentSection:   m.currentSection,
+		currentFocus:     m.currentFocus,
+		containerCount:   m.counts.Containers,
+		imageCount:       m.counts.Images,
+		volumeCount:      m.counts.Volumes,
+		networkCount:     m.counts.Networks,
+		composeCount:     m.counts.Compose,
+		diagnosticsCount: m.counts.Diagnostics,
+		eventsCount:      m.counts.Events,
+		sidebarWidth:     sidebarWidth,
+		mainHeight:       mainHeight,
 	}
 
 	if key == m.sidebarCacheK && m.sidebarCache != "" {
@@ -3502,8 +3707,10 @@ func (m *Model) renderWorkspace() string {
 	// shorter (mainHeight-4-chrome), so the body overflowed, a decorative
 	// scrollbar appeared, and wheel/keys could not move it because list
 	// sections window their own rows instead of using YOffset.
-	contextMenu := m.workspaceContextMenu()
-	contextMenuView := lipgloss.NewStyle().Width(wsWidth).Render(contextMenu)
+	// The menu text is static per (section, tab, expanded), so both its
+	// styling (keyHint regex + chips per hint) and the width render are
+	// memoized instead of rebuilt every frame.
+	contextMenuView := m.workspaceContextMenuView(wsWidth)
 	m.workspaceChromeRows = lipgloss.Height(contextMenuView) + 1
 
 	vpHeight := mainHeight - 4 - m.workspaceChromeRows
@@ -3610,6 +3817,92 @@ func (m *Model) workspaceContextMenu() string {
 	return m.renderWorkspaceActionBar()
 }
 
+// markListLoaded records that a section's list fetch completed successfully,
+// clearing any previous load error.
+func (m *Model) markListLoaded(section domain.Section) {
+	if m.listEverLoaded == nil {
+		m.listEverLoaded = map[domain.Section]bool{}
+	}
+	if m.listErr == nil {
+		m.listErr = map[domain.Section]string{}
+	}
+	m.listEverLoaded[section] = true
+	delete(m.listErr, section)
+}
+
+// markListError records a failed list fetch for the section's empty-state.
+func (m *Model) markListError(section domain.Section, msg string) {
+	if m.listErr == nil {
+		m.listErr = map[domain.Section]string{}
+	}
+	m.listErr[section] = msg
+}
+
+// listEmptyMessage renders the reason an entity table is empty, replacing the
+// old static "No X found." that read identically for a slow daemon, a failed
+// fetch and a filter with no hits. Every branch suggests the next action.
+func (m *Model) listEmptyMessage(section domain.Section, noun string) string {
+	if msg := m.listErr[section]; msg != "" {
+		return m.styles.StatusStopped.Render(fmt.Sprintf("Failed to load %s: %s  ·  [ctrl+r] retry", noun, truncateString(msg, 80)))
+	}
+	if !m.listEverLoaded[section] {
+		return m.styles.MutedText.Render(fmt.Sprintf("Loading %s…", noun))
+	}
+	if q := m.listFilterLabel(); q != "" {
+		return m.styles.MutedText.Render(fmt.Sprintf("No matches for %q — [esc] to clear", q))
+	}
+	return m.styles.MutedText.Render(fmt.Sprintf("No %s found.  [ctrl+r] refresh", noun))
+}
+
+// contextMenuCacheKey identifies the memoized action-hints bar. All menu
+// builders return static strings per (section, active tab, expanded), so the
+// cache is sound; wsWidth is included because the view is width-wrapped.
+type contextMenuCacheKey struct {
+	section  domain.Section
+	tab      int
+	expanded bool
+	wsWidth  int
+}
+
+// contextMenuTabKey packs whichever per-section tab selector is active into a
+// single int for the cache key.
+func (m *Model) contextMenuTabKey() int {
+	switch m.currentSection {
+	case domain.SectionContainers:
+		return int(m.currentTab)
+	case domain.SectionImages:
+		return 100 + int(m.imageTab)
+	case domain.SectionVolumes:
+		return 200 + int(m.volumeTab)
+	case domain.SectionCompose:
+		return 300 + int(m.composeTab)
+	case domain.SectionDiagnostics:
+		return 400 + int(m.diagnosticTab)
+	default:
+		return 0
+	}
+}
+
+// workspaceContextMenuView returns the width-padded, styled action-hints bar,
+// memoized per (section, tab, expanded, width). Every frame measured and
+// re-rendered it through a fresh lipgloss style (and styleActionBar's keyHint
+// regex walk) even though the content only changes on section/tab toggles.
+func (m *Model) workspaceContextMenuView(wsWidth int) string {
+	key := contextMenuCacheKey{
+		section:  m.currentSection,
+		tab:      m.contextMenuTabKey(),
+		expanded: m.actionBarExpanded,
+		wsWidth:  wsWidth,
+	}
+	if m.contextMenuCache != "" && m.contextMenuCacheK == key {
+		return m.contextMenuCache
+	}
+	view := lipgloss.NewStyle().Width(wsWidth).Render(m.workspaceContextMenu())
+	m.contextMenuCache = view
+	m.contextMenuCacheK = key
+	return m.contextMenuCache
+}
+
 // workspaceBody renders the body of the current section.
 func (m *Model) workspaceBody() string {
 	switch m.currentSection {
@@ -3626,6 +3919,9 @@ func (m *Model) workspaceBody() string {
 				dispNets[i] = m.networks[ix]
 			}
 			netSel = indexOfInt(idxs, m.selectedIdx)
+		}
+		if len(dispNets) == 0 {
+			return m.listEmptyMessage(domain.SectionNetworks, "networks")
 		}
 		return m.tableView.RenderNetworks(dispNets, netSel)
 	case domain.SectionVolumes:
@@ -3685,7 +3981,7 @@ func (m *Model) renderContainersSection() string {
 		}
 	}
 
-	tabBar := m.styles.TabBar.Width(wsWidth).Render(strings.Join(tabRenders, " "))
+	tabBar := m.filterPromptRow(m.styles.TabBar.Width(wsWidth).Render(strings.Join(tabRenders, " ")), wsWidth, m.getCurrentSectionListLength())
 
 	var content string
 	switch m.currentTab {
@@ -3699,7 +3995,12 @@ func (m *Model) renderContainersSection() string {
 			}
 			contSel = indexOfInt(idxs, m.selectedIdx)
 		}
-		tableContent := m.tableView.RenderContainers(dispConts, contSel)
+		var tableContent string
+		if len(dispConts) == 0 {
+			tableContent = m.listEmptyMessage(domain.SectionContainers, "containers")
+		} else {
+			tableContent = m.tableView.RenderContainers(dispConts, contSel)
+		}
 		content = lipgloss.JoinVertical(lipgloss.Left, tableContent, "", m.containerDetailBlock(wsWidth))
 
 	case domain.TabLogs:
@@ -3708,8 +4009,14 @@ func (m *Model) renderContainersSection() string {
 			if m.logFollow {
 				follow = m.styles.StatusRunning.Render("follow:on")
 			}
-			status := fmt.Sprintf("%s | lines:%d/%d | %.1f/s%s",
-				follow, len(m.logView), len(m.logLines), m.logFilter.RatePerSec, m.logFilterSummary())
+			truncated := ""
+			if m.logTruncatedLines > 0 {
+				// The buffer is capped (logBufferCap); tell the user the head
+				// was dropped instead of silently pretending it is all there.
+				truncated = fmt.Sprintf(" | head %d/%d", len(m.logLines), int64(len(m.logLines))+m.logTruncatedLines)
+			}
+			status := fmt.Sprintf("%s | lines:%d/%d | %.1f/s%s%s",
+				follow, len(m.logView), len(m.logLines), m.logFilter.RatePerSec, truncated, m.logFilterSummary())
 			if m.logGotoMode {
 				status = fmt.Sprintf("GOTO LINE: %s", m.logGotoInput)
 			} else if m.logSearchMode {
@@ -3737,11 +4044,19 @@ func (m *Model) renderContainersSection() string {
 			// Apply size first, then re-bind content so TotalLineCount matches
 			// the current width (viewport wrapping depends on Width). Preserve
 			// YOffset so resizing does not jump the user's place in the log.
+			// The styled content comes from a memoized render, and SetContent
+			// (which re-wraps the whole buffer) only re-runs when the content
+			// string or the width actually changed.
 			prevOff := m.logsViewport.YOffset
 			m.logsViewport.Width = logW
 			m.logsViewport.Height = logH
 			if m.activeLogs != "" || len(m.logView) > 0 {
-				m.logsViewport.SetContent(m.renderLogLines())
+				content := m.renderLogLinesCached()
+				if m.activeLogs != content || m.logSetWidth != logW {
+					m.logsViewport.SetContent(content)
+					m.activeLogs = content
+					m.logSetWidth = logW
+				}
 				if m.logFollow && !m.logInitialLoad {
 					m.logsViewport.GotoBottom()
 				} else {
@@ -3817,7 +4132,7 @@ func (m *Model) renderContainersSection() string {
 		panel := m.renderNetConnPanel(wsWidth, avail)
 		// Row bookkeeping for the mouse hit test: the tab bar and its margin,
 		// the diagnostics block, the divider and the panel's own header rows.
-		m.netConnDataTop = workspaceFirstRow + 2 + lipgloss.Height(diagBlock) + 1 + m.netConnPanelHeaderRows
+		m.netConnDataTop = m.workspaceTopRow() + 2 + lipgloss.Height(diagBlock) + 1 + m.netConnPanelHeaderRows
 		content = lipgloss.JoinVertical(lipgloss.Left, diagBlock, div, panel)
 		// On a very short terminal the fixed diagnostics block alone can exceed
 		// the workspace: clip it rather than pushing the context menu off screen.
@@ -4098,9 +4413,20 @@ func (m *Model) systemBodyLines(width int) []string {
 	return lines
 }
 
-// workspaceFirstRow is the terminal row where workspace content starts (the
-// header occupies row 0 and the workspace border row 1).
-const workspaceFirstRow = 2
+// headerRows returns the measured height of the header chrome. When long
+// host/engine names wrap it on narrow terminals, every fixed "row 2" assumption
+// in the mouse math used to shift by the overflow amount; deriving from the
+// measurement keeps click targets pinned to what is actually drawn.
+func (m *Model) headerRows() int {
+	return lipgloss.Height(m.renderHeader())
+}
+
+// workspaceTopRow is the terminal row of the first workspace content line:
+// after the header chrome and the workspace frame's top border. 2 when the
+// header fits on one line (the historic workspaceFirstRow), more when it wraps.
+func (m *Model) workspaceTopRow() int {
+	return m.headerRows() + 1
+}
 
 // systemTitleHeight measures the sticky System title. The table-header style
 // draws a rule underneath, so it is taller than one line; measuring it keeps the
@@ -4111,7 +4437,7 @@ func (m *Model) systemTitleHeight() int {
 
 // systemFirstContentRow is the terminal row of the first scrollable System line.
 func (m *Model) systemFirstContentRow() int {
-	return workspaceFirstRow + m.systemTitleHeight()
+	return m.workspaceTopRow() + m.systemTitleHeight()
 }
 
 // systemScrollRows is the number of System lines that fit on screen, i.e. the
@@ -4229,6 +4555,7 @@ func (m *Model) sortIndicator() string {
 // footerCacheKey captures every input renderFooter depends on.
 type footerCacheKey struct {
 	status      string
+	statusLevel domain.ToastLevel
 	opLabel     string
 	spinnerView string
 	opRunning   bool
@@ -4242,64 +4569,65 @@ type footerCacheKey struct {
 
 // detailCacheKey captures every input containerDetailBlock depends on.
 type detailCacheKey struct {
-	selectedIdx   int
-	containerID   string
-	containerName string
-	containerState string
-	containerStatus string
-	containerImage string
+	selectedIdx      int
+	containerID      string
+	containerName    string
+	containerState   string
+	containerStatus  string
+	containerImage   string
 	containerCreated string
-	containerPorts string
-	cpuPercent    float64
-	memUsage      uint64
-	memLimit      uint64
-	netRx         uint64
-	netTx         uint64
-	blockRead     uint64
-	blockWrite    uint64
-	historyLen    int
-	historyGen    uint64 // generation counter from containerHistory
-	width         int
+	containerPorts   string
+	cpuPercent       float64
+	memUsage         uint64
+	memLimit         uint64
+	netRx            uint64
+	netTx            uint64
+	blockRead        uint64
+	blockWrite       uint64
+	historyLen       int
+	historyGen       uint64 // generation counter from containerHistory
+	width            int
 }
 
 // sparklineCacheKey captures every input renderContainerResourceHistory depends on.
 type sparklineCacheKey struct {
-	historyLen    int
-	historyGen    uint64
-	lastCPU       float64
-	lastMem       float64
-	lastNetRate   float64
-	width         int
+	historyLen  int
+	historyGen  uint64
+	lastCPU     float64
+	lastMem     float64
+	lastNetRate float64
+	width       int
 }
 
 // sidebarCacheKey captures every input renderSidebar depends on.
 type sidebarCacheKey struct {
-	currentSection domain.Section
-	currentFocus   domain.FocusArea
-	containerCount int
-	imageCount     int
-	volumeCount    int
-	networkCount   int
-	composeCount   int
+	currentSection   domain.Section
+	currentFocus     domain.FocusArea
+	containerCount   int
+	imageCount       int
+	volumeCount      int
+	networkCount     int
+	composeCount     int
 	diagnosticsCount int
-	eventsCount    int
-	sidebarWidth   int
-	mainHeight     int
+	eventsCount      int
+	sidebarWidth     int
+	mainHeight       int
 }
 
 // headerCacheKey captures every input renderHeader depends on.
 type headerCacheKey struct {
-	termWidth       int
-	connected       bool
-	hostName        string
-	engineVer       string
-	activeName      string
-	appVersion      string
+	termWidth  int
+	connected  bool
+	hostName   string
+	engineVer  string
+	activeName string
+	appVersion string
 }
 
 func (m *Model) renderFooter() string {
 	key := footerCacheKey{
 		status:      m.statusNotification,
+		statusLevel: m.statusLevel,
 		opRunning:   m.opRunning,
 		opLabel:     m.opLabel,
 		opTotal:     m.opTotal,
@@ -4385,7 +4713,22 @@ func (m *Model) buildFooter(key footerCacheKey) string {
 		budget = 35
 	}
 	status = truncateString(singleLineStatus(status), budget)
-	statusStyled := m.styles.MutedText.Render("  ·  Status: ") + m.styles.FieldValue.Render(status)
+	// Color the status by its notification level so failures are visible at a
+	// glance instead of reading as neutral "Ready" text. Direct writes to
+	// statusNotification keep the info default (back-compat with the many
+	// informational statuses set outside notify()).
+	statusPrefix := m.styles.MutedText.Render("  ·  Status: ")
+	var statusStyled string
+	switch m.statusLevel {
+	case domain.ToastError:
+		statusStyled = m.styles.MutedText.Render("  ·  Status: ") + m.styles.StatusStopped.Render("⚠ "+status)
+	case domain.ToastWarn:
+		statusStyled = statusPrefix + m.styles.StatusWarning.Render(status)
+	case domain.ToastSuccess:
+		statusStyled = statusPrefix + m.styles.StatusRunning.Render(status)
+	default:
+		statusStyled = statusPrefix + m.styles.FieldValue.Render(status)
+	}
 
 	content := styledKeys + sortInd + filterChip + statusStyled
 	// Use PlaceHorizontal to prevent wrapping; Footer has Padding(0,1) so inner width = key.width - 2
@@ -4699,9 +5042,12 @@ func (m *Model) handleEnvManagerKeys(msg tea.KeyMsg) tea.Cmd {
 				s.Input = string(r[:len(r)-1])
 			}
 		default:
-			if len(msg.Runes) == 1 {
-				s.Input += string(msg.Runes)
-			} else if key == " " {
+			for _, r := range msg.Runes {
+				if r >= 32 && r != 127 {
+					s.Input += string(r)
+				}
+			}
+			if len(msg.Runes) == 0 && key == " " {
 				s.Input += " "
 			}
 		}
@@ -4884,7 +5230,7 @@ func (m *Model) orphanVolumeDataAction(key string) tea.Cmd {
 	vol := m.orphanVolumes[m.orphanSel]
 	switch key {
 	case "B":
-		m.confirmData = domain.ConfirmModalData{
+		m.openConfirm(domain.ConfirmModalData{
 			Title:      "Backup Volume",
 			Message:    "Archive this volume to ~/<volume>.tar.gz using a transient alpine container.",
 			Action:     domain.ActionBackupVolume,
@@ -4893,11 +5239,10 @@ func (m *Model) orphanVolumeDataAction(key string) tea.Cmd {
 			Risk:       domain.RiskSafe, ShowRisk: true,
 			WhatFrees: "Nothing — this only writes a tar.gz copy.",
 			WhatKeeps: "The volume and its data are untouched.",
-		}
-		m.activeModal = domain.ModalConfirm
+		})
 		return nil
 	case "Z":
-		m.confirmData = domain.ConfirmModalData{
+		m.openConfirm(domain.ConfirmModalData{
 			Title:       "Restore Volume",
 			Message:     "Replace this volume's contents with ~/<volume>.tar.gz.",
 			Action:      domain.ActionRestoreVolume,
@@ -4907,8 +5252,7 @@ func (m *Model) orphanVolumeDataAction(key string) tea.Cmd {
 			Risk:        domain.RiskAggressive, ShowRisk: true,
 			WhatFrees: "Everything currently inside the volume is deleted first.",
 			WhatKeeps: "Only the data contained in the backup archive.",
-		}
-		m.activeModal = domain.ModalConfirm
+		})
 		return nil
 	case "X":
 		m.activeModal = domain.ModalNone
@@ -4946,12 +5290,12 @@ func (m *Model) renderContainerResourceHistory(width int) string {
 	}
 
 	key := sparklineCacheKey{
-		historyLen:   len(samples),
-		historyGen:   historyGen,
-		lastCPU:      last.CPU,
-		lastMem:      last.Mem,
-		lastNetRate:  lastRate,
-		width:        width,
+		historyLen:  len(samples),
+		historyGen:  historyGen,
+		lastCPU:     last.CPU,
+		lastMem:     last.Mem,
+		lastNetRate: lastRate,
+		width:       width,
 	}
 
 	if key == m.sparklineCacheK && m.sparklineCache != "" {
@@ -5120,7 +5464,7 @@ func (m *Model) runDiagnosticActionMode(a domain.DiagnosticAction, withOptions b
 	}
 	// Default: confirm, then execute without filters.
 	frees, keeps := diagnosticActionCopy(a.Kind, m.diskUsage)
-	m.confirmData = domain.ConfirmModalData{
+	m.openConfirm(domain.ConfirmModalData{
 		Title:        a.Label,
 		Message:      a.Desc,
 		Action:       a.Kind,
@@ -5132,8 +5476,7 @@ func (m *Model) runDiagnosticActionMode(a domain.DiagnosticAction, withOptions b
 		WhatFrees:    frees,
 		WhatKeeps:    keeps,
 		ActiveButton: 0,
-	}
-	m.activeModal = domain.ModalConfirm
+	})
 	return nil
 }
 

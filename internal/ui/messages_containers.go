@@ -66,8 +66,10 @@ func (m *Model) handleContainerMessages(msg tea.Msg) []tea.Cmd {
 
 	case docker.ContainersLoadedMsg:
 		if msg.Err != nil {
-			m.statusNotification = "Error loading containers: " + msg.Err.Error()
+			m.markListError(domain.SectionContainers, msg.Err.Error())
+			m.notifyError("Error loading containers: " + msg.Err.Error())
 		} else {
+			m.markListLoaded(domain.SectionContainers)
 			// Preserve already-loaded per-container details (e.g. Env) that are
 			// not part of the lightweight list payload, keyed by container ID,
 			// so a refresh doesn't wipe data the user is currently viewing.

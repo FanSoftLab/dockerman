@@ -19,14 +19,13 @@ func (m *Model) composeKeys(key string) (tea.Cmd, bool) {
 	}
 	st := m.compose[m.selectedIdx]
 	confirm := func(title, msg string, action domain.ActionType, risk domain.RiskLevel, frees, keeps string) (tea.Cmd, bool) {
-		m.confirmData = domain.ConfirmModalData{
+		m.openConfirm(domain.ConfirmModalData{
 			Title: title, Message: msg, Action: action,
 			TargetID: st.Name, TargetName: st.Name, ConfigPath: st.ConfigPath,
 			IsDangerous: risk == domain.RiskAggressive,
 			Risk:        risk, ShowRisk: true,
 			WhatFrees: frees, WhatKeeps: keeps,
-		}
-		m.activeModal = domain.ModalConfirm
+		})
 		return nil, true
 	}
 
@@ -113,7 +112,7 @@ func (m *Model) composeKeys(key string) (tea.Cmd, bool) {
 	if m.composeTab == domain.ComposeTabVolumes && key == "B" {
 		volName := m.composeSelectedVolumeName()
 		if volName != "" {
-			m.confirmData = domain.ConfirmModalData{
+			m.openConfirm(domain.ConfirmModalData{
 				Title:      "Backup Volume",
 				Message:    "Archive this volume to ~/<volume>.tar.gz using a transient alpine container.",
 				Action:     domain.ActionBackupVolume,
@@ -122,8 +121,7 @@ func (m *Model) composeKeys(key string) (tea.Cmd, bool) {
 				Risk:       domain.RiskSafe, ShowRisk: true,
 				WhatFrees: "Nothing — this only writes a tar.gz copy.",
 				WhatKeeps: "The volume and its data are untouched.",
-			}
-			m.activeModal = domain.ModalConfirm
+			})
 			return nil, true
 		}
 	}
@@ -191,7 +189,7 @@ func (m *Model) containerKeys(key string) (tea.Cmd, bool) {
 		return nil, false
 	}
 	confirm := func(title, msg string, action domain.ActionType, risk domain.RiskLevel) (tea.Cmd, bool) {
-		m.confirmData = domain.ConfirmModalData{
+		m.openConfirm(domain.ConfirmModalData{
 			Title:       title,
 			Message:     msg,
 			Action:      action,
@@ -200,8 +198,7 @@ func (m *Model) containerKeys(key string) (tea.Cmd, bool) {
 			IsDangerous: risk == domain.RiskAggressive,
 			Risk:        risk,
 			ShowRisk:    true,
-		}
-		m.activeModal = domain.ModalConfirm
+		})
 		return nil, true
 	}
 
@@ -325,7 +322,9 @@ func (m *Model) imageKeys(key string) (tea.Cmd, bool) {
 	}
 
 	switch key {
-	case "S":
+	case "F":
+		// Docker Hub search lives on F; S is reserved for the global sort
+		// cycling so the advertised [S] Sort col stays reachable here.
 		m.imageSearchForm = domain.ImageSearchForm{}
 		m.imageSearchResults = nil
 		m.imageSearchSel = 0
@@ -333,24 +332,22 @@ func (m *Model) imageKeys(key string) (tea.Cmd, bool) {
 		m.activeModal = domain.ModalImageSearch
 		return nil, true
 	case "X":
-		m.confirmData = domain.ConfirmModalData{
+		m.openConfirm(domain.ConfirmModalData{
 			Title: "Remove Dangling Images", Message: "Remove all untagged (dangling) image layers.",
 			Action: domain.ActionRemoveDangling, TargetID: "dangling", TargetName: "Dangling images",
 			Risk: domain.RiskSafe, ShowRisk: true,
 			WhatFrees: "Untagged intermediate layers left behind by builds.",
 			WhatKeeps: "Every tagged image and all containers.",
-		}
-		m.activeModal = domain.ModalConfirm
+		})
 		return nil, true
 	case "Z":
-		m.confirmData = domain.ConfirmModalData{
+		m.openConfirm(domain.ConfirmModalData{
 			Title: "Remove Unused Images", Message: "Remove every image not used by a container.",
 			Action: domain.ActionRemoveUnused, TargetID: "unused", TargetName: "Unused images",
 			IsDangerous: true, Risk: domain.RiskModerate, ShowRisk: true,
 			WhatFrees: "Images no container references (they can be pulled again).",
 			WhatKeeps: "Images used by existing containers, and all volumes.",
-		}
-		m.activeModal = domain.ModalConfirm
+		})
 		return nil, true
 	}
 
@@ -366,8 +363,21 @@ func (m *Model) imageKeys(key string) (tea.Cmd, bool) {
 		m.imageTab = domain.ImageTabContainers
 		return nil, true
 	case "D":
-		m.imageTab = domain.ImageTabDetails
-		return nil, true
+		// On Details/History the key views the image's Dockerfile (matching
+		// the container twin); from other tabs it jumps to Details first.
+		// The old unconditional tab-switch made the Dockerfile viewer
+		// unreachable from the keyboard.
+		if (m.imageTab == domain.ImageTabDetails || m.imageTab == domain.ImageTabHistory) && img != nil {
+			m.pendingViewOp = "dockerfile"
+			return tea.Batch(
+				m.startOp("Fetching Dockerfile for "+img.Tag),
+				m.dockerService.GetImageDockerfileCmd(img.ID),
+			), true
+		}
+		if m.imageTab != domain.ImageTabDetails {
+			m.imageTab = domain.ImageTabDetails
+			return nil, true
+		}
 	}
 
 	if img == nil {
@@ -387,25 +397,24 @@ func (m *Model) imageKeys(key string) (tea.Cmd, bool) {
 		m.activeModal = domain.ModalImagePush
 		return nil, true
 	case "u":
-		m.confirmData = domain.ConfirmModalData{
+		m.openConfirm(domain.ConfirmModalData{
 			Title: "Update Image", Message: "Re-pull this image's repository to get the latest build.",
 			Action: domain.ActionUpdateImage, TargetID: img.ID, TargetName: img.Tag,
 			Risk: domain.RiskSafe, ShowRisk: true,
 			WhatFrees: "Nothing is deleted; a newer layer set is downloaded.",
 			WhatKeeps: "Running containers keep using the image they started from.",
-		}
-		m.activeModal = domain.ModalConfirm
+		})
 		return nil, true
-	case "D":
-		// View Dockerfile of selected image (when in Details or History tab)
-		if m.imageTab == domain.ImageTabDetails || m.imageTab == domain.ImageTabHistory {
-			m.pendingViewOp = "dockerfile"
-			return tea.Batch(
-				m.startOp("Fetching Dockerfile for "+img.Tag),
-				m.dockerService.GetImageDockerfileCmd(img.ID),
-			), true
-		}
+	case "v":
+		// Dedicated vulnerability scan (Enter is reserved for Run). Runs
+		// trivy/grype when one of them is installed.
+		return tea.Batch(
+			m.startOp("Scanning "+img.Tag+" for vulnerabilities"),
+			m.dockerService.RunVulnScanCmd(img.Tag),
+		), true
 	}
+	// (The "D" key is fully handled by the earlier tab-switch case, which
+	// doubles as the Dockerfile viewer on Details/History.)
 	return nil, false
 }
 
@@ -437,7 +446,7 @@ func (m *Model) volumeKeys(key string) (tea.Cmd, bool) {
 		m.volumeTab = domain.VolumeTabFiles
 		return m.loadVolumeTabContentCmd(), true
 	case "B":
-		m.confirmData = domain.ConfirmModalData{
+		m.openConfirm(domain.ConfirmModalData{
 			Title:      "Backup Volume",
 			Message:    "Archive this volume to ~/<volume>.tar.gz using a transient alpine container.",
 			Action:     domain.ActionBackupVolume,
@@ -446,11 +455,10 @@ func (m *Model) volumeKeys(key string) (tea.Cmd, bool) {
 			Risk:       domain.RiskSafe, ShowRisk: true,
 			WhatFrees: "Nothing — this only writes a tar.gz copy.",
 			WhatKeeps: "The volume and its data are untouched.",
-		}
-		m.activeModal = domain.ModalConfirm
+		})
 		return nil, true
 	case "Z":
-		m.confirmData = domain.ConfirmModalData{
+		m.openConfirm(domain.ConfirmModalData{
 			Title:       "Restore Volume",
 			Message:     "Replace this volume's contents with ~/<volume>.tar.gz.",
 			Action:      domain.ActionRestoreVolume,
@@ -460,8 +468,7 @@ func (m *Model) volumeKeys(key string) (tea.Cmd, bool) {
 			Risk:        domain.RiskAggressive, ShowRisk: true,
 			WhatFrees: "Everything currently inside the volume is deleted first.",
 			WhatKeeps: "Only the data contained in the backup archive.",
-		}
-		m.activeModal = domain.ModalConfirm
+		})
 		return nil, true
 	case "X":
 		path := filepath.Join(userHomeDir(), vol.Name+"-export.tar.gz")

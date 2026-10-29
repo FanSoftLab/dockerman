@@ -39,11 +39,44 @@ Configuration persists to `~/.config/dockerman/prefs.json`. The wire keys are pi
       "buildCacheMaxAge": "168h",
       "scheduled": false
     }
-  ]
+  ],
+  "keybinds": {
+    "quit": "x",
+    "help": "h"
+  }
 }
 ```
 
 ## Field Reference
+
+### Custom Keybindings
+
+Optional `keybinds` section maps logical action names to a physical key.
+Rebound keys work **alongside** the built-in bindings (nothing is lost), and
+never rewrite what you type into modals, the palette or search prompts.
+
+Supported logical actions and their built-in keys:
+
+| Action   | Default key | Meaning |
+|----------|-------------|---------|
+| `quit`   | `q`         | Quit dockerman |
+| `help`   | `?`         | Open the help cheatsheet |
+| `palette`| `ctrl+k`    | Command palette |
+| `refresh`| `ctrl+r`    | Refresh the current section |
+| `split`  | `z`         | Toggle master-detail split |
+| `sort`   | `S`         | Cycle list sort column |
+| `sortdir`| `r`         | Toggle sort direction |
+| `filter` | `/`         | Quick-find filter |
+| `actionbar` | `.`      | Expand/collapse action hints |
+
+Values are single keys (`"x"`, `/`) or `ctrl+<letter>` (`ctrl+k`). Example:
+
+```json
+"keybinds": { "quit": "x", "refresh": "ctrl+r" }
+```
+
+A rebound key acts exactly like the built-in one everywhere except inside
+text-entry prompts (modals, palette, log search), where raw typing wins.
 
 ### Sort Configuration
 

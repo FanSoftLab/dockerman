@@ -28,7 +28,7 @@ func (m *Model) handleLogMessages(msg tea.Msg) (stop bool, cmds []tea.Cmd) {
 
 	case docker.AllContainerLogsMsg:
 		if msg.Err != nil {
-			m.statusNotification = "All-container logs failed: " + msg.Err.Error()
+			m.notifyError("All-container logs failed: " + msg.Err.Error())
 		} else {
 			m.logLines = msg.Lines
 			m.logCursorLine = 0
@@ -46,6 +46,7 @@ func (m *Model) handleLogMessages(msg tea.Msg) (stop bool, cmds []tea.Cmd) {
 		m.activeLogs = ""
 		m.logInitialLoad = true
 		m.logRenderScheduled = false
+		m.logTruncatedLines = 0
 		m.setLogsContent()
 		cmds = append(cmds, listenLogStream(msg.Ch))
 
@@ -54,11 +55,14 @@ func (m *Model) handleLogMessages(msg tea.Msg) (stop bool, cmds []tea.Cmd) {
 			return true, cmds
 		}
 		if msg.Err != nil {
-			m.statusNotification = "Log stream error: " + msg.Err.Error()
+			m.notifyError("Log stream error: " + msg.Err.Error())
 			return true, cmds
 		}
 		m.logLines = append(m.logLines, msg.Lines...)
 		if len(m.logLines) > 5000 {
+			// Track how much of the head was dropped so the status line can
+			// show "head 5000/N" instead of implying the buffer is complete.
+			m.logTruncatedLines += int64(len(m.logLines) - 5000)
 			m.logLines = m.logLines[len(m.logLines)-5000:]
 		}
 		if m.logFilter.Paused {

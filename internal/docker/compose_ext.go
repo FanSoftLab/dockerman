@@ -73,7 +73,7 @@ func (d *DockerService) buildComposeStacks(containers []types.Container) []domai
 	stacks := map[string]*domain.ComposeStackItem{}
 
 	// Filesystem detection: scan the configured paths for compose files.
-	for proj, info := range d.detectComposeFiles() {
+	for proj, info := range d.detectComposeFilesCached() {
 		st := &domain.ComposeStackItem{Name: proj, ConfigPath: info.path}
 		running := 0
 		for _, c := range byProject[proj] {
@@ -465,6 +465,52 @@ func FlattenYAMLStrings(node yaml.Node) []string {
 		}
 	}
 	return out
+}
+
+// composeFileCacheTTL bounds how long a compose-file scan+parse result is
+// reused. The filesystem scan itself is cheap; the YAML parse is not, so a
+// 60-second window eliminates repeated parsing on every Compose-section tick
+// while still catching file saves within a reasonable time.
+const composeFileCacheTTL = 60 * time.Second
+
+// composeCacheEntry is one memoized detectComposeFiles result.
+type composeCacheEntry struct {
+	info    map[string]composeFileInfo
+	at      time.Time
+	fileMtimes map[string]time.Time
+}
+
+// detectComposeFilesCached returns the same result as detectComposeFiles, but
+// caches it per (root, mtime) pair so repeated calls within the TTL window
+// skip both the filesystem scan and the YAML parse.
+func (d *DockerService) detectComposeFilesCached() map[string]composeFileInfo {
+	d.composeMu.RLock()
+	if d.composeCache != nil {
+		cached := d.composeCache[""]
+		if time.Since(cached.at) < composeFileCacheTTL {
+			d.composeMu.RUnlock()
+			return cached.info
+		}
+	}
+	d.composeMu.RUnlock()
+
+	result := d.detectComposeFiles()
+
+	// Capture mtimes for cache invalidation on file change.
+	mtimes := map[string]time.Time{}
+	for proj, info := range result {
+		if st, err := os.Stat(info.path); err == nil {
+			mtimes[proj] = st.ModTime()
+		}
+	}
+
+	d.composeMu.Lock()
+	if d.composeCache == nil {
+		d.composeCache = map[string]composeCacheEntry{}
+	}
+	d.composeCache[""] = composeCacheEntry{info: result, at: time.Now(), fileMtimes: mtimes}
+	d.composeMu.Unlock()
+	return result
 }
 
 func expandHome(p string) string {

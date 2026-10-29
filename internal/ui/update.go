@@ -97,6 +97,11 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				// Only the cheap resource sample runs on the fast tick so the
 				// sparklines animate; the report is generated on demand.
 				cmds = append(cmds, m.dockerService.ResourceSampleCmd())
+			case domain.SectionImages, domain.SectionNetworks:
+				// Image listing (manifest sizes) and network listing are
+				// moderately heavy API calls, so they ride the slower 10s
+				// ListTickMsg like containers/volumes/compose instead of the
+				// 3s stats heartbeat.
 			default:
 				cmds = append(cmds, m.refreshCurrentSectionCmd())
 			}
@@ -110,6 +115,17 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 
 		cmds = append(cmds, m.tickEvery())
+
+	case AllStatsTickMsg:
+		// The 5s aggregate stats sweep honours the same guard as the 3s
+		// heartbeat: no daemon work while a modal is open, and it is only
+		// meaningful on sections that display aggregate usage.
+		if m.dockerService != nil && m.activeModal == domain.ModalNone {
+			switch m.currentSection {
+			case domain.SectionContainers, domain.SectionSystem, domain.SectionDiagnostics:
+				cmds = append(cmds, m.dockerService.FetchAllContainerStatsCmd())
+			}
+		}
 
 	case ScheduledCleanupTickMsg:
 		// Run any policies explicitly marked Scheduled. This only deletes data
@@ -126,8 +142,10 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		// Storage analyzer and System overview pick up freed space. Also pull
 		// container stats here (deferred from ActionResultMsg) so a heavy
 		// system prune is not immediately followed by another daemon flood.
+		// The forced disk fetch drops the CLI df cache so the freed space is
+		// not masked by the TTL.
 		if m.dockerService != nil {
-			cmds = append(cmds, m.dockerService.FetchDiskUsageCmd())
+			cmds = append(cmds, m.dockerService.FetchDiskUsageCmdForce())
 			cmds = append(cmds, m.dockerService.FetchSystemStatsCmd())
 			cmds = append(cmds, m.dockerService.FetchAllContainerStatsCmd())
 		}
@@ -161,6 +179,10 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				cmds = append(cmds, m.dockerService.FetchVolumesCmd())
 				cmds = append(cmds, m.dockerService.FetchContainersCmd())
 				cmds = append(cmds, m.dockerService.FetchAllContainerStatsCmd())
+			case domain.SectionImages:
+				cmds = append(cmds, m.dockerService.FetchImagesCmd())
+			case domain.SectionNetworks:
+				cmds = append(cmds, m.dockerService.FetchNetworksCmd())
 			}
 		}
 		cmds = append(cmds, m.listTickEvery())
@@ -252,6 +274,13 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		cmds = append(cmds, m.handleEventsMessages(msg)...)
 
 	case tea.KeyMsg:
+		// User keybinds (prefs.json "keybinds"): a rebound physical key is
+		// translated to its canonical built-in so the whole dispatch below
+		// sees the standard binding. Text-capture contexts (modals, palette,
+		// search prompts) opt out so typing is never remapped.
+		if canon, ok := m.remapKeyMsg(msg); ok {
+			msg = canon
+		}
 		if m.activeModal != domain.ModalNone {
 			cmd := m.handleModalKeys(msg)
 			if cmd != nil {
@@ -302,8 +331,14 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.clearListFilterQuery()
 				return m, nil
 			}
-			if len(msg.Runes) == 1 && msg.Runes[0] >= 32 && msg.Runes[0] != 127 {
-				m.appendListFilterQuery(string(msg.Runes[0]))
+			// A bracketed paste arrives as one KeyMsg with the whole clipboard;
+			// accept every printable rune instead of only single-rune keys.
+			for _, r := range msg.Runes {
+				if r >= 32 && r != 127 {
+					m.appendListFilterQuery(string(r))
+				}
+			}
+			if len(msg.Runes) > 0 {
 				return m, nil
 			}
 		}
@@ -340,8 +375,10 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 						m.logGotoInput = m.logGotoInput[:len(m.logGotoInput)-1]
 					}
 				default:
-					if len(msg.Runes) == 1 && msg.Runes[0] >= '0' && msg.Runes[0] <= '9' {
-						m.logGotoInput += string(msg.Runes[0])
+					for _, r := range msg.Runes {
+						if r >= '0' && r <= '9' {
+							m.logGotoInput += string(r)
+						}
 					}
 				}
 				return m, tea.Batch(cmds...)
@@ -362,8 +399,10 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 						m.logSearchInput = m.logSearchInput[:len(m.logSearchInput)-1]
 					}
 				default:
-					if len(msg.Runes) == 1 && msg.Runes[0] >= 32 && msg.Runes[0] != 127 {
-						m.logSearchInput += string(msg.Runes[0])
+					for _, r := range msg.Runes {
+						if r >= 32 && r != 127 {
+							m.logSearchInput += string(r)
+						}
 					}
 				}
 				return m, tea.Batch(cmds...)
@@ -393,7 +432,9 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.logCursorLine = 0
 				m.logFollow = false
 				m.logsViewport.GotoTop()
-			case "end":
+			case "end", "G":
+				// G is the vim alias of End: cursor to the last log line and
+				// jump the viewport to the bottom without re-enabling follow.
 				if len(m.logView) > 0 {
 					m.logCursorLine = len(m.logView) - 1
 				} else {
@@ -488,12 +529,14 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				cmds = append(cmds, vpCmd)
 			}
 
-			// Update compose logs viewport for mouse wheel / keyboard scroll
-			if m.currentSection == domain.SectionCompose && m.composeTab == domain.ComposeTabLogs && m.currentFocus == domain.FocusWorkspace {
-				m.composeInspectViewport, vpCmd = m.composeInspectViewport.Update(msg)
-				if vpCmd != nil {
-					cmds = append(cmds, vpCmd)
-				}
+			// The Logs tab owns the navigation keys: after the cursor moved and
+			// the viewport scrolled, they must not fall through to the global
+			// switch below, where the same keys move the container list and
+			// switch the active container. Keys the tab does not own (d/e/s/t/R
+			// and friends) still fall through to the global shortcuts.
+			switch msg.String() {
+			case "up", "k", "down", "j", "home", "end", "pgup", "pgdown", "ctrl+u", "ctrl+d", "G":
+				return m, tea.Batch(cmds...)
 			}
 		}
 
@@ -556,6 +599,13 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 		case "z":
 			if m.currentFocus == domain.FocusWorkspace {
+				// Warn when the split cannot render usefully: the workspace
+				// reverts to the plain list (see splitDetailActive) rather
+				// than clipping every column.
+				if m.splitDetail == false && m.termWidth-(m.termWidth/3)-2 < splitMinWorkspaceWidth {
+					m.notifyWarn(fmt.Sprintf("Split needs a workspace of at least %d columns (resize the terminal and press z again)", splitMinWorkspaceWidth))
+					return m, nil
+				}
 				m.splitDetail = !m.splitDetail
 				if m.splitDetail {
 					m.notifyInfo("Split detail panes on")
@@ -861,6 +911,162 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				} else {
 					m.selectedLocalIdx = move(m.selectedLocalIdx, len(m.localFiles))
 				}
+			} else if m.currentSection == domain.SectionContainers && m.currentTab == domain.TabTop && m.currentFocus != domain.FocusSidebar {
+				// The Top tab owns paging like it owns the arrows: page and
+				// jump the process cursor instead of falling through to the
+				// container list (which switched the active container).
+				page := m.termHeight / 3
+				if page < 5 {
+					page = 5
+				}
+				move := func(cur, n int) int {
+					switch msg.String() {
+					case "home":
+						return 0
+					case "end":
+						if n > 0 {
+							return n - 1
+						}
+						return cur
+					case "pgup":
+						cur -= page
+						if cur < 0 {
+							cur = 0
+						}
+						return cur
+					case "pgdown":
+						cur += page
+						if cur > n-1 {
+							cur = n - 1
+						}
+						return cur
+					}
+					return cur
+				}
+				m.selectedProcIdx = move(m.selectedProcIdx, len(m.activeProcesses))
+			} else if m.currentFocus != domain.FocusSidebar {
+				// Plain entity lists (Containers/Images/Volumes/Networks):
+				// page and jump keys move the cursor with the same clamping
+				// and selection-sync as up/down. Previously only System,
+				// Diagnostics, Compose and Files supported paging.
+				page := m.termHeight / 3
+				if page < 5 {
+					page = 5
+				}
+				var delta int
+				switch msg.String() {
+				case "home":
+					delta = -1 << 20
+				case "end":
+					delta = 1 << 20
+				case "pgup":
+					delta = -page
+				case "pgdown":
+					delta = page
+				}
+				if cmd := m.moveListSelection(delta); cmd != nil {
+					cmds = append(cmds, cmd)
+				}
+			}
+
+		case "g", "G", "ctrl+u", "ctrl+d":
+			// Jump navigation: g/G go to the top/bottom (vim-style), ctrl+u/
+			// ctrl+d page by half a screen. Sections whose keys already claim
+			// g/G (log goto prompts, the Diagnostics report) never reach this
+			// branch. Panes with their own cursor or scroll route these keys
+			// exactly like the arrows: letting them fall through to
+			// moveListSelection either switched the selected container (Top)
+			// or moved a hidden cursor (System, Diagnostics body, Compose
+			// sub-lists).
+			if m.currentFocus == domain.FocusSidebar {
+				break
+			}
+			var delta int
+			switch msg.String() {
+			case "g", "ctrl+u":
+				delta = -1 << 20
+			case "G", "ctrl+d":
+				delta = 1 << 20
+			}
+			if delta == 0 {
+				break
+			}
+			halfPage := m.termHeight / 6
+			if halfPage < 3 {
+				halfPage = 3
+			}
+			switch {
+			case m.currentSection == domain.SectionContainers && m.currentTab == domain.TabTop:
+				// The Top tab owns the jump keys like it owns up/down: they
+				// move the process cursor, never the container list.
+				n := len(m.activeProcesses)
+				switch msg.String() {
+				case "g":
+					m.selectedProcIdx = 0
+				case "G":
+					if n > 0 {
+						m.selectedProcIdx = n - 1
+					}
+				case "ctrl+u":
+					m.selectedProcIdx -= halfPage
+					if m.selectedProcIdx < 0 {
+						m.selectedProcIdx = 0
+					}
+				case "ctrl+d":
+					m.selectedProcIdx += halfPage
+					if n > 0 && m.selectedProcIdx > n-1 {
+						m.selectedProcIdx = n - 1
+					}
+				}
+			case m.currentSection == domain.SectionSystem:
+				// The System workspace scrolls; the section list is empty, so
+				// the plain-list fall-through left these keys dead.
+				switch msg.String() {
+				case "g":
+					m.scrollSystemTo(0)
+				case "G":
+					m.scrollSystemTo(m.systemLineCount)
+				case "ctrl+u":
+					m.scrollSystem(-halfPage)
+				case "ctrl+d":
+					m.scrollSystem(halfPage)
+				}
+			case m.currentSection == domain.SectionDiagnostics && m.diagnosticTab != domain.DiagTabHub:
+				// Alerts/History/Storage: scroll the body window. (The plain
+				// [g] report shortcut is claimed by handleSectionKeys before
+				// this branch, so only G/ctrl+u/ctrl+d land here in practice.)
+				page := m.diagnosticVisibleRows / 2
+				if page < 1 {
+					page = 1
+				}
+				switch msg.String() {
+				case "g":
+					m.scrollDiagnosticsTo(0)
+				case "G":
+					m.scrollDiagnosticsTo(m.diagnosticLineCount)
+				case "ctrl+u":
+					m.scrollDiagnostics(-page)
+				case "ctrl+d":
+					m.scrollDiagnostics(page)
+				}
+			case m.currentSection == domain.SectionCompose:
+				// Respect composeSubListFocus like the arrows and PgUp/PgDn do
+				// instead of always moving the stack table.
+				if msg.String() == "ctrl+u" || msg.String() == "ctrl+d" {
+					delta = halfPage
+				}
+				if cmd := m.composeListMove(delta); cmd != nil {
+					cmds = append(cmds, cmd)
+				}
+			default:
+				// Plain entity lists (Containers/Images/Volumes/Networks/
+				// Events/Diagnostics hub): g/G jump, ctrl+u/d half-page.
+				if msg.String() == "ctrl+u" || msg.String() == "ctrl+d" {
+					delta = halfPage
+				}
+				if cmd := m.moveListSelection(delta); cmd != nil {
+					cmds = append(cmds, cmd)
+				}
 			}
 
 		case " ":
@@ -908,9 +1114,14 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					}
 				}
 			} else if m.currentSection == domain.SectionImages && len(m.images) > m.selectedIdx {
+				// Enter matches the documented "[Enter] Run": open the Run
+				// Container form (the heavy vulnerability scan moved to [v],
+				// see imageKeys), instead of surprising the user with a
+				// network-dependent scan on the primary activation key.
 				img := m.images[m.selectedIdx]
-				m.statusNotification = "Scanning " + img.Tag + " for vulnerabilities..."
-				cmds = append(cmds, m.dockerService.RunVulnScanCmd(img.Tag))
+				m.runForm = domain.RunContainerForm{ImageName: img.Tag, ContainerName: "", PortBindings: "8080:80"}
+				m.formActiveField = 0
+				m.activeModal = domain.ModalRunContainer
 			} else if m.currentSection == domain.SectionCompose && len(m.compose) > m.selectedIdx {
 				st := m.selectedCompose()
 				if st != nil {
@@ -1105,53 +1316,49 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			} else if m.currentSection == domain.SectionContainers && len(m.containers) > m.selectedIdx {
 				// Container removal (other tabs)
 				c := m.containers[m.selectedIdx]
-				m.confirmData = domain.ConfirmModalData{
+				m.openConfirm(domain.ConfirmModalData{
 					Title:       "Confirm Container Removal",
 					Message:     "Are you sure you want to forcibly remove this container?",
 					Action:      domain.ActionRemoveContainer,
 					TargetID:    c.ID,
 					TargetName:  c.Name,
 					IsDangerous: true,
-				}
-				m.activeModal = domain.ModalConfirm
+				})
 			} else if m.currentSection == domain.SectionImages && len(m.images) > m.selectedIdx {
 				// Image removal
 				img := m.images[m.selectedIdx]
-				m.confirmData = domain.ConfirmModalData{
+				m.openConfirm(domain.ConfirmModalData{
 					Title:       "Confirm Image Removal",
 					Message:     "Are you sure you want to forcibly remove this image?",
 					Action:      domain.ActionRemoveImage,
 					TargetID:    img.ID,
 					TargetName:  img.Tag,
 					IsDangerous: true,
-				}
-				m.activeModal = domain.ModalConfirm
+				})
 			} else if m.currentSection == domain.SectionVolumes && len(m.volumes) > m.selectedIdx {
 				// Volume removal
 				vol := m.volumes[m.selectedIdx]
-				m.confirmData = domain.ConfirmModalData{
+				m.openConfirm(domain.ConfirmModalData{
 					Title:       "Confirm Volume Removal",
 					Message:     "Are you sure you want to forcibly remove this volume?",
 					Action:      domain.ActionRemoveVolume,
 					TargetID:    vol.Name,
 					TargetName:  vol.Name,
 					IsDangerous: true,
-				}
-				m.activeModal = domain.ModalConfirm
+				})
 			} else if m.currentSection == domain.SectionCompose && m.composeTab == domain.ComposeTabContainers {
 				// Compose container removal
 				st := m.selectedCompose()
 				if st != nil && m.composeContainerSelIdx >= 0 && m.composeContainerSelIdx < len(st.Containers) {
 					c := st.Containers[m.composeContainerSelIdx]
-					m.confirmData = domain.ConfirmModalData{
+					m.openConfirm(domain.ConfirmModalData{
 						Title:       "Confirm Container Removal",
 						Message:     "Are you sure you want to forcibly remove this container?",
 						Action:      domain.ActionRemoveContainer,
 						TargetID:    c.ID,
 						TargetName:  c.Name,
 						IsDangerous: true,
-					}
-					m.activeModal = domain.ModalConfirm
+					})
 				}
 			} else if m.currentSection == domain.SectionCompose && m.composeTab == domain.ComposeTabImages {
 				// Compose image removal
@@ -1164,15 +1371,14 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 						if targetID == "" || targetID == "—" {
 							targetID = img.Tag
 						}
-						m.confirmData = domain.ConfirmModalData{
+						m.openConfirm(domain.ConfirmModalData{
 							Title:       "Confirm Image Removal",
 							Message:     "Are you sure you want to forcibly remove this image?",
 							Action:      domain.ActionRemoveImage,
 							TargetID:    targetID,
 							TargetName:  img.Tag,
 							IsDangerous: true,
-						}
-						m.activeModal = domain.ModalConfirm
+						})
 					}
 				}
 			} else if m.currentSection == domain.SectionCompose && m.composeTab == domain.ComposeTabVolumes {
@@ -1182,15 +1388,14 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					vols := m.composeStackVolumes(st)
 					if m.composeVolumeSelIdx >= 0 && m.composeVolumeSelIdx < len(vols) {
 						volName := vols[m.composeVolumeSelIdx].Name
-						m.confirmData = domain.ConfirmModalData{
+						m.openConfirm(domain.ConfirmModalData{
 							Title:       "Confirm Volume Removal",
 							Message:     "Are you sure you want to forcibly remove this volume?",
 							Action:      domain.ActionRemoveVolume,
 							TargetID:    volName,
 							TargetName:  volName,
 							IsDangerous: true,
-						}
-						m.activeModal = domain.ModalConfirm
+						})
 					}
 				}
 			}
@@ -1231,14 +1436,13 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					if len(paths) > 0 {
 						m.pendingDeletes = paths
 						m.pendingDeleteCont = true
-						m.confirmData = domain.ConfirmModalData{
+						m.openConfirm(domain.ConfirmModalData{
 							Title:       "Confirm Delete Container Path",
 							Message:     fmt.Sprintf("Delete %d item(s): %s?", len(paths), strings.Join(display, ", ")),
 							Action:      domain.ActionDeleteSelection,
 							TargetName:  strings.Join(display, ", "),
 							IsDangerous: true,
-						}
-						m.activeModal = domain.ModalConfirm
+						})
 					}
 				} else if len(m.localSelection) > 0 || len(m.localFiles) > m.selectedLocalIdx {
 					idxs := selectedOrCurrent(m.localSelection, m.selectedLocalIdx, len(m.localFiles))
@@ -1253,28 +1457,26 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					if len(paths) > 0 {
 						m.pendingDeletes = paths
 						m.pendingDeleteCont = false
-						m.confirmData = domain.ConfirmModalData{
+						m.openConfirm(domain.ConfirmModalData{
 							Title:       "Confirm Delete Local Path",
 							Message:     fmt.Sprintf("Delete %d item(s): %s?", len(paths), strings.Join(display, ", ")),
 							Action:      domain.ActionDeleteSelection,
 							TargetName:  strings.Join(display, ", "),
 							IsDangerous: true,
-						}
-						m.activeModal = domain.ModalConfirm
+						})
 					}
 				}
 				m.clearFileSelections()
 			} else if m.currentSection == domain.SectionContainers && m.currentTab == domain.TabTop && len(m.activeProcesses) > m.selectedProcIdx {
 				proc := m.activeProcesses[m.selectedProcIdx]
-				m.confirmData = domain.ConfirmModalData{
+				m.openConfirm(domain.ConfirmModalData{
 					Title:       "Kill Process",
 					Message:     fmt.Sprintf("Are you sure you want to kill process PID %s (%s)?", proc.PID, proc.Command),
 					Action:      domain.ActionKillProcess,
 					TargetID:    proc.PID,
 					TargetName:  proc.Command,
 					IsDangerous: true,
-				}
-				m.activeModal = domain.ModalConfirm
+				})
 			}
 
 		case "ctrl+r":
@@ -1314,15 +1516,10 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 						}
 					}
 				}
-			} else if m.currentSection == domain.SectionContainers && m.currentTab == domain.TabEnv && len(m.containers) > m.selectedIdx {
-				c := m.containers[m.selectedIdx]
-				m.editEnvForm = domain.EditEnvForm{
-					ContainerID: c.ID,
-					EnvContent:  strings.Join(c.Env, "\n"),
-					CursorPos:   0,
-				}
-				m.activeModal = domain.ModalEditEnv
 			} else if m.currentSection == domain.SectionContainers && len(m.containers) > m.selectedIdx {
+				// On the Env tab [e] opens the env manager (handleContainerToolKeys
+				// runs first); the raw editor is the env manager's [t] hand-off,
+				// so there is deliberately no direct ModalEditEnv branch here.
 				c := m.containers[m.selectedIdx]
 				cmds = append(cmds, m.dockerService.ExecContainerTTYCmd(c.ID))
 			}
@@ -1430,7 +1627,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.formActiveField = 0
 				m.activeModal = domain.ModalPullImage
 			} else if m.currentSection == domain.SectionSystem || m.currentSection == domain.SectionDiagnostics {
-				m.confirmData = domain.ConfirmModalData{
+				m.openConfirm(domain.ConfirmModalData{
 					Title:        "Prune Docker",
 					Message:      "Removes stopped containers, unused networks, and unused/dangling images. Volumes (data) are kept.",
 					Action:       domain.ActionPruneSystem,
@@ -1442,8 +1639,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					WhatFrees:    "Stopped containers, unused networks, and unused/dangling images.",
 					WhatKeeps:    "Volumes (your data), running containers, and images still in use.",
 					ActiveButton: 0,
-				}
-				m.activeModal = domain.ModalConfirm
+				})
 			}
 
 		case "b":
@@ -1452,7 +1648,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					m.statusNotification = docker.UnsupportedMsg("buildx")
 					break
 				}
-				m.confirmData = domain.ConfirmModalData{
+				m.openConfirm(domain.ConfirmModalData{
 					Title:       "Clean Build Cache",
 					Message:     "Removes build artifacts while keeping the source cache so rebuilds stay fast.",
 					Action:      domain.ActionPruneBuildxSourceCache,
@@ -1463,8 +1659,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					ShowRisk:    true,
 					WhatFrees:   "Build artifacts (exec cache).",
 					WhatKeeps:   "Source cache (git, local context) — rebuilds stay fast.",
-				}
-				m.activeModal = domain.ModalConfirm
+				})
 			}
 
 		case "B":
@@ -1473,7 +1668,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					m.statusNotification = docker.UnsupportedMsg("buildx")
 					break
 				}
-				m.confirmData = domain.ConfirmModalData{
+				m.openConfirm(domain.ConfirmModalData{
 					Title:       "Clean ALL Build Cache",
 					Message:     "Removes ALL build cache, including the source cache. Sources may need to be re-downloaded afterwards.",
 					Action:      domain.ActionPruneBuildxAll,
@@ -1484,8 +1679,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					ShowRisk:    true,
 					WhatFrees:   "ALL build cache, including the source cache.",
 					WhatKeeps:   "Nothing — git/local sources may need re-downloading.",
-				}
-				m.activeModal = domain.ModalConfirm
+				})
 			}
 
 		case "i":

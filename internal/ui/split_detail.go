@@ -33,8 +33,12 @@ func (m *Model) renderSplitWorkspace(layout Layout, wsWidth, mainHeight int) str
 	// height that remains. Without this the tall detail pane pushes the action
 	// hints out of the frame and the menu is truncated vertically; without
 	// wrapping the long hint lines overflow the right edge and get clipped.
-	contextMenu := m.workspaceContextMenu()
-	contextMenuView := lipgloss.NewStyle().Width(wsWidth).Render(contextMenu)
+	// Measure and wrap the context menu first so the panes can be sized to the
+	// height that remains. Without this the tall detail pane pushes the action
+	// hints out of the frame and the menu is truncated vertically; without
+	// wrapping the long hint lines overflow the right edge and get clipped.
+	// Shares the memoized styled+wrapped view with the plain workspace.
+	contextMenuView := m.workspaceContextMenuView(wsWidth)
 	m.workspaceChromeRows = lipgloss.Height(contextMenuView) + 1
 
 	// The outer Workspace frame is rendered with Height(mainHeight-2) and a

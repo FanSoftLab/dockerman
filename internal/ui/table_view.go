@@ -117,7 +117,6 @@ func calculateScrollOffset(selectedIdx, totalItems, maxLines int) int {
 	return offset
 }
 
-
 // withListScrollbar appends a selection-position scrollbar to a windowed table.
 // The bar height matches the table (header + data rows); the thumb tracks the
 // first visible index so it moves as the user navigates the list.
@@ -160,8 +159,13 @@ func (t *TableView) RenderContainers(containers []domain.ContainerItem, selected
 	if bodyW < 20 {
 		bodyW = t.width
 	}
-	cols := distributeCols(bodyW, []int{12, 16, 18, 10, 14}, 6)
-	idW, nameW, imgW, stateW, portsW, ipW := cols[0], cols[1], cols[2], cols[3], cols[4], cols[5]
+	// Preferred widths are [ID 8, IMAGE 16, STATE 12, PORTS 14, IP 12]; the
+	// trailing flexible slot from distributeCols is reassigned to NAME, the
+	// column users scan by (compose-style names truncate first otherwise).
+	// STATE gets 12 so "◐ restarting" (12 runes) fits instead of clipping
+	// exactly when the state differs from running.
+	cols := distributeCols(bodyW, []int{8, 16, 12, 14, 12}, 6)
+	idW, nameW, imgW, stateW, portsW, ipW := cols[0], cols[5], cols[1], cols[2], cols[3], cols[4]
 
 	// Pre-render header
 	var hdr strings.Builder
@@ -213,7 +217,7 @@ func (t *TableView) RenderContainers(containers []domain.ContainerItem, selected
 		writeGap(&row)
 		padWrite(&row, c.Name, nameW)
 		writeGap(&row)
-		padWrite(&row, c.Image, imgW)
+		padWrite(&row, shortImageName(c.Image), imgW)
 		writeGap(&row)
 		row.WriteString(state)
 		writeGap(&row)
@@ -225,6 +229,18 @@ func (t *TableView) RenderContainers(containers []domain.ContainerItem, selected
 		b.WriteByte('\n')
 	}
 	return t.withListScrollbar(b.String(), len(containers), maxLines, startIdx)
+}
+
+// shortImageName trims a fully-qualified image reference to its display form:
+// the registry prefix (and everything before the last path segment) is dropped
+// so the useful repo:tag tail fits the narrow IMAGE column. E.g.
+// "ghcr.io/org/app:1.2" renders as "app:1.2"; the full reference remains in
+// the detail pane and inspect output.
+func shortImageName(ref string) string {
+	if i := strings.LastIndex(ref, "/"); i >= 0 {
+		ref = ref[i+1:]
+	}
+	return ref
 }
 
 // padWrite appends s truncated (with ellipsis) to width runes, or right-padded
@@ -870,7 +886,7 @@ func padLine(s string, w int) string {
 			return s[:w]
 		}
 		// pad with spaces
-		return s + spaces(w - len(s))
+		return s + spaces(w-len(s))
 	}
 	// Fallback for non-ASCII: use rune-based logic
 	n := utf8.RuneCountInString(s)

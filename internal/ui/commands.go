@@ -84,6 +84,7 @@ func (m *Model) commandRegistry() []UICommand {
 		cont("Commit container", "C", "C"),
 		cont("Open Run Container", "c", "c"),
 		cont("Container shell (exec)", "e", "e"),
+		cont("Inspect container", "i", "i"),
 	)
 
 	// Images.
@@ -105,9 +106,13 @@ func (m *Model) commandRegistry() []UICommand {
 		img("Push image", "P", "P"),
 		img("Update image", "u", "u"),
 		img("Remove image", "d", "d"),
-		img("Search images", "S", "S"),
+		img("Search Docker Hub", "F", "F"),
 		img("Remove dangling images", "X", "X"),
 		img("Remove unused images", "Z", "Z"),
+		img("Save image", "s", "s"),
+		img("Run container from image", "V", "V"),
+		img("Scan image vulnerabilities", "v", "v"),
+		img("Show image layers", "l", "l"),
 	)
 
 	// Volumes.
@@ -182,6 +187,42 @@ func (m *Model) commandRegistry() []UICommand {
 			return m.execSectionKey(domain.SectionSystem, domain.TabDetails, "c")
 		},
 	})
+
+	// UI-level commands (the global keys that had no palette entries).
+	cmds = append(cmds,
+		UICommand{
+			ID: "ui.help", Title: "Open help cheatsheet", Category: "UI", KeyHint: "?",
+			Run: func(m *Model) (tea.Model, tea.Cmd) {
+				m.openHelp()
+				return m, nil
+			},
+		},
+		UICommand{
+			ID: "ui.split", Title: "Toggle split detail panes", Category: "UI", KeyHint: "z",
+			Run: func(m *Model) (tea.Model, tea.Cmd) {
+				return m.execSectionKey(domain.SectionContainers, domain.TabDetails, "z")
+			},
+		},
+		UICommand{
+			ID: "ui.actionbar", Title: "Expand / collapse action hints", Category: "UI", KeyHint: ".",
+			Run: func(m *Model) (tea.Model, tea.Cmd) {
+				return m.execSectionKey(domain.SectionContainers, domain.TabDetails, ".")
+			},
+		},
+		UICommand{
+			ID: "ui.refresh", Title: "Refresh current section", Category: "UI", KeyHint: "ctrl+r",
+			Run: func(m *Model) (tea.Model, tea.Cmd) {
+				m.currentFocus = domain.FocusWorkspace
+				return m, m.refreshCurrentSectionCmd()
+			},
+		},
+		UICommand{
+			ID: "ui.quit", Title: "Quit dockerman", Category: "UI", KeyHint: "q",
+			Run: func(m *Model) (tea.Model, tea.Cmd) {
+				return m, tea.Quit
+			},
+		},
+	)
 
 	return cmds
 }

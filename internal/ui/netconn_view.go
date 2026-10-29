@@ -213,8 +213,10 @@ func (m *Model) handleNetConnKeys(msg tea.KeyMsg) (tea.Cmd, bool) {
 				*input = (*input)[:len(*input)-1]
 			}
 		default:
-			if len(msg.Runes) == 1 && msg.Runes[0] >= 32 && msg.Runes[0] != 127 {
-				*input += string(msg.Runes[0])
+			for _, r := range msg.Runes {
+				if r >= 32 && r != 127 {
+					*input += string(r)
+				}
 			}
 		}
 		return nil, true
@@ -241,6 +243,16 @@ func (m *Model) handleNetConnKeys(msg tea.KeyMsg) (tea.Cmd, bool) {
 	case "end":
 		m.netConnSel = total - 1
 		m.clampNetConnView(total)
+	case "g":
+		m.netConnSel = 0
+		m.clampNetConnView(total)
+	case "G":
+		m.netConnSel = total - 1
+		m.clampNetConnView(total)
+	case "ctrl+u":
+		m.moveNetConnSel(-page)
+	case "ctrl+d":
+		m.moveNetConnSel(page)
 	case "/":
 		m.netConnSearchMode = true
 		m.netConnSearchInput = m.netConnSearch
