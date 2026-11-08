@@ -725,6 +725,7 @@ func (m *Model) composeListMove(delta int) tea.Cmd {
 		m.selectedIdx = next
 		m.selectedComposeName = m.compose[next].Name
 		m.resetComposeSubSelection()
+		m.markDirty()
 		return m.loadComposeTabContentCmd()
 	}
 
@@ -747,6 +748,7 @@ func (m *Model) composeListMove(delta int) tea.Cmd {
 		m.selectedIdx = next
 		m.selectedComposeName = m.compose[next].Name
 		m.resetComposeSubSelection()
+		m.markDirty()
 		return m.loadComposeTabContentCmd()
 	}
 
@@ -780,6 +782,9 @@ func (m *Model) composeListMove(delta int) tea.Cmd {
 	if next >= n {
 		next = n - 1
 	}
+	if next == cur {
+		return nil
+	}
 	switch m.composeTab {
 	case domain.ComposeTabConfig:
 		m.composeConfigSel = next
@@ -792,6 +797,7 @@ func (m *Model) composeListMove(delta int) tea.Cmd {
 	case domain.ComposeTabVolumes:
 		m.composeVolumeSelIdx = next
 	}
+	m.markDirty()
 	return nil
 }
 

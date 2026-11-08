@@ -13,10 +13,11 @@ nbproject
 .buildpath
 .project
 .settings
-.git/*
-.kilo/*
+.git
+.kilo
 test_results.log
 dist/*
+.openidea
 
 /dockerman*
 ui.test

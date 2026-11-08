@@ -93,6 +93,12 @@ func (r *ResourceRing) Last() (ResourceSample, bool) {
 	return r.samples[idx], true
 }
 
+// CacheKey returns a value that changes when the ring buffer content changes.
+// Used for cache invalidation in AveragesForCached.
+func (r *ResourceRing) CacheKey() uint64 {
+	return uint64(r.count)<<32 | uint64(r.head)
+}
+
 // ResourceAverages is the aggregate of a time window of samples.
 type ResourceAverages struct {
 	Window  time.Duration
@@ -159,6 +165,31 @@ func AveragesFor(samples []ResourceSample, now time.Time) []ResourceAverages {
 	for _, w := range resourceWindows {
 		out = append(out, AverageOver(samples, w, now))
 	}
+	return out
+}
+
+// AveragesCache holds cached aggregate computations.
+type AveragesCache struct {
+	key   uint64
+	at    time.Time
+	avgs  []ResourceAverages
+}
+
+// AveragesForCached computes the 1m/5m/15m aggregates with caching.
+// The cache is invalidated when the samples slice changes (new sample added).
+// cacheKey should be a value that changes when the underlying data changes
+// (e.g., ring buffer count * capacity + head).
+func AveragesForCached(samples []ResourceSample, now time.Time, cacheKey uint64, cache *AveragesCache) []ResourceAverages {
+	if cache.key == cacheKey && cache.at.Equal(now) && len(cache.avgs) == len(resourceWindows) {
+		return cache.avgs
+	}
+	out := make([]ResourceAverages, 0, len(resourceWindows))
+	for _, w := range resourceWindows {
+		out = append(out, AverageOver(samples, w, now))
+	}
+	cache.key = cacheKey
+	cache.at = now
+	cache.avgs = out
 	return out
 }
 

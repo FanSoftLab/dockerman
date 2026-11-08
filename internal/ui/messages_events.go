@@ -7,6 +7,7 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 
 	"dockerman/internal/docker"
+	"dockerman/internal/domain"
 )
 
 // handleEventsMessages applies an events-stream message and returns follow-up
@@ -32,6 +33,9 @@ func (m *Model) handleEventsMessages(msg tea.Msg) []tea.Cmd {
 					m.events = m.events[len(m.events)-eventBufferCap:]
 				}
 				m.updateCounts()
+				if m.currentSection == domain.SectionEvents {
+					m.markDirty()
+				}
 			}
 			if m.eventStreamCh != nil {
 				cmds = append(cmds, m.dockerService.ReadEventsStreamCmd(m.eventStreamCh, msg.Gen))

@@ -206,6 +206,7 @@ func (m *Model) moveListSelection(delta int) tea.Cmd {
 			return nil
 		}
 		m.afterListSelectionChange()
+		m.markDirty()
 		return m.loadSectionEntityCmd()
 	}
 
@@ -230,6 +231,7 @@ func (m *Model) moveListSelection(delta int) tea.Cmd {
 	}
 	m.selectedIdx = idxs[np]
 	m.afterListSelectionChange()
+	m.markDirty()
 	return m.loadSectionEntityCmd()
 }
 

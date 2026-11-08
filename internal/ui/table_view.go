@@ -410,9 +410,10 @@ func sumInts(a []int) int {
 	return s
 }
 
-// writeGap appends the standard column gap.
+// writeGap appends the standard column gap (constant 2 spaces).
+// Uses pre-computed spaceCache to avoid repeated allocations.
 func writeGap(b *strings.Builder) {
-	b.WriteString(strings.Repeat(" ", colGap))
+	b.WriteString(spaceCache[colGap])
 }
 
 // selectionMark returns a left-edge indicator for the active row.

@@ -93,6 +93,7 @@ func (m *Model) handleContainerMessages(msg tea.Msg) []tea.Cmd {
 				m.clampSelection(len(m.containers))
 			}
 			m.updateCounts()
+			m.markDirty()
 		}
 
 	case docker.ContainerEnvLoadedMsg:

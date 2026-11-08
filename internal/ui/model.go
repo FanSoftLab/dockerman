@@ -124,6 +124,28 @@ type Model struct {
 	// status, active container, or host/engine info changes.
 	headerCache  string
 	headerCacheK headerCacheKey
+
+	// logMatchedCache is a reusable slice for tracking search-matched lines in
+	// renderLogLines, avoiding map allocation per frame.
+	logMatchedCache []bool
+
+	// frameCache holds the fully composed frame string. When frameCacheValid is
+	// true, View() returns this immediately without re-composing components.
+	// Invalidated by markDirty() whenever state changes that affects rendering.
+	frameCache     string
+	frameCacheValid bool
+}
+
+// logLineFormatCache holds pre-computed line number strings for fast log rendering.
+// Initialized once at startup to avoid fmt.Sprintf per log line.
+var logLineFormatCache []string
+
+func init() {
+	const maxLines = 100000
+	logLineFormatCache = make([]string, maxLines)
+	for i := 1; i < maxLines; i++ {
+		logLineFormatCache[i] = fmt.Sprintf("%5d│ ", i)
+	}
 }
 
 // NewModel constructs the root application model. It initializes all embedded
@@ -810,6 +832,7 @@ func (m *Model) switchSection(sec domain.Section) {
 	if m.currentSection != domain.SectionEvents {
 		m.stopEventStream()
 	}
+	m.markDirty()
 }
 
 // sectionInNavOrder returns the section `delta` positions away from the
@@ -1372,6 +1395,7 @@ func (m *Model) sectionTabClick(contentX int) tea.Cmd {
 				} else {
 					m.currentFocus = domain.FocusWorkspace
 				}
+				m.markDirty()
 				return m.loadContainerTabContentCmd()
 			}
 		}
@@ -1380,6 +1404,7 @@ func (m *Model) sectionTabClick(contentX int) tea.Cmd {
 		if t, ok := handleTabClick(contentX, domain.ImageTabs(), prev,
 			func(t domain.ImageTab, on bool) int { return m.tabWidthFor(t.String(), on) }); ok && t != prev {
 			m.imageTab = t
+			m.markDirty()
 			return m.loadImageTabContentCmd()
 		}
 	case domain.SectionVolumes:
@@ -1387,6 +1412,7 @@ func (m *Model) sectionTabClick(contentX int) tea.Cmd {
 		if t, ok := handleTabClick(contentX, domain.VolumeTabs(), prev,
 			func(t domain.VolumeTab, on bool) int { return m.tabWidthFor(t.String(), on) }); ok && t != prev {
 			m.volumeTab = t
+			m.markDirty()
 			return m.loadVolumeTabContentCmd()
 		}
 	case domain.SectionDiagnostics:
@@ -1395,6 +1421,7 @@ func (m *Model) sectionTabClick(contentX int) tea.Cmd {
 			func(t domain.DiagnosticTab, on bool) int { return m.tabWidthFor(t.String(), on) }); ok && t != prev {
 			m.diagnosticTab = t
 			m.diagnosticScroll = 0
+			m.markDirty()
 		}
 	case domain.SectionCompose:
 		prev := m.composeTab
@@ -1402,6 +1429,7 @@ func (m *Model) sectionTabClick(contentX int) tea.Cmd {
 			func(t domain.ComposeTab, on bool) int { return m.tabWidthFor(t.String(), on) }); ok && t != prev {
 			m.composeTab = t
 			m.resetComposeSubSelection()
+			m.markDirty()
 			return m.loadComposeTabContentCmd()
 		}
 	}
@@ -2908,7 +2936,13 @@ func (m *Model) renderStepBar() string {
 // logRowPlain returns the unstyled gutter + text of logical line i, used as
 // the base for whole-row highlights (cursor, search hit, dim).
 func (m *Model) logRowPlain(i int) string {
-	return fmt.Sprintf("%5d│ %s", i+1, m.logView[i])
+	// Use pre-computed line number format for common case (up to 99999) to avoid
+	// fmt.Sprintf allocation per call.
+	lineNum := i + 1
+	if lineNum < len(logLineFormatCache) {
+		return logLineFormatCache[lineNum] + m.logView[i]
+	}
+	return fmt.Sprintf("%5d│ %s", lineNum, m.logView[i])
 }
 
 // ensureLogRowsCache rebuilds the per-line styled rows (gutter + plain text,
@@ -2924,8 +2958,16 @@ func (m *Model) ensureLogRowsCache() {
 			m.logRowsCache[i] = m.styles.MutedText.Render(m.logRowPlain(i))
 			continue
 		}
-		num := fmt.Sprintf("%5d", i+1)
-		m.logRowsCache[i] = m.styles.LogGutter.Render(num) + m.styles.LogGutterSep.Render("│") + " " + m.logView[i]
+		// Use pre-computed line number format instead of fmt.Sprintf
+		lineNum := i + 1
+		if lineNum < len(logLineFormatCache) {
+			// Extract just the number part (first 5 chars) without "│ "
+			num := logLineFormatCache[lineNum][:5]
+			m.logRowsCache[i] = m.styles.LogGutter.Render(num) + m.styles.LogGutterSep.Render("│") + " " + m.logView[i]
+		} else {
+			num := fmt.Sprintf("%5d", lineNum)
+			m.logRowsCache[i] = m.styles.LogGutter.Render(num) + m.styles.LogGutterSep.Render("│") + " " + m.logView[i]
+		}
 	}
 	m.logRowsCacheK = m.logViewGen
 }
@@ -2934,19 +2976,32 @@ func (m *Model) renderLogLines() string {
 	m.ensureLogRowsCache()
 	// Build a set of matched line indices so every search hit is highlighted as a
 	// whole line, with the active match using the same (brighter) style.
-	matched := make(map[int]bool)
+	// Use slice instead of map for O(1) lookup with less allocation.
+	matched := m.logMatchedCache
+	if cap(matched) < len(m.logView) {
+		matched = make([]bool, len(m.logView))
+	} else {
+		matched = matched[:len(m.logView)]
+	}
+	// Clear only the needed portion
+	for i := range matched {
+		matched[i] = false
+	}
 	curMatch := -1
 	if m.logSearchQuery != "" && len(m.logSearchMatches) > 0 {
 		for _, idx := range m.logSearchMatches {
-			matched[idx] = true
+			if idx < len(matched) {
+				matched[idx] = true
+			}
 		}
 		curMatch = m.logSearchMatches[m.logSearchIdx]
 	}
+	m.logMatchedCache = matched // Save for reuse
 	var b strings.Builder
 	b.Grow(len(m.logView) * 40)
 	for i := range m.logView {
 		switch {
-		case i == curMatch || matched[i]:
+		case i == curMatch || (i < len(matched) && matched[i]):
 			b.WriteString(m.styles.LogSearchHit.Render(m.logRowPlain(i)))
 		case i == m.logCursorLine:
 			b.WriteString(m.styles.LogCursor.Render(m.logRowPlain(i)))
@@ -3513,21 +3568,31 @@ func (m *Model) View() string {
 		return fmt.Sprintf("\n  Error: %v\n\n  Press q to exit.\n", m.err)
 	}
 
+	// Fast path: return cached base frame if nothing changed and no overlay active.
+	// Overlays (modals, palette, toasts, bell) are composed on top each frame.
+	if m.frameCacheValid && m.activeModal == domain.ModalNone && !m.palette.open && len(m.queue) == 0 && !m.bellPending {
+		return m.frameCache
+	}
+
 	headerView := m.renderHeader()
 	sidebarView := m.renderSidebar()
 	workspaceView := m.renderWorkspace()
 	footerView := m.renderFooter()
 
 	mainContent := lipgloss.JoinHorizontal(lipgloss.Top, sidebarView, workspaceView)
-	layout := lipgloss.JoinVertical(lipgloss.Left, headerView, mainContent, footerView)
+	baseLayout := lipgloss.JoinVertical(lipgloss.Left, headerView, mainContent, footerView)
+
+	// Cache the base layout (without overlays) for next frame.
+	m.frameCache = baseLayout
+	m.frameCacheValid = true
 
 	// Modals composite over the live UI (like toasts/palette) so the
 	// underlying interface remains visible around the dialog.
 	if modal := m.renderActiveModal(); modal != "" {
-		layout = m.composeModal(layout, modal)
+		baseLayout = m.composeModal(baseLayout, modal)
 	}
 
-	frame := m.composePalette(m.composeToasts(layout))
+	frame := m.composePalette(m.composeToasts(baseLayout))
 	if m.bellPending {
 		// Terminal bell for the last error notification: bubbletea v1 has no
 		// bell command, so the BEL rides the next frame once and clears.
@@ -4738,6 +4803,13 @@ func (m *Model) buildFooter(key footerCacheKey) string {
 	}
 	return footer
 }
+
+// markDirty invalidates the full-frame cache so the next View() recomposes.
+// Call this whenever model state changes that affects rendering.
+func (m *Model) markDirty() {
+	m.frameCacheValid = false
+}
+
 func (m *Model) buildEventsOptions() docker.EventsOptions {
 	args := filters.NewArgs()
 	f := m.eventFilterOpts

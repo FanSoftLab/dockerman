@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"github.com/docker/docker/api/types/container"
 	"io"
 	"os"
@@ -177,28 +178,39 @@ func (d *DockerService) measureVolumeSizes(items []domain.VolumeItem) {
 	wg.Wait()
 }
 
-// duVolume runs `du -sb <mountpoint>` on the host. It returns
-// VolumeSizeUnknown when the path cannot be read (the daemon's volume dir is
-// often root-only), so the UI can degrade to "n/a".
+// duVolume calculates the disk usage of a volume mountpoint using Go's native
+// filesystem walking instead of spawning `du -sb` subprocess. This avoids the
+// overhead of process creation and is significantly faster for large volumes.
+// Returns VolumeSizeUnknown when the path cannot be read.
 func duVolume(mountpoint string) int64 {
 	if mountpoint == "" {
 		return VolumeSizeUnknown
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	out, err := exec.CommandContext(ctx, "du", "-sb", mountpoint).Output()
+
+	var totalSize int64
+	err := filepath.WalkDir(mountpoint, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			// Skip unreadable directories/files but continue walking
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		default:
+		}
+		if d.Type().IsRegular() {
+			if info, err := d.Info(); err == nil {
+				totalSize += info.Size()
+			}
+		}
+		return nil
+	})
 	if err != nil {
 		return VolumeSizeUnknown
 	}
-	fields := strings.Fields(string(out))
-	if len(fields) == 0 {
-		return VolumeSizeUnknown
-	}
-	sz, perr := strconv.ParseInt(fields[0], 10, 64)
-	if perr != nil {
-		return VolumeSizeUnknown
-	}
-	return sz
+	return totalSize
 }
 
 // formatVolumeSize renders a volume size, degrading to "n/a" when it could not

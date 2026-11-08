@@ -112,6 +112,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.lastAlertEval = time.Now()
 			m.activeAlerts = m.evaluateAlerts()
 			m.alertsGen++
+			m.markDirty()
 		}
 
 		cmds = append(cmds, m.tickEvery())
@@ -422,16 +423,19 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				if m.logCursorLine > 0 {
 					m.logCursorLine--
 					m.logFollow = false
+					m.markDirty()
 				}
 			case "down", "j":
 				if m.logCursorLine < len(m.logView)-1 {
 					m.logCursorLine++
 					m.logFollow = false
+					m.markDirty()
 				}
 			case "home":
 				m.logCursorLine = 0
 				m.logFollow = false
 				m.logsViewport.GotoTop()
+				m.markDirty()
 			case "end", "G":
 				// G is the vim alias of End: cursor to the last log line and
 				// jump the viewport to the bottom without re-enabling follow.
@@ -442,11 +446,13 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				}
 				m.logFollow = false
 				m.logsViewport.GotoBottom()
+				m.markDirty()
 			case "f":
 				m.logFollow = !m.logFollow
 				if m.logFollow {
 					m.logsViewport.GotoBottom()
 				}
+				m.markDirty()
 				return m, tea.Batch(cmds...)
 			case "g":
 				m.logGotoMode = true
@@ -458,9 +464,11 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				return m, tea.Batch(cmds...)
 			case "n":
 				m.nextLogSearch(1)
+				m.markDirty()
 				return m, tea.Batch(cmds...)
 			case "N":
 				m.nextLogSearch(-1)
+				m.markDirty()
 				return m, tea.Batch(cmds...)
 
 			// --- Phase 1 advanced log controls ---
@@ -485,6 +493,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					m.statusNotification = "Logs resumed"
 					m.setLogsContent()
 				}
+				m.markDirty()
 				return m, tea.Batch(cmds...)
 			case "C":
 				m.logLines = nil
@@ -492,14 +501,17 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.logSearchMatches = nil
 				m.logSearchIdx = 0
 				m.setLogsContent()
+				m.markDirty()
 				return m, tea.Batch(cmds...)
 			case "J":
 				m.logFilter.JSONMode = !m.logFilter.JSONMode
 				m.setLogsContent()
+				m.markDirty()
 				return m, tea.Batch(cmds...)
 			case "D":
 				m.logFilter.DimNonMatch = !m.logFilter.DimNonMatch
 				m.setLogsContent()
+				m.markDirty()
 				return m, tea.Batch(cmds...)
 			case "T":
 				// Timestamps are a daemon-side option, so the stream restarts.
@@ -635,15 +647,18 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				} else {
 					m.currentFocus = domain.FocusFilePaneLocal
 				}
+				m.markDirty()
 			} else if m.currentSection == domain.SectionCompose && m.currentFocus == domain.FocusWorkspace && m.composeHasSubList() {
 				// Toggle focus between upper stack table and lower tab list.
 				m.composeSubListFocus = !m.composeSubListFocus
+				m.markDirty()
 			} else {
 				if m.currentFocus == domain.FocusSidebar {
 					m.currentFocus = domain.FocusWorkspace
 				} else {
 					m.currentFocus = domain.FocusSidebar
 				}
+				m.markDirty()
 			}
 
 		case "1", "2", "3", "4", "5", "6", "7", "8":
@@ -676,22 +691,26 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					} else {
 						m.currentFocus = domain.FocusWorkspace
 					}
+					m.markDirty()
 					cmds = append(cmds, m.loadContainerTabContentCmd())
 				}
 			case domain.SectionImages:
 				if tabs := domain.ImageTabs(); tabIdx < len(tabs) {
 					m.imageTab = tabs[tabIdx]
+					m.markDirty()
 					cmds = append(cmds, m.loadImageTabContentCmd())
 				}
 			case domain.SectionVolumes:
 				if tabs := domain.VolumeTabs(); tabIdx < len(tabs) {
 					m.volumeTab = tabs[tabIdx]
+					m.markDirty()
 					cmds = append(cmds, m.loadVolumeTabContentCmd())
 				}
 			case domain.SectionCompose:
 				if tabs := domain.ComposeTabs(); tabIdx < len(tabs) {
 					m.composeTab = tabs[tabIdx]
 					m.resetComposeSubSelection()
+					m.markDirty()
 					cmds = append(cmds, m.loadComposeTabContentCmd())
 				}
 			case domain.SectionDiagnostics:

@@ -241,14 +241,15 @@ func DefaultStyles() Styles {
 		LogsBox: lipgloss.NewStyle().
 			Foreground(ColorText),
 
-		StatusRunning: lipgloss.NewStyle().Foreground(ColorRunning),
-		StatusStopped: lipgloss.NewStyle().Foreground(ColorStopped),
-		StatusWarning: lipgloss.NewStyle().Foreground(ColorWarning),
-		MutedText:     lipgloss.NewStyle().Foreground(ColorMuted),
-		AccentText:    lipgloss.NewStyle().Foreground(ColorAccent),
-		CleanText:     lipgloss.NewStyle().Foreground(ColorText),
-		FieldKey:      lipgloss.NewStyle().Foreground(ColorFieldKey),
-		FieldValue:    lipgloss.NewStyle().Foreground(ColorFieldValue),
+		// Inline styles: only color/formatting, no layout — avoids ANSI width scans.
+		StatusRunning: lipgloss.NewStyle().Foreground(ColorRunning).Inline(true),
+		StatusStopped: lipgloss.NewStyle().Foreground(ColorStopped).Inline(true),
+		StatusWarning: lipgloss.NewStyle().Foreground(ColorWarning).Inline(true),
+		MutedText:     lipgloss.NewStyle().Foreground(ColorMuted).Inline(true),
+		AccentText:    lipgloss.NewStyle().Foreground(ColorAccent).Inline(true),
+		CleanText:     lipgloss.NewStyle().Foreground(ColorText).Inline(true),
+		FieldKey:      lipgloss.NewStyle().Foreground(ColorFieldKey).Inline(true),
+		FieldValue:    lipgloss.NewStyle().Foreground(ColorFieldValue).Inline(true),
 
 		Button: lipgloss.NewStyle().
 			Foreground(ColorButtonText).
@@ -284,11 +285,12 @@ func DefaultStyles() Styles {
 		FileRegular: lipgloss.NewStyle().
 			Foreground(ColorText),
 
-		LogTime:  lipgloss.NewStyle().Foreground(ColorLogTime),
-		LogError: lipgloss.NewStyle().Foreground(ColorLogError),
-		LogWarn:  lipgloss.NewStyle().Foreground(ColorLogWarn),
-		LogInfo:  lipgloss.NewStyle().Foreground(ColorLogInfo),
-		LogDebug: lipgloss.NewStyle().Foreground(ColorLogDebug),
+		// Inline styles for log levels and toasts.
+		LogTime:  lipgloss.NewStyle().Foreground(ColorLogTime).Inline(true),
+		LogError: lipgloss.NewStyle().Foreground(ColorLogError).Inline(true),
+		LogWarn:  lipgloss.NewStyle().Foreground(ColorLogWarn).Inline(true),
+		LogInfo:  lipgloss.NewStyle().Foreground(ColorLogInfo).Inline(true),
+		LogDebug: lipgloss.NewStyle().Foreground(ColorLogDebug).Inline(true),
 		// Quiet gutter: dim numbers on a slightly darker strip, right-aligned.
 		LogGutter: lipgloss.NewStyle().
 			Foreground(ColorLogGutterFg).
@@ -316,9 +318,10 @@ func DefaultStyles() Styles {
 			BorderForeground(ColorBorder).
 			Background(ColorModalBg).
 			Padding(0, 1),
-		ToastInfo:    lipgloss.NewStyle().Foreground(ColorLogInfo),
-		ToastWarn:    lipgloss.NewStyle().Foreground(ColorWarning),
-		ToastError:   lipgloss.NewStyle().Foreground(ColorDanger),
-		ToastSuccess: lipgloss.NewStyle().Foreground(ColorRunning),
+		// Inline styles for toasts.
+		ToastInfo:    lipgloss.NewStyle().Foreground(ColorLogInfo).Inline(true),
+		ToastWarn:    lipgloss.NewStyle().Foreground(ColorWarning).Inline(true),
+		ToastError:   lipgloss.NewStyle().Foreground(ColorDanger).Inline(true),
+		ToastSuccess: lipgloss.NewStyle().Foreground(ColorRunning).Inline(true),
 	}
 }

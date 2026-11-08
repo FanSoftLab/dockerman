@@ -215,6 +215,7 @@ func (m *Model) handleCoreMessages(msg tea.Msg) (stop bool, cmds []tea.Cmd) {
 				cmds = append(cmds, m.loadSectionEntityCmd())
 			}
 			m.updateCounts()
+			m.markDirty()
 		}
 
 	case docker.VolumesLoadedMsg:
@@ -245,6 +246,7 @@ func (m *Model) handleCoreMessages(msg tea.Msg) (stop bool, cmds []tea.Cmd) {
 					m.orphanSel = 0
 				}
 			}
+			m.markDirty()
 		}
 
 	case docker.NetworksLoadedMsg:
@@ -260,6 +262,7 @@ func (m *Model) handleCoreMessages(msg tea.Msg) (stop bool, cmds []tea.Cmd) {
 				m.restoreSectionSelection()
 			}
 			m.updateCounts()
+			m.markDirty()
 		}
 
 	case docker.ImagesLoadedMsg:
@@ -276,6 +279,7 @@ func (m *Model) handleCoreMessages(msg tea.Msg) (stop bool, cmds []tea.Cmd) {
 				cmds = append(cmds, m.loadSectionEntityCmd())
 			}
 			m.updateCounts()
+			m.markDirty()
 		}
 
 	case docker.DiskUsageMsg:
@@ -291,6 +295,7 @@ func (m *Model) handleCoreMessages(msg tea.Msg) (stop bool, cmds []tea.Cmd) {
 			m.activeAlerts = m.evaluateAlerts()
 			m.alertsGen++
 			m.lastAlertEval = time.Now()
+			m.markDirty()
 		}
 
 	case docker.SystemStatsMsg:
@@ -301,6 +306,7 @@ func (m *Model) handleCoreMessages(msg tea.Msg) (stop bool, cmds []tea.Cmd) {
 			// Sidebar counts are derived from already-loaded slices rather
 			// than re-fetched on every stats tick (see FetchSystemStatsCmd).
 			m.updateCounts()
+			m.markDirty()
 		}
 	}
 	return false, cmds
