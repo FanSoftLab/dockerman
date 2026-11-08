@@ -166,6 +166,63 @@ newgrp docker
 - Run `docker ps` — should list containers without error
 - Start dockerman — should connect successfully
 
+### "Cannot connect to rootless Docker daemon"
+
+**Symptoms:**
+- App starts but shows "Disconnected" or empty lists
+- Error: `dial unix /run/user/1000/docker.sock: connect: no such file or directory`
+- Using rootless Docker (`dockerd-rootless.sh`) but dockerman cannot find the socket
+
+**Verified Causes:**
+1. Rootless Docker daemon not running
+2. Rootless Docker socket at non-standard path
+3. `XDG_RUNTIME_DIR` not set correctly
+
+**Diagnostic Checks:**
+1. Run `docker ps` — if it works, rootless daemon is reachable
+2. Check `systemctl --user status docker` — verify rootless daemon status
+3. Check `ls -la $XDG_RUNTIME_DIR/docker.sock` — verify rootless socket exists
+4. Check `ls -la ~/.docker/run/docker.sock` — verify legacy rootless socket
+5. Run `echo $XDG_RUNTIME_DIR` — verify it's set (typically `/run/user/1000`)
+
+**Resolution:**
+
+1. **Start rootless Docker daemon**
+   ```bash
+   # Enable and start rootless Docker
+   systemctl --user enable --now docker
+   
+   # Or start manually
+   dockerd-rootless.sh &
+   
+   # Verify
+   docker ps
+   ./dockerman
+   ```
+
+2. **Override socket path if non-standard**
+   ```bash
+   # If rootless Docker uses a custom socket location
+   export DOCKER_HOST=unix://$XDG_RUNTIME_DIR/docker.sock
+   ./dockerman
+   
+   # Or for legacy location
+   export DOCKER_HOST=unix://$HOME/.docker/run/docker.sock
+   ./dockerman
+   ```
+
+3. **Set XDG_RUNTIME_DIR if missing**
+   ```bash
+   export XDG_RUNTIME_DIR=/run/user/$(id -u)
+   ./dockerman
+   ```
+
+**Verification:**
+- Run `docker ps` — should list containers without error
+- Start dockerman — should show "Connected" in header with "docker" engine indicator
+- Sidebar counts should populate
+- `Engine Status` in System section should show the rootless socket path
+
 ### "Permission denied" when saving files (exports, logs)
 
 **Verified Cause:** Config directory or file owned by root or wrong permissions.

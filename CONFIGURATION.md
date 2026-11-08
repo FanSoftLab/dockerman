@@ -176,17 +176,25 @@ These environment variables override configuration and control engine detection:
 | `DOCKERMAN_ENGINE` | `docker`, `podman` | Force specific container engine |
 | `DOCKER_HOST` | Unix socket path or `tcp://host:port` | Override Docker API endpoint |
 | `DOCKER_CONFIG` | Path | Alternative Docker config directory |
-| `XDG_RUNTIME_DIR` | Path | Used for Podman socket discovery (`$XDG_RUNTIME_DIR/podman/podman.sock`) |
+| `XDG_RUNTIME_DIR` | Path | Used for rootless Docker/Podman socket discovery |
 
 ### Engine Detection Priority
 
 1. `DOCKERMAN_ENGINE=podman|docker` — explicit override
 2. `DOCKER_HOST` — use given API socket (works with both)
-3. Probe `/var/run/docker.sock` (Docker)
+3. Probe Docker sockets in order (rootful first, then rootless):
+   - `/var/run/docker.sock` (rootful Docker)
+   - `/run/docker.sock` (rootful Docker, alternate)
+   - `$XDG_RUNTIME_DIR/docker.sock` (rootless Docker)
+   - `/run/user/$UID/docker.sock` (rootless Docker)
+   - `~/.docker/run/docker.sock` (legacy rootless Docker)
 4. Probe Podman sockets in order:
    - `$XDG_RUNTIME_DIR/podman/podman.sock`
    - `/run/user/$UID/podman/podman.sock`
    - `/run/podman/podman.sock`
+   - `/var/run/podman/podman.sock`
+
+CLI operations (`compose`, `system df`, `prune`, `exec`, `run`, …) call the matching binary (`docker` or `podman`) based on the detected engine.
 
 CLI operations (`compose`, `system df`, `prune`, `exec`, `run`, …) call the matching binary (`docker` or `podman`) based on the detected engine.
 

@@ -6,13 +6,38 @@ dockerman auto-detects Docker or Podman.
 
 1. `DOCKERMAN_ENGINE=podman|docker` — explicit override
 2. `DOCKER_HOST` — use given API socket (works with both)
-3. Probe `/var/run/docker.sock` (Docker)
+3. Probe Docker sockets in order (rootful first, then rootless):
+   - `/var/run/docker.sock` (rootful Docker)
+   - `/run/docker.sock` (rootful Docker, alternate)
+   - `$XDG_RUNTIME_DIR/docker.sock` (rootless Docker)
+   - `/run/user/$UID/docker.sock` (rootless Docker)
+   - `~/.docker/run/docker.sock` (legacy rootless Docker)
 4. Probe Podman sockets in order:
    - `$XDG_RUNTIME_DIR/podman/podman.sock`
    - `/run/user/$UID/podman/podman.sock`
    - `/run/podman/podman.sock`
+   - `/var/run/podman/podman.sock`
 
 CLI operations (`compose`, `system df`, `prune`, `exec`, `run`, …) call the matching binary (`docker` or `podman`) based on the detected engine.
+
+## Quick Start (Rootless Docker)
+
+```bash
+# Enable and start rootless Docker
+systemctl --user enable --now docker
+
+# Or start manually
+dockerd-rootless.sh &
+
+# Verify
+docker ps
+
+# Optional: set DOCKER_HOST if auto-detection doesn't work
+export DOCKER_HOST=unix://$XDG_RUNTIME_DIR/docker.sock
+
+# Run
+./dockerman
+```
 
 ## Quick Start (Rootless Podman)
 

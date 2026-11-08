@@ -349,10 +349,28 @@ func preferredCLI(e Engine) string {
 }
 
 func dockerSocketCandidates() []string {
-	return []string{
+	var out []string
+	// System Docker sockets (rootful)
+	out = append(out,
 		"/var/run/docker.sock",
 		"/run/docker.sock",
+	)
+
+	// Rootless Docker sockets
+	if xdg := os.Getenv("XDG_RUNTIME_DIR"); xdg != "" {
+		out = append(out, filepath.Join(xdg, "docker.sock"))
 	}
+	uid := os.Getuid()
+	out = append(out,
+		filepath.Join("/run/user", strconv.Itoa(uid), "docker.sock"),
+	)
+
+	// Legacy rootless Docker socket location
+	if home, err := os.UserHomeDir(); err == nil && home != "" {
+		out = append(out, filepath.Join(home, ".docker", "run", "docker.sock"))
+	}
+
+	return out
 }
 
 func podmanSocketCandidates() []string {
