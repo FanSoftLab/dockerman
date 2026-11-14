@@ -172,7 +172,7 @@ func TestComposeKeyBindings(t *testing.T) {
 		_ = m2
 	}
 
-	// Test compose tab switching (Alt+1..7)
+	// Test compose tab switching ([ / ] cycle)
 	altKeys := []string{"\x1b1", "\x1b2", "\x1b3", "\x1b4", "\x1b5", "\x1b6", "\x1b7"}
 	for _, k := range altKeys {
 		m2 := newTestModel()

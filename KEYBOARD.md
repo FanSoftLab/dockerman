@@ -5,9 +5,8 @@
 | Key | Action |
 |-----|--------|
 | `Tab` | Toggle focus (Sidebar ↔ Workspace) |
-| `1-8` | Jump to section |
-| `Alt+1..8` | Jump to section (Alt+1 = Containers) |
-| `Alt+1..7` | Switch tabs within a section (Containers 1–6, Images 1–3, Volumes 1–2, Compose 1–7) |
+| `1`..`8` | Jump to section (1 = Containers … 8 = Events/Diagnostics order) |
+| `[` / `]` | Previous / next tab within the current section (wraps) |
 | `↑/↓` / `j/k` | Navigate lists |
 | `Enter` | Select / Run action |
 | `?` | Context-sensitive help cheatsheet (section/tab) |
@@ -17,16 +16,11 @@
 | `z` | Toggle master-detail split |
 | `q` / `Esc` | Quit / Close modal / Go back |
 
-## Container Tabs (Alt+1..6)
+## Container Tabs
 
-| Key | Tab |
-|-----|-----|
-| `Alt+1` | Details |
-| `Alt+2` | Logs |
-| `Alt+3` | Top (processes) |
-| `Alt+4` | Env |
-| `Alt+5` | Files |
-| `Alt+6` | Diagnostics |
+Use `[` (previous) and `]` (next) to cycle. Order:
+
+Details → Logs → Top → Env → Files → Diagnostics → (wrap)
 
 ## Common Container Actions (Details tab)
 
@@ -45,13 +39,9 @@
 | `w` | Recreate |
 | `l` | Limits / restart policy |
 
-## Image Tabs (Alt+1..3)
+## Image Tabs
 
-| Key | Tab |
-|-----|-----|
-| `Alt+1` | Details |
-| `Alt+2` | History |
-| `Alt+3` | Containers |
+`[` / `]` cycle: Details → History → Containers → (wrap)
 
 ## Image Actions (Details tab)
 
@@ -65,12 +55,9 @@
 | `d` | Remove |
 | `x` | Prune |
 
-## Volume Tabs (Alt+1..2)
+## Volume Tabs
 
-| Key | Tab |
-|-----|-----|
-| `Alt+1` | Details |
-| `Alt+2` | Files |
+`[` / `]` cycle: Details → Files → (wrap)
 
 ## Volume Actions (Details tab)
 
@@ -91,17 +78,9 @@
 | `c` | Create |
 | `d` | Remove |
 
-## Compose Tabs (Alt+1..7)
+## Compose Tabs
 
-| Key | Tab |
-|-----|-----|
-| `Alt+1` | Details |
-| `Alt+2` | Configuration |
-| `Alt+3` | Logs |
-| `Alt+4` | Services |
-| `Alt+5` | Containers |
-| `Alt+6` | Images |
-| `Alt+7` | Volumes |
+`[` / `]` cycle: Details → Config → Logs → Services → Containers → Images → Volumes → (wrap)
 
 ## Compose Actions (Details tab)
 
@@ -118,14 +97,9 @@
 | `l` | Logs for service |
 | `r` | Restart service |
 
-## Diagnostics Tabs (Alt+1..4)
+## Diagnostics Tabs
 
-| Key | Tab |
-|-----|-----|
-| `Alt+1` | Alerts |
-| `Alt+2` | History |
-| `Alt+3` | Storage analyzer |
-| `Alt+4` | Actions hub |
+`[` / `]` cycle: Alerts → History → Storage analyzer → Actions hub → (wrap)
 
 ## Diagnostics Actions (Alerts tab)
 

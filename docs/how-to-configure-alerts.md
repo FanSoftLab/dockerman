@@ -10,7 +10,7 @@
 ### Via UI (Recommended)
 
 1. Press `7` to open Diagnostics section
-2. Press `Alt+1` to open Alerts tab
+2. Open Diagnostics and use `]` / `[` to reach the Alerts tab
 3. Navigate to the threshold you want to change:
    - Disk usage % (default 80%)
    - Memory usage % (default 85%)

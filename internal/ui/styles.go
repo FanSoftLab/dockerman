@@ -13,6 +13,8 @@ var (
 	// chrome, the active tab, the primary CTA, and one key metric.
 	ColorActiveBorder = lipgloss.AdaptiveColor{Light: "#6C4FE0", Dark: "#8B6DF0"}
 	ColorAccent       = lipgloss.AdaptiveColor{Light: "#6C4FE0", Dark: "#8B6DF0"}
+	// Version — cool teal, distinct from violet accent so the build tag pops.
+	ColorVersion      = lipgloss.AdaptiveColor{Light: "#0F7A8A", Dark: "#4ECFCF"}
 	ColorDanger       = lipgloss.AdaptiveColor{Light: "#B3413E", Dark: "#CC615E"}
 
 	// Monochrome scale (grays) — canvas, text, hairline borders, subtle surfaces.
@@ -92,6 +94,7 @@ type Styles struct {
 	StatusWarning    lipgloss.Style
 	MutedText        lipgloss.Style
 	AccentText       lipgloss.Style
+	VersionText      lipgloss.Style
 	ActivePane       lipgloss.Style
 	InactivePane     lipgloss.Style
 	CleanText        lipgloss.Style
@@ -163,12 +166,12 @@ func DefaultStyles() Styles {
 			MarginBottom(1),
 
 		Sidebar: lipgloss.NewStyle().
-			Border(lipgloss.NormalBorder()).
+			Border(lipgloss.RoundedBorder()).
 			BorderForeground(ColorBorder).
 			Padding(0, 1),
 
 		SidebarFocused: lipgloss.NewStyle().
-			Border(lipgloss.NormalBorder()).
+			Border(lipgloss.RoundedBorder()).
 			BorderForeground(ColorActiveBorder).
 			Padding(0, 1),
 
@@ -181,12 +184,12 @@ func DefaultStyles() Styles {
 			Foreground(ColorText),
 
 		Workspace: lipgloss.NewStyle().
-			Border(lipgloss.NormalBorder()).
+			Border(lipgloss.RoundedBorder()).
 			BorderForeground(ColorBorder).
 			Padding(0, 1),
 
 		WorkspaceFocused: lipgloss.NewStyle().
-			Border(lipgloss.NormalBorder()).
+			Border(lipgloss.RoundedBorder()).
 			BorderForeground(ColorActiveBorder).
 			Padding(0, 1),
 
@@ -247,6 +250,7 @@ func DefaultStyles() Styles {
 		StatusWarning: lipgloss.NewStyle().Foreground(ColorWarning).Inline(true),
 		MutedText:     lipgloss.NewStyle().Foreground(ColorMuted).Inline(true),
 		AccentText:    lipgloss.NewStyle().Foreground(ColorAccent).Inline(true),
+		VersionText:   lipgloss.NewStyle().Foreground(ColorVersion).Bold(true).Inline(true),
 		CleanText:     lipgloss.NewStyle().Foreground(ColorText).Inline(true),
 		FieldKey:      lipgloss.NewStyle().Foreground(ColorFieldKey).Inline(true),
 		FieldValue:    lipgloss.NewStyle().Foreground(ColorFieldValue).Inline(true),

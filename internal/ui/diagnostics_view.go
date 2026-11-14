@@ -143,7 +143,7 @@ func (m *Model) storageAnalyzerBody(width int) string {
 		hostPct := float64(du.HostUsedBytes) / float64(du.HostTotalBytes) * 100
 		b.WriteString(m.styles.FieldKey.Render("  Host disk"))
 		b.WriteString("\n    ")
-		b.WriteString(asciiBar(du.HostUsedBytes, du.HostTotalBytes, barW))
+		b.WriteString(styledBar(m.styles, du.HostUsedBytes, du.HostTotalBytes, barW))
 		b.WriteString("  ")
 		b.WriteString(m.styles.FieldValue.Render(fmt.Sprintf("%s / %s  (%.0f%%)",
 			formatBytes(du.HostUsedBytes), formatBytes(du.HostTotalBytes), hostPct)))
@@ -153,7 +153,7 @@ func (m *Model) storageAnalyzerBody(width int) string {
 	}
 	b.WriteString(m.styles.FieldKey.Render("  Docker data"))
 	b.WriteString("\n    ")
-	b.WriteString(asciiBar(dockerTotal, maxInt64(dockerTotal, du.HostTotalBytes), barW))
+	b.WriteString(styledBar(m.styles, dockerTotal, maxInt64(dockerTotal, du.HostTotalBytes), barW))
 	b.WriteString("  ")
 	b.WriteString(m.styles.FieldValue.Render(formatBytes(dockerTotal)))
 	if du.HostTotalBytes > 0 && dockerTotal > 0 {
@@ -187,11 +187,11 @@ func (m *Model) storageAnalyzerBody(width int) string {
 		b.WriteString("\n")
 		b.WriteString(fmt.Sprintf("    %-5s %s  %s\n",
 			m.styles.MutedText.Render("size"),
-			asciiBar(c.Size, dockerTotal, barW),
+			styledBar(m.styles, c.Size, dockerTotal, barW),
 			m.styles.FieldValue.Render(fmt.Sprintf("%s  (%.0f%%)", formatBytes(c.Size), sharePct))))
 		b.WriteString(fmt.Sprintf("    %-5s %s  %s\n",
 			m.styles.MutedText.Render("free"),
-			asciiBar(c.Reclaimable, maxInt64(c.Size, 1), barW),
+			styledBar(m.styles, c.Reclaimable, maxInt64(c.Size, 1), barW),
 			m.styles.FieldValue.Render(fmt.Sprintf("%s  (%.0f%% of category)", formatBytes(c.Reclaimable), reclPct))))
 		b.WriteString("    ")
 		b.WriteString(m.styles.AccentText.Render(c.HowToFree))
@@ -205,7 +205,7 @@ func (m *Model) storageAnalyzerBody(width int) string {
 	b.WriteString("\n\n")
 	b.WriteString(m.styles.TableHeader.Render("TOTAL RECLAIMABLE"))
 	b.WriteString("\n  ")
-	b.WriteString(asciiBar(reclaimTotal, maxInt64(dockerTotal, 1), barW))
+	b.WriteString(styledBar(m.styles, reclaimTotal, maxInt64(dockerTotal, 1), barW))
 	b.WriteString("  ")
 	pct := 0.0
 	if dockerTotal > 0 {
@@ -933,32 +933,64 @@ func (m *Model) renderEventsSection() string {
 }
 
 // sparkline renders a compact block-char sparkline from a series of 0..100.
+// Each column takes the max of its sample bucket (peaks stay visible) and is
+// colored by intensity so trends read at a glance without a legend.
 func (m *Model) sparkline(series []float64, width int) string {
 	if width <= 0 {
 		width = 20
 	}
 	if len(series) == 0 {
-		return strings.Repeat("·", width)
+		return m.styles.MutedText.Render(strings.Repeat("·", width))
 	}
 	bars := []rune{'▁', '▂', '▃', '▄', '▅', '▆', '▇', '█'}
-	step := float64(len(series)) / float64(width)
-	var out []rune
+	n := len(series)
+	var b strings.Builder
+	b.Grow(width * 16)
 	for i := 0; i < width; i++ {
-		idx := int(float64(i) * step)
-		if idx >= len(series) {
-			idx = len(series) - 1
+		start := i * n / width
+		end := (i + 1) * n / width
+		if end <= start {
+			end = start + 1
 		}
-		v := series[idx]
+		if end > n {
+			end = n
+		}
+		v := series[start]
+		for _, s := range series[start:end] {
+			if s > v {
+				v = s
+			}
+		}
 		if v < 0 {
 			v = 0
 		}
 		if v > 100 {
 			v = 100
 		}
-		bi := int(v / 100 * float64(len(bars)-1))
-		out = append(out, bars[bi])
+		bi := int(v / 100 * float64(len(bars)-1) + 0.5)
+		if bi < 0 {
+			bi = 0
+		}
+		if bi >= len(bars) {
+			bi = len(bars) - 1
+		}
+		cell := string(bars[bi])
+		var tone lipgloss.TerminalColor
+		switch {
+		case v >= 90:
+			tone = ColorDanger
+		case v >= 70:
+			tone = ColorWarning
+		case v >= 35:
+			tone = ColorAccent
+		case v > 0:
+			tone = ColorRunning
+		default:
+			tone = ColorMuted
+		}
+		b.WriteString(lipgloss.NewStyle().Foreground(tone).Inline(true).Render(cell))
 	}
-	return string(out)
+	return b.String()
 }
 
 func cpuSeries(samples []domain.ResourceSample) []float64 {

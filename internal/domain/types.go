@@ -144,7 +144,7 @@ func (t ContainerTab) String() string {
 }
 
 // containerTabs is the ordered tab list of the Containers workspace. The tab
-// bar, the mouse hit test and the alt+N shortcuts all iterate this single
+// bar, the mouse hit test and the [ / ] tab cycle all iterate this single
 // source of truth so they can never drift apart.
 func ContainerTabs() []ContainerTab {
 	return []ContainerTab{TabDetails, TabLogs, TabTop, TabEnv, TabFiles, TabDiagnostics}

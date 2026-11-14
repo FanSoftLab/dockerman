@@ -209,19 +209,31 @@ func TestContainerTabsIncludeDiagnosticsAfterEnv(t *testing.T) {
 	}
 }
 
-func TestAltSixSelectsDiagnosticsTab(t *testing.T) {
+func TestBracketKeysCycleContainerTabs(t *testing.T) {
 	m := NewModel()
 	m.currentSection = domain.SectionContainers
 	m.containers = []domain.ContainerItem{{ID: "abc123", Name: "web", State: "running"}}
 	m.selectedContainerID = "abc123"
+	m.currentTab = domain.TabDetails
 
-	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("6"), Alt: true})
-	if m.currentTab != domain.TabDiagnostics {
-		t.Fatalf("alt+6 must open the Diagnostics tab, got %v", m.currentTab)
+	// ] cycles forward; from Details (0) five steps lands on Diagnostics (5).
+	for i := 0; i < 5; i++ {
+		_ = m.switchTabByDelta(1)
 	}
-	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("1"), Alt: true})
+	if m.currentTab != domain.TabDiagnostics {
+		t.Fatalf("] x5 must open the Diagnostics tab, got %v", m.currentTab)
+	}
+	// [ cycles backward to Details.
+	for i := 0; i < 5; i++ {
+		_ = m.switchTabByDelta(-1)
+	}
 	if m.currentTab != domain.TabDetails {
-		t.Errorf("alt+1 must return to Details, got %v", m.currentTab)
+		t.Errorf("[ must return to Details, got %v", m.currentTab)
+	}
+	// Wrap: [ from Details → last tab (Diagnostics).
+	_ = m.switchTabByDelta(-1)
+	if m.currentTab != domain.TabDiagnostics {
+		t.Errorf("[ from Details must wrap to Diagnostics, got %v", m.currentTab)
 	}
 }
 

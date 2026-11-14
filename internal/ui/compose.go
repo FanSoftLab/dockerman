@@ -1985,23 +1985,23 @@ func (m *Model) composeContextMenu() string {
 	case domain.ComposeTabContainers:
 		return styleActionBar(m.styles,
 			"Actions: [Enter] Inspect | [l] Limits | [r] Restart | [R] Rebuild | [s] Stop | [d] Remove | [C] Compose file\n"+
-				"         Tabs: [alt+1] Details  [alt+2] Config  [alt+3] Logs  [alt+4] Services  [alt+5] Containers  [alt+6] Images  [alt+7] Volumes")
+				"         Tabs: Details · Config · Logs · Services · Containers · Images · Volumes  ·  [ / ] switch")
 	case domain.ComposeTabServices:
 		return styleActionBar(m.styles,
 			"Actions: [Enter] Inspect | [b] Build | [B] Rebuild | [i] Inspect\n"+
-				"         Tabs: [alt+1] Details  [alt+2] Config  [alt+3] Logs  [alt+4] Services  [alt+5] Containers  [alt+6] Images  [alt+7] Volumes")
+				"         Tabs: Details · Config · Logs · Services · Containers · Images · Volumes  ·  [ / ] switch")
 	case domain.ComposeTabImages:
 		return styleActionBar(m.styles,
 			"Actions: [Enter] Inspect | [i] Inspect | [p] Pull | [d] Remove | [S] Search\n"+
-				"         Tabs: [alt+1] Details  [alt+2] Config  [alt+3] Logs  [alt+4] Services  [alt+5] Containers  [alt+6] Images  [alt+7] Volumes")
+				"         Tabs: Details · Config · Logs · Services · Containers · Images · Volumes  ·  [ / ] switch")
 	case domain.ComposeTabVolumes:
 		return styleActionBar(m.styles,
 			"Actions: [Enter] Inspect | [i] Inspect | [d] Remove | [o] Orphan Volumes\n"+
-				"         Tabs: [alt+1] Details  [alt+2] Config  [alt+3] Logs  [alt+4] Services  [alt+5] Containers  [alt+6] Images  [alt+7] Volumes")
+				"         Tabs: Details · Config · Logs · Services · Containers · Images · Volumes  ·  [ / ] switch")
 	default:
 		return styleActionBar(m.styles,
 			"Actions: [Enter] Inspect | [v] Services | [u] Up | [d] Down | [R] Restart | [s] Scale | [l] Logs\n"+
 				"         [w] Recreate | [p] Pull | [b] Build | [U] Update | [W] Watch | [C] Compose file\n"+
-				"         Tabs: [alt+1..7] Details Config Logs Services Containers Images Volumes")
+				"         Tabs: Details · Config · Logs · Services · Containers · Images · Volumes  ·  [ / ] switch")
 	}
 }

@@ -47,7 +47,7 @@ func (m *Model) helpContent() string {
 	b.WriteString("GLOBAL\n")
 	b.WriteString("  [Tab]          Toggle sidebar ↔ workspace focus\n")
 	b.WriteString("  [1-8]          Jump to section\n")
-	b.WriteString("  [Alt+1..7]     Switch tabs inside a section\n")
+	b.WriteString("  [ / ]          Previous / next tab inside a section\n")
 	b.WriteString("  [Ctrl+K]       Command palette (fuzzy search)\n")
 	b.WriteString("  [?]            This help\n")
 	b.WriteString("  [/]            Quick-find filter on list sections\n")
@@ -82,7 +82,7 @@ func (m *Model) helpContent() string {
 		b.WriteString("  [↑/↓ PgUp/PgDn] Scroll   [ctrl+r] Refresh\n")
 	case domain.SectionDiagnostics:
 		b.WriteString("DIAGNOSTICS\n")
-		b.WriteString("  Tabs: [Alt+1] Alerts  [Alt+2] History  [Alt+3] Storage  [Alt+4] Actions\n")
+		b.WriteString("  Tabs: [ / ] previous / next   Alerts · History · Storage · Actions\n")
 		b.WriteString("  [Enter] Run selected action   [r]/[g] Report   [i] View report\n")
 		b.WriteString("  Prune operations show progress in the footer status line.\n")
 	case domain.SectionEvents:
@@ -97,7 +97,7 @@ func (m *Model) helpContent() string {
 
 func (m *Model) helpContainers() string {
 	var b strings.Builder
-	b.WriteString("CONTAINERS — tabs: Details Logs Top Env Files Diagnostics (Alt+1..6)\n\n")
+	b.WriteString("CONTAINERS — tabs: Details Logs Top Env Files Diagnostics  ([ / ] switch)\n\n")
 	switch m.currentTab {
 	case domain.TabDetails:
 		b.WriteString("DETAILS (primary)\n")
@@ -135,7 +135,7 @@ func (m *Model) helpContainers() string {
 
 func (m *Model) helpImages() string {
 	var b strings.Builder
-	b.WriteString("IMAGES — tabs: Details History Containers (Alt+1..3)\n\n")
+	b.WriteString("IMAGES — tabs: Details History Containers  ([ / ] switch)\n\n")
 	b.WriteString("  [i] Inspect   [l] Layers    [u] Update   [t] Tag    [p] Pull\n")
 	b.WriteString("  [P] Push      [s] Save      [d] Remove   [Enter] Run  [V] Run form\n")
 	b.WriteString("  [v] Vuln scan [X] Dangling  [Z] Unused   [h] History tab  [c] Containers tab\n")
@@ -146,7 +146,7 @@ func (m *Model) helpImages() string {
 
 func (m *Model) helpVolumes() string {
 	var b strings.Builder
-	b.WriteString("VOLUMES — tabs: Details Files (Alt+1..2)\n\n")
+	b.WriteString("VOLUMES — tabs: Details Files  ([ / ] switch)\n\n")
 	if m.volumeTab == domain.VolumeTabFiles {
 		b.WriteString("FILES\n")
 		b.WriteString("  [↑/↓ PgUp/PgDn Home/End] Navigate   [Enter/→] Open   [Backspace/←] Up\n")
@@ -163,7 +163,7 @@ func (m *Model) helpVolumes() string {
 
 func (m *Model) helpCompose() string {
 	var b strings.Builder
-	b.WriteString("COMPOSE — tabs: Details Config Logs Services Containers Images Volumes (Alt+1..7)\n\n")
+	b.WriteString("COMPOSE — tabs: Details Config Logs Services Containers Images Volumes  ([ / ] switch)\n\n")
 	b.WriteString("  [u] Up     [d] Down    [R] Restart   [s] Scale   [l] Logs\n")
 	b.WriteString("  [v] Services modal   [p] Pull   [b] Build   [w] Recreate   [U] Update\n")
 	b.WriteString("  [W] Watch  [Enter] Inspect stack\n")
@@ -221,7 +221,7 @@ func (m *Model) actionBarLines() (compact, full string) {
 		full = "Actions: [i] Inspect | [l] Layers | [u] Update | [t] Tag | [p] Pull | [P] Push\n" +
 			"         [s] Save | [d] Remove | [X] Dangling | [Z] Unused | [Enter] Run | [v] Vuln scan\n" +
 			"         [F] Hub search | Sort: [S] column | [r] direction | [/] filter\n" +
-			"         Tabs: [D]/[alt+1] Details   [h]/[alt+2] History   [c]/[alt+3] Containers"
+			"         Tabs: [D] Details  [h] History  [c] Containers  ·  [ / ] switch"
 		compact = "Actions: [p] Pull | [d] Remove | [i] Inspect | [S] Sort | [.] more"
 		return compact, full
 	case domain.SectionNetworks:
@@ -231,14 +231,14 @@ func (m *Model) actionBarLines() (compact, full string) {
 	case domain.SectionVolumes:
 		if m.volumeTab == domain.VolumeTabFiles {
 			full = "Files: [up/down PgUp/PgDn Home/End] navigate | [Enter/right] open dir or view file | [backspace/left] up\n" +
-				"       [v] View | [e] Edit | [c] Copy out | [d] Download | [ctrl+r] Refresh | [alt+1] back to Details"
+				"       [v] View | [e] Edit | [c] Copy out | [d] Download | [ctrl+r] Refresh | [ / ] switch tabs"
 			compact = "Files: [Enter] Open | [v] View | [e] Edit | [.] more"
 			return compact, full
 		}
 		full = "Actions: [c] Create | [d] Remove | [i] Inspect | [o] Orphan Volumes\n" +
 			"         [B] Backup | [Z] Restore | [X] Export | [b] Browse files\n" +
 			"         Sort: [S] column | [r] direction | [/] filter\n" +
-			"         Tabs: [alt+1] Details  [alt+2] Files"
+			"         Tabs: Details · Files  ·  [ / ] switch"
 		compact = "Actions: [c] Create | [d] Remove | [b] Browse | [S] Sort | [.] more"
 		return compact, full
 	case domain.SectionCompose:
@@ -246,7 +246,7 @@ func (m *Model) actionBarLines() (compact, full string) {
 	case domain.SectionSystem:
 		return m.systemActionBars()
 	case domain.SectionDiagnostics:
-		full = "Tabs: [alt+1] Alerts  [alt+2] History  [alt+3] Storage  [alt+4] Actions\n" +
+		full = "Tabs: Alerts · History · Storage · Actions  ·  [ / ] switch\n" +
 			"Actions: [↑/↓] Select  [Enter] Run  [r/g] Report  [i] View report"
 		compact = "Actions: [Enter] Run | [r] Report | [.] more"
 		return compact, full

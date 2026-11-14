@@ -835,6 +835,118 @@ func (m *Model) switchSection(sec domain.Section) {
 	m.markDirty()
 }
 
+// currentTabIndex returns the 0-based index of the active tab in the current
+// section, and the number of tabs. ok is false when the section has no tabs.
+func (m *Model) currentTabIndex() (idx, count int, ok bool) {
+	switch m.currentSection {
+	case domain.SectionContainers:
+		tabs := domain.ContainerTabs()
+		for i, t := range tabs {
+			if t == m.currentTab {
+				return i, len(tabs), true
+			}
+		}
+		return 0, len(tabs), len(tabs) > 0
+	case domain.SectionImages:
+		tabs := domain.ImageTabs()
+		for i, t := range tabs {
+			if t == m.imageTab {
+				return i, len(tabs), true
+			}
+		}
+		return 0, len(tabs), len(tabs) > 0
+	case domain.SectionVolumes:
+		tabs := domain.VolumeTabs()
+		for i, t := range tabs {
+			if t == m.volumeTab {
+				return i, len(tabs), true
+			}
+		}
+		return 0, len(tabs), len(tabs) > 0
+	case domain.SectionCompose:
+		tabs := domain.ComposeTabs()
+		for i, t := range tabs {
+			if t == m.composeTab {
+				return i, len(tabs), true
+			}
+		}
+		return 0, len(tabs), len(tabs) > 0
+	case domain.SectionDiagnostics:
+		tabs := domain.DiagnosticTabs()
+		for i, t := range tabs {
+			if t == m.diagnosticTab {
+				return i, len(tabs), true
+			}
+		}
+		return 0, len(tabs), len(tabs) > 0
+	default:
+		return 0, 0, false
+	}
+}
+
+// switchTabByIndex switches to the tab at 0-based index within the current
+// section. Returns a command to load tab content when needed. No-op when the
+// index is out of range for the section.
+func (m *Model) switchTabByIndex(tabIdx int) tea.Cmd {
+	if tabIdx < 0 {
+		return nil
+	}
+	switch m.currentSection {
+	case domain.SectionContainers:
+		if tabs := domain.ContainerTabs(); tabIdx < len(tabs) {
+			m.currentTab = tabs[tabIdx]
+			m.clearFileSelections()
+			if m.currentTab == domain.TabFiles {
+				m.currentFocus = domain.FocusFilePaneLocal
+			} else {
+				m.currentFocus = domain.FocusWorkspace
+			}
+			m.markDirty()
+			return m.loadContainerTabContentCmd()
+		}
+	case domain.SectionImages:
+		if tabs := domain.ImageTabs(); tabIdx < len(tabs) {
+			m.imageTab = tabs[tabIdx]
+			m.markDirty()
+			return m.loadImageTabContentCmd()
+		}
+	case domain.SectionVolumes:
+		if tabs := domain.VolumeTabs(); tabIdx < len(tabs) {
+			m.volumeTab = tabs[tabIdx]
+			m.markDirty()
+			return m.loadVolumeTabContentCmd()
+		}
+	case domain.SectionCompose:
+		if tabs := domain.ComposeTabs(); tabIdx < len(tabs) {
+			m.composeTab = tabs[tabIdx]
+			m.resetComposeSubSelection()
+			m.markDirty()
+			return m.loadComposeTabContentCmd()
+		}
+	case domain.SectionDiagnostics:
+		if tabs := domain.DiagnosticTabs(); tabIdx < len(tabs) {
+			m.diagnosticTab = tabs[tabIdx]
+			m.diagnosticScroll = 0
+			m.markDirty()
+		}
+	}
+	return nil
+}
+
+// switchTabByDelta moves by delta tabs within the current section (wraps).
+// "[" → delta -1, "]" → delta +1. No-op when the section has no tab bar.
+func (m *Model) switchTabByDelta(delta int) tea.Cmd {
+	idx, count, ok := m.currentTabIndex()
+	if !ok || count == 0 {
+		return nil
+	}
+	next := (idx + delta) % count
+	if next < 0 {
+		next += count
+	}
+	return m.switchTabByIndex(next)
+}
+
 // sectionInNavOrder returns the section `delta` positions away from the
 // current one in the sidebar's display order (SectionNavOrder), or the
 // current section when it would move past either end.
@@ -3674,7 +3786,8 @@ func (m *Model) renderHeader() string {
 	// Subtle separators keep the chrome readable without a solid background bar.
 	sep := m.styles.MutedText.Render(" | ")
 	title := m.styles.Header.Width(m.termWidth - 2).Render(
-		m.styles.AccentText.Render("DOCKERMAN "+domain.AppVersion) +
+		m.styles.AccentText.Bold(true).Render("DOCKERMAN") +
+			" " + m.styles.VersionText.Render(domain.AppVersion) +
 			sep + m.styles.MutedText.Render("Host: ") + host +
 			sep + m.styles.MutedText.Render("Engine: ") + engine +
 			sep + connStatus +
@@ -4202,7 +4315,7 @@ func (m *Model) renderContainersSection() string {
 		// On a very short terminal the fixed diagnostics block alone can exceed
 		// the workspace: clip it rather than pushing the context menu off screen.
 		content = clipToRows(content, m.workspaceContentRows()-2,
-			m.styles.MutedText.Render("... window too short to show everything - enlarge it or use [alt+1] Details"))
+			m.styles.MutedText.Render("... window too short to show everything - enlarge it or use [ / ] to switch tabs"))
 
 	case domain.TabEnv:
 		if len(m.containers) > m.selectedIdx {
@@ -4362,7 +4475,7 @@ func (m *Model) containerDetailBlock(wsWidth int) string {
 	sb.WriteString(m.renderContainerResourceHistory(wsWidth))
 	sb.WriteString("\n")
 	sb.WriteString(m.styles.MutedText.Render(
-		"Deep inspection (health, limits, security, mounts, sockets) lives on the [Diagnostics] tab — [alt+6]"))
+		"Deep inspection (health, limits, security, mounts, sockets) lives on the [Diagnostics] tab — press ] to cycle"))
 
 	m.detailCacheK, m.detailCache = key, sb.String()
 	return m.detailCache
@@ -4911,7 +5024,7 @@ func (m *Model) renderReclaimableBar(width int) string {
 	}
 	line := fmt.Sprintf("%s %s %s",
 		m.styles.FieldKey.Render("Reclaimable:"),
-		asciiBar(reclaimable, dockerTotal, barWidth),
+		styledBar(m.styles, reclaimable, dockerTotal, barWidth),
 		m.styles.FieldValue.Render(fmt.Sprintf("%s of %s (%.1f%%)", formatBytes(reclaimable), formatBytes(dockerTotal), pct)),
 	)
 	return line

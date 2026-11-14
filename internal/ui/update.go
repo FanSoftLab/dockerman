@@ -672,52 +672,16 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				}
 			}
 
-		case "alt+1", "alt+2", "alt+3", "alt+4", "alt+5", "alt+6", "alt+7":
-			strKey := msg.String()
-			if len(strKey) == 0 {
-				break
+		case "[", "]":
+			// Cycle tabs inside the current section (left-menu group).
+			// Unmodified [ / ] avoid conflicts with desktop workspaces (Alt+N)
+			// and with terminal-emulator tab switching (often Alt+N or Ctrl+N).
+			delta := 1
+			if msg.String() == "[" {
+				delta = -1
 			}
-			tabIdx := int(strKey[len(strKey)-1] - '1')
-			if tabIdx < 0 {
-				break
-			}
-			switch m.currentSection {
-			case domain.SectionContainers:
-				if tabs := domain.ContainerTabs(); tabIdx < len(tabs) {
-					m.currentTab = tabs[tabIdx]
-					m.clearFileSelections()
-					if m.currentTab == domain.TabFiles {
-						m.currentFocus = domain.FocusFilePaneLocal
-					} else {
-						m.currentFocus = domain.FocusWorkspace
-					}
-					m.markDirty()
-					cmds = append(cmds, m.loadContainerTabContentCmd())
-				}
-			case domain.SectionImages:
-				if tabs := domain.ImageTabs(); tabIdx < len(tabs) {
-					m.imageTab = tabs[tabIdx]
-					m.markDirty()
-					cmds = append(cmds, m.loadImageTabContentCmd())
-				}
-			case domain.SectionVolumes:
-				if tabs := domain.VolumeTabs(); tabIdx < len(tabs) {
-					m.volumeTab = tabs[tabIdx]
-					m.markDirty()
-					cmds = append(cmds, m.loadVolumeTabContentCmd())
-				}
-			case domain.SectionCompose:
-				if tabs := domain.ComposeTabs(); tabIdx < len(tabs) {
-					m.composeTab = tabs[tabIdx]
-					m.resetComposeSubSelection()
-					m.markDirty()
-					cmds = append(cmds, m.loadComposeTabContentCmd())
-				}
-			case domain.SectionDiagnostics:
-				if tabs := domain.DiagnosticTabs(); tabIdx < len(tabs) {
-					m.diagnosticTab = tabs[tabIdx]
-					m.diagnosticScroll = 0
-				}
+			if cmd := m.switchTabByDelta(delta); cmd != nil {
+				cmds = append(cmds, cmd)
 			}
 
 		case "o":
