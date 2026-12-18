@@ -55,7 +55,7 @@ func (m *Model) renderVolumesSection() string {
 		content = m.renderVolumeFiles(wsWidth, mainHeight)
 	}
 
-	return lipgloss.JoinVertical(lipgloss.Left, tabBar, "", content)
+	return lipgloss.JoinVertical(lipgloss.Left, tabBar, content)
 }
 
 func (m *Model) renderVolumeDetails(wsWidth int) string {

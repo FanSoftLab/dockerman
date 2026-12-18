@@ -78,8 +78,8 @@ func (m *Model) renderSplitWorkspace(layout Layout, wsWidth, mainHeight int) str
 	// Height pads a short pane to panesHeight; MaxHeight truncates a tall one
 	// (lipgloss Height alone only pads and never clips, so the detail pane would
 	// otherwise overflow and crowd the action hints out of the frame).
-	listPane := m.styles.Workspace.Width(layout.ListPaneWidth - 2).Height(panesHeight).MaxHeight(panesHeight).Render(listContent)
-	detailPane := m.styles.Workspace.Width(layout.DetailPaneWidth - 2).Height(panesHeight).MaxHeight(panesHeight).Render(detailContent)
+	listPane := m.styles.Workspace.Width(layout.ListPaneWidth - 2).Height(panesHeight).MaxHeight(panesHeight + 2).Render(listContent)
+	detailPane := m.styles.Workspace.Width(layout.DetailPaneWidth - 2).Height(panesHeight).MaxHeight(panesHeight + 2).Render(detailContent)
 	panes := lipgloss.JoinHorizontal(lipgloss.Top, listPane, detailPane)
 
 	style := m.styles.Workspace
@@ -88,7 +88,7 @@ func (m *Model) renderSplitWorkspace(layout Layout, wsWidth, mainHeight int) str
 	}
 
 	fullWorkspace := lipgloss.JoinVertical(lipgloss.Left, panes, "", contextMenuView)
-	return style.Width(wsWidth + 2).Height(mainHeight - 2).MaxHeight(mainHeight - 2).Render(fullWorkspace)
+	return style.Width(wsWidth + 2).Height(mainHeight - 2).MaxHeight(mainHeight).Render(fullWorkspace)
 }
 
 // renderSplitListTable builds the (possibly filtered) list table for the

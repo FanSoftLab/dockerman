@@ -4,6 +4,32 @@ All notable, user-visible changes to dockerman are documented here. The format
 follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/); internal
 refactors live in commit history.
 
+## [Unreleased]
+
+### Changed
+- **Tab navigation**: `Tab` / `Shift+Tab` and `←` / `→` now switch workspace tabs, as `[` / `]` do. `х` / `ї` work on a Ukrainian or Russian layout. `Esc` moves focus to the sidebar; `Tab` or `→` moves it back. On the container Files tab, `Tab` moves from the local pane to the container pane, then to the next tab.
+- **Compose**: `↓` past the last stack enters the lower list, and `↑` above its first row returns to the stack table. Before this, `Tab` switched between the two lists.
+- **Action bar**: Lines break only between actions, never inside one. Group labels (`Actions:`, `Sort:`, `Tabs:`) line up in one column. On terminals shorter than 32 rows the bar starts compact; press `.` to expand it.
+- **Container details**: One title row with name, ID, state and status. Image, ports, creation time and ID show in two columns. Live CPU, memory, network and disk figures show only for running containers.
+- **Sidebar**: Counts are right-aligned. Containers show running/total (for example `3/7`).
+- **Footer**: The status message comes first. On a narrow terminal, the key hints get shorter before the status does.
+- **Tables**: Column widths follow the content. The full 12-character container ID shows. Spare width goes to IMAGE and PORTS, image TAG and volume NAME. Compose Services, Containers, Images and Volumes, image History and image Containers also fill the panel width.
+- **Logs**: The cursor line and the visible page now move together, so the cursor never leaves the screen. `End` / `G` goes to the last line and follows new lines; scrolling the mouse wheel to the bottom does the same. `Space` / `b` move one page. Line numbers count from the start of the stream and stay the same when old lines are dropped. Long lines wrap at word boundaries.
+- **Compose → Logs**: The log pane uses the full panel height; the stack table is replaced by a one-line stack summary.
+
+### Fixed
+- `Tab` could not leave the container Files tab: it only switched between the two panes.
+- Logs were slow on busy containers: each 8 KB read redrew the whole screen. Lines now arrive in batches at most every 50 ms, and only the visible rows are drawn. A frame with a new batch takes about 2.5 ms instead of 36 ms, with 10 times less memory.
+- Log lines split across two reads showed as two lines.
+- In logs, scrolling could jump, the cursor could leave the screen, and with long wrapped lines some lines could not be reached.
+- A log stream that ended after a container switch could stop the new stream.
+- Tab keys could not leave some tabs: on Compose → Logs, `]` stopped working, and `Tab` in Compose did not move to the next tab. Tab switching now runs before every tab's own keys.
+- The workspace frame was 2 columns wider than the terminal and lost its right and bottom borders. It now fits the terminal exactly, and the list area gets the 2 rows that were lost.
+- Notifications and the command palette were added to the right of the screen instead of on top of it. The palette divider and selected row wrapped onto a second line.
+- The list scrollbar was 1 row above the table rows.
+- The `[` / `]` tab hint showed as `/ switch`.
+- The Images and Volumes tabs had a blank row above the table.
+
 ## [1.2.0] - 2026-10-29
 
 ### Added

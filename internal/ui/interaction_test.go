@@ -671,9 +671,9 @@ func TestExistingMouseNavigationStillWorks(t *testing.T) {
 	layout := m.computeLayout()
 
 	// The second image renders at a row derived from the real frame: the
-	// tabbed Images section starts its data rows at terminal row 7. Clicking
+	// tabbed Images section starts its data rows at terminal row 6. Clicking
 	// the row that is actually drawn must land on index 1.
-	row := 7 + 1
+	row := 6 + 1
 	m.handleMouseMsg(tea.MouseMsg{Button: tea.MouseButtonLeft, Action: tea.MouseActionPress,
 		X: layout.SidebarWidth + 4, Y: row})
 	if m.selectedIdx != 1 {

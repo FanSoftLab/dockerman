@@ -117,7 +117,6 @@ func BenchmarkViewLogs(b *testing.B) {
 			i%60, i%16, i, i%9))
 	}
 	m.refreshLogView()
-	m.activeLogs = "warm"
 	b.ReportAllocs()
 	for i := 0; i < b.N; i++ {
 		_ = m.View()
@@ -140,11 +139,11 @@ func BenchmarkViewLogsCursorMove(b *testing.B) {
 			i%60, i%16, i, i%9))
 	}
 	m.refreshLogView()
-	m.logCursorLine = 1000
+	m.logPane.cursor = 1000
 	b.ReportAllocs()
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
-		m.logCursorLine = 1000 + (i % 500)
+		m.logPane.cursor = 1000 + (i % 500)
 		_ = m.View()
 	}
 }
@@ -166,11 +165,11 @@ func BenchmarkComposeLogsCursorMove(b *testing.B) {
 			i%60, i%16, i, i%9))
 	}
 	m.refreshComposeLogView()
-	m.composeLogCursorLine = 1000
+	m.composeLogPane.cursor = 1000
 	b.ReportAllocs()
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
-		m.composeLogCursorLine = 1000 + (i % 500)
+		m.composeLogPane.cursor = 1000 + (i % 500)
 		_ = m.renderComposeLogs(m.termWidth-10, m.termHeight)
 	}
 }

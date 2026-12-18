@@ -144,6 +144,25 @@ func (m *Model) toastStyle(level domain.ToastLevel) lipgloss.Style {
 // toastBoxWidth is the inner content width of a toast card (excluding border).
 const toastBoxWidth = 40
 
+// toastGeometry returns the card body width, the column where the card
+// starts and the card's full rendered width. ToastBox gets Width(body+4) and
+// draws its border outside that width, so a card is body+6 columns wide.
+func (m *Model) toastGeometry() (boxWidth, leftPad, outerW int) {
+	boxWidth = toastBoxWidth
+	if maxW := m.termWidth - 8; boxWidth > maxW {
+		boxWidth = maxW
+	}
+	if boxWidth < 20 {
+		boxWidth = 20
+	}
+	outerW = boxWidth + 6
+	leftPad = m.termWidth - outerW
+	if leftPad < 0 {
+		leftPad = 0
+	}
+	return boxWidth, leftPad, outerW
+}
+
 // renderToasts builds the stacked toast cards, each right-aligned to termWidth
 // so the caller can composite them over the existing layout. It returns "" when
 // no toast is visible so callers can skip compositing entirely.
@@ -152,19 +171,7 @@ func (m *Model) renderToasts() string {
 		return ""
 	}
 
-	boxWidth := toastBoxWidth
-	maxW := m.termWidth - 2
-	if boxWidth > maxW {
-		boxWidth = maxW
-	}
-	if boxWidth < 20 {
-		boxWidth = 20
-	}
-
-	leftPad := m.termWidth - (boxWidth + 4)
-	if leftPad < 0 {
-		leftPad = 0
-	}
+	boxWidth, leftPad, _ := m.toastGeometry()
 
 	var lines []string
 	for _, t := range m.queue {
@@ -194,19 +201,8 @@ func (m *Model) toastHitAt(x, y int) int {
 	if len(m.queue) == 0 || y < 0 {
 		return -1
 	}
-	boxWidth := toastBoxWidth
-	maxW := m.termWidth - 2
-	if boxWidth > maxW {
-		boxWidth = maxW
-	}
-	if boxWidth < 20 {
-		boxWidth = 20
-	}
-	leftPad := m.termWidth - (boxWidth + 4)
-	if leftPad < 0 {
-		leftPad = 0
-	}
-	if x < leftPad || x >= leftPad+boxWidth+4 {
+	_, leftPad, outerW := m.toastGeometry()
+	if x < leftPad || x >= leftPad+outerW {
 		return -1
 	}
 	idx := y / toastRowHeight
@@ -230,20 +226,9 @@ func (m *Model) composeToasts(base string) string {
 		return base
 	}
 
-	boxWidth := toastBoxWidth
-	maxW := m.termWidth - 2
-	if boxWidth > maxW {
-		boxWidth = maxW
-	}
-	if boxWidth < 20 {
-		boxWidth = 20
-	}
-	leftPad := m.termWidth - (boxWidth + 4)
-	if leftPad < 0 {
-		leftPad = 0
-	}
+	_, leftPad, outerW := m.toastGeometry()
 	startCol := leftPad
-	endCol := leftPad + boxWidth + 4
+	endCol := leftPad + outerW
 
 	baseLines := strings.Split(base, "\n")
 	toastLines := strings.Split(toasts, "\n")
@@ -251,7 +236,10 @@ func (m *Model) composeToasts(base string) string {
 		if strings.TrimSpace(toastLines[i]) == "" {
 			continue
 		}
-		baseLines[i] = replaceDisplayRange(baseLines[i], startCol, endCol, toastLines[i])
+		// renderToasts left-pads each card to its column; the overlay only
+		// replaces [startCol, endCol), so drop that padding first.
+		card := strings.TrimPrefix(toastLines[i], strings.Repeat(" ", leftPad))
+		baseLines[i] = replaceDisplayRange(baseLines[i], startCol, endCol, card)
 	}
 	return strings.Join(baseLines, "\n")
 }

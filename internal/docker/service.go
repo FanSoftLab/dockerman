@@ -584,38 +584,132 @@ func (d *DockerService) StreamContainerLogsCmd(id, name string, stopCh <-chan st
 			}
 			defer closeWithLog(reader)
 
-			var buf bytes.Buffer
-			frame := make([]byte, 8192)
-			for {
+			go func() {
+				// Closing the reader unblocks a pending Read when the
+				// stream is stopped.
 				select {
 				case <-stopCh:
-					return
 				case <-ctx.Done():
-					return
-				default:
 				}
-
-				n, readErr := reader.Read(frame)
-				if n > 0 {
-					if tty {
-						// Raw TTY stream: no frame headers to strip.
-						if text := normalizeLogNewlines(string(frame[:n])); text != "" {
-							ch <- LogChunkMsg{ContainerID: id, Gen: gen, Lines: splitLogLines(text)}
-						}
-					} else {
-						buf.Write(frame[:n])
-						if text := extractDockerFrames(&buf); text != "" {
-							ch <- LogChunkMsg{ContainerID: id, Gen: gen, Lines: splitLogLines(text)}
-						}
-					}
+				cancel()
+			}()
+			pumpLogStream(ctx, reader, tty, func(lines []string) bool {
+				select {
+				case ch <- LogChunkMsg{ContainerID: id, Gen: gen, Lines: lines}:
+					return true
+				case <-ctx.Done():
+					return false
 				}
-				if readErr != nil {
-					return
-				}
-			}
+			})
 		}()
 
 		return LogStreamStartedMsg{ContainerID: id, Name: name, Ch: ch, Gen: gen}
+	}
+}
+
+// logBatchInterval is how often a log stream hands collected lines to the
+// UI. One message per read made the UI re-render for every 8 KB of output;
+// batching keeps a busy container from flooding the event loop.
+const logBatchInterval = 50 * time.Millisecond
+
+// logBatchMax caps the lines held between two batches. Older lines past it
+// are dropped: the UI keeps only the last few thousand lines anyway.
+const logBatchMax = 10000
+
+// pumpLogStream reads a container log stream, decodes the multiplexed frames
+// (unless tty), splits the text into lines and calls send with batches of
+// complete lines at most every logBatchInterval. A line split across two
+// reads is joined before it is sent. send returns false to stop.
+func pumpLogStream(ctx context.Context, reader io.Reader, tty bool, send func([]string) bool) {
+	type chunk struct {
+		data []byte
+		err  error
+	}
+	reads := make(chan chunk, 8)
+	go func() {
+		defer close(reads)
+		for {
+			buf := make([]byte, 32*1024)
+			n, err := reader.Read(buf)
+			select {
+			case reads <- chunk{buf[:n], err}:
+			case <-ctx.Done():
+				return
+			}
+			if err != nil {
+				return
+			}
+		}
+	}()
+
+	var frames bytes.Buffer
+	var partial string
+	var pending []string
+	idle, skipLF := false, false
+	ticker := time.NewTicker(logBatchInterval)
+	defer ticker.Stop()
+
+	flush := func(withPartial bool) bool {
+		if withPartial && partial != "" {
+			pending = append(pending, partial)
+			partial = ""
+		}
+		if len(pending) == 0 {
+			return true
+		}
+		out := pending
+		pending = nil
+		return send(out)
+	}
+
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case c, ok := <-reads:
+			if !ok {
+				flush(true)
+				return
+			}
+			idle = false
+			if len(c.data) > 0 {
+				var text string
+				if tty {
+					text = string(c.data)
+				} else {
+					frames.Write(c.data)
+					text = extractDockerFrames(&frames)
+				}
+				// A "\r\n" split between two reads must stay one line break.
+				if skipLF && strings.HasPrefix(text, "\n") {
+					text = text[1:]
+				}
+				skipLF = strings.HasSuffix(text, "\r")
+				text = partial + normalizeLogNewlines(text)
+				partial = ""
+				if i := strings.LastIndexByte(text, '\n'); i < len(text)-1 {
+					partial = text[i+1:]
+					text = text[:i+1]
+				}
+				if text != "" {
+					pending = append(pending, splitLogLines(text)...)
+				}
+				if over := len(pending) - logBatchMax; over > 0 {
+					pending = pending[over:]
+				}
+			}
+			if c.err != nil {
+				flush(true)
+				return
+			}
+		case <-ticker.C:
+			// A line without its newline is sent once the stream has been
+			// quiet for a whole interval (prompts, progress output).
+			if !flush(idle) {
+				return
+			}
+			idle = true
+		}
 	}
 }
 

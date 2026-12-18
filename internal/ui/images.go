@@ -59,7 +59,7 @@ func (m *Model) renderImagesSection() string {
 		content = m.renderImageContainers(wsWidth)
 	}
 
-	return lipgloss.JoinVertical(lipgloss.Left, tabBar, "", content)
+	return lipgloss.JoinVertical(lipgloss.Left, tabBar, content)
 }
 
 func (m *Model) renderImageDetails(wsWidth int) string {
@@ -120,11 +120,9 @@ func (m *Model) renderImageHistory(wsWidth int) string {
 		return m.styles.MutedText.Render("Loading image history…")
 	}
 
-	const numW, sizeW, dateW = 6, 11, 12
-	cmdW := wsWidth - numW - sizeW - dateW - 8
-	if cmdW < 20 {
-		cmdW = 20
-	}
+	// COMMAND takes all the width the fixed columns leave.
+	cw := fitCols(wsWidth-2-3, []int{4, 10, 16, 20}, []int{4, 10, 16, 20}, 3)
+	numW, sizeW, dateW, cmdW := cw[0], cw[1], cw[2], cw[3]
 
 	maxLines := m.tableView.height - 3
 	if maxLines < 5 {
@@ -147,7 +145,7 @@ func (m *Model) renderImageHistory(wsWidth int) string {
 		line := fmt.Sprintf("%-*d %-*s %-*s %s",
 			numW, total-i,
 			sizeW, h.SizeStr,
-			dateW, truncateString(h.Created, 10),
+			dateW, truncateString(h.Created, dateW),
 			truncateString(historyCommand(h.CreatedBy), cmdW),
 		)
 		data = append(data, m.styles.TableRow.Render(padLine(truncateString(line, wsWidth-2), wsWidth-2)))
@@ -172,12 +170,17 @@ func (m *Model) renderImageContainers(wsWidth int) string {
 	if total > maxLines {
 		start, end = WindowedRows(total, 0, maxLines)
 	}
-	header := m.styles.TableHeader.Render(padLine(fmt.Sprintf("%-28s %s", "CONTAINER", "STATE"), wsWidth-2))
+	var names []string
+	for _, c := range m.imageContainers {
+		names = append(names, c.Name)
+	}
+	nameW := fitCols(wsWidth-2-1, []int{12, 10}, []int{maxWidth(9, names...), 10}, 1)[0]
+	header := m.styles.TableHeader.Render(padLine(fmt.Sprintf("%-*s %s", nameW, "CONTAINER", "STATE"), wsWidth-2))
 	hint := m.styles.MutedText.Render("  containers that reference this image tag")
 	var data []string
 	for i := start; i < end; i++ {
 		c := m.imageContainers[i]
-		row := fmt.Sprintf("%-28s %s", truncateString(c.Name, 26), c.State)
+		row := fmt.Sprintf("%-*s %s", nameW, truncateString(c.Name, nameW), c.State)
 		data = append(data, m.styles.TableRow.Render(padLine(truncateString(row, wsWidth-2), wsWidth-2)))
 	}
 	content := header + "\n" + hint + "\n" + strings.Join(data, "\n")

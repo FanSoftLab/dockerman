@@ -290,6 +290,9 @@ func (m *ModalView) renderButtonRow(labels []string, active int, dangerConfirm b
 	return lipgloss.JoinHorizontal(lipgloss.Center, parts...)
 }
 
+// tabCycleHint is the hint token for the "[" and "]" tab-cycling keys.
+const tabCycleHint = "[ / ]"
+
 // keyHintRe matches bracketed key tokens like [ Enter ], [ctrl+s], [↑/↓].
 var keyHintRe = regexp.MustCompile(`\[[^\]]+\]`)
 
@@ -334,7 +337,10 @@ func styleKeyHints(styles Styles, hint string) string {
 		}
 		token := hint[loc[0]:loc[1]]
 		inner := strings.TrimSpace(strings.TrimSuffix(strings.TrimPrefix(token, "["), "]"))
-		if inner == "" {
+		if token == tabCycleHint {
+			// The bracket keys themselves cannot sit inside a [..] token.
+			b.WriteString(chip.Render("[") + muted.Render("/") + chip.Render("]"))
+		} else if inner == "" {
 			b.WriteString(muted.Render(token))
 		} else {
 			b.WriteString(chip.Render(inner))

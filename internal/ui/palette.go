@@ -32,6 +32,7 @@ func (m *Model) togglePalette() {
 	}
 	ti := textinput.New()
 	ti.Placeholder = "Type a command or key hint… (Esc/? to close)"
+	ti.Prompt = "" // the palette draws its own "❯ " prompt
 	ti.Focus()
 	ti.Width = paletteBoxWidth - 6
 	m.palette.input = ti
@@ -99,7 +100,10 @@ func (m *Model) paletteLines() ([]string, int, int) {
 	if boxW < 30 {
 		boxW = 30
 	}
-	leftPad := (m.termWidth - boxW) / 2
+	// ModalBox adds padding 3+3 inside Width and a border 1+1 outside it.
+	inner := boxW - 6
+	outerW := boxW + 2
+	leftPad := (m.termWidth - outerW) / 2
 	if leftPad < 0 {
 		leftPad = 0
 	}
@@ -109,7 +113,7 @@ func (m *Model) paletteLines() ([]string, int, int) {
 	b.WriteString("\n")
 	b.WriteString(m.styles.AccentText.Render("❯ " + m.palette.input.View()))
 	b.WriteString("\n")
-	b.WriteString(m.styles.MutedText.Render(strings.Repeat("─", boxW-2)))
+	b.WriteString(m.styles.MutedText.Render(strings.Repeat("─", inner)))
 	b.WriteString("\n")
 
 	if len(m.palette.results) == 0 {
@@ -125,9 +129,10 @@ func (m *Model) paletteLines() ([]string, int, int) {
 		}
 		for i := start; i < end; i++ {
 			c := m.palette.results[i]
-			line := fmt.Sprintf("%-40s %s", c.Title, m.styles.KeyHint.Render(c.KeyHint))
+			title := truncateString(c.Title, max(10, inner-14))
+			line := fmt.Sprintf("%-*s %s", max(10, inner-14), title, m.styles.KeyHint.Render(c.KeyHint))
 			if i == m.palette.sel {
-				b.WriteString(m.styles.TabActive.Width(boxW - 2).Render("▌ " + line))
+				b.WriteString(m.styles.TabActive.UnsetPadding().Width(inner).Render("▌ " + line))
 			} else {
 				b.WriteString(m.styles.MutedText.Render("  " + line))
 			}
@@ -142,7 +147,7 @@ func (m *Model) paletteLines() ([]string, int, int) {
 
 	box := m.styles.ModalBox.Width(boxW).Render(b.String())
 	lines := strings.Split(box, "\n")
-	return lines, leftPad, boxW
+	return lines, leftPad, outerW
 }
 
 // composePalette overlays the palette box onto base (an already-rendered

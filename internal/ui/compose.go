@@ -52,8 +52,9 @@ func (m *Model) renderComposeSection() string {
 	}
 
 	var body string
-	if m.composeHasSubList() {
-		// Dual-list tabs: one-line stack context + the tab list (no cramped dual tables).
+	if m.composeHasSubList() || m.composeTab == domain.ComposeTabLogs {
+		// Dual-list tabs and Logs: one-line stack context + the tab body,
+		// so the log pane gets the full height.
 		body = lipgloss.JoinVertical(lipgloss.Left,
 			m.renderComposeStackBanner(wsWidth),
 			"",
@@ -83,8 +84,13 @@ func (m *Model) renderComposeStackBanner(wsWidth int) string {
 	if !m.composeSubListFocus {
 		focus = "stacks"
 	}
-	line := fmt.Sprintf("  Stack: %s   %d/%d running   [%d/%d]   focus: %s  (Tab switch · ↑↓ navigate)",
+	line := fmt.Sprintf("  Stack: %s   %d/%d running   [%d/%d]   focus: %s  (↑↓ move, crossing into the other list)",
 		st.Name, st.RunningCount, st.TotalContainers, m.selectedIdx+1, len(m.compose), focus)
+	if m.composeTab == domain.ComposeTabLogs {
+		line = fmt.Sprintf("  Stack: %s   %d/%d running   [%d/%d]",
+			st.Name, st.RunningCount, st.TotalContainers, m.selectedIdx+1, len(m.compose))
+		return m.styles.TableHeader.Render(padLine(truncateString(line, wsWidth-2), wsWidth-2))
+	}
 	style := m.styles.TableHeader
 	if !m.composeSubListFocus {
 		style = m.styles.TableRowSelected
@@ -476,56 +482,70 @@ func (m *Model) renderComposeLogs(wsWidth, mainHeight int) string {
 		return m.styles.MutedText.Render("No logs available for this stack.")
 	}
 
-	vp := &m.composeInspectViewport
-	prevOff := vp.YOffset
-	// Reserve 2 cols for gap + scrollbar so the bar does not push content.
-	logW := wsWidth - 2
-	if logW < 20 {
-		logW = 20
-	}
-	vp.Width = logW
-	vp.Height = mainHeight - 8 // Leave room for status line
-	if vp.Height < 3 {
-		vp.Height = 3
-	}
+	return lipgloss.JoinVertical(lipgloss.Left,
+		m.composeLogPane.view(m.styles, m.composeLogPaneSrc(), wsWidth, m.composeLogPaneHeight()),
+		m.composeLogStatusLine())
+}
 
-	// Render log lines with gutter and colors (width-aware wrapping).
-	content := m.renderComposeLogLines()
-	if m.composeLogsContent != content || m.composeLogsWidth != logW {
-		vp.SetContent(content)
-		m.composeLogsContent = content
-		m.composeLogsWidth = logW
-	}
-	if m.composeLogFollow {
-		vp.GotoBottom()
-	} else {
-		vp.SetYOffset(prevOff)
-	}
+// composeLogPaneHeight is the log pane height on Compose → Logs: the
+// workspace content minus the tab bar (2), a blank row, the stack banner, a
+// blank row and the status line.
+func (m *Model) composeLogPaneHeight() int {
+	return max(3, m.workspaceContentRows()-6)
+}
 
-	follow := m.styles.MutedText.Render("follow:off")
-	if m.composeLogFollow {
-		follow = m.styles.StatusRunning.Render("follow:on")
+// composeLogPaneSrc describes the compose log projection for the pane: the
+// gutter shows each line's time, the text the rest of the line.
+func (m *Model) composeLogPaneSrc() logPaneSource {
+	cur := -1
+	if m.composeLogSearchQuery != "" && m.composeLogSearchIdx < len(m.composeLogSearchMatches) {
+		cur = m.composeLogSearchMatches[m.composeLogSearchIdx]
 	}
-	status := fmt.Sprintf("%s | lines:%d/%d | %.1f/s%s",
-		follow, len(m.composeLogView), len(m.composeLogLines), m.composeLogFilter.RatePerSec, m.composeLogFilterSummary())
+	gutter, gw := func(i int) string { return m.composeLogGutter[i] }, 12
+	if !m.composeLogHasTime {
+		// No timestamps (Timestamps off): number the lines instead.
+		gutter, gw = func(i int) string { return strconv.Itoa(i + 1) }, max(5, len(strconv.Itoa(len(m.composeLogView))))
+	}
+	return logPaneSource{
+		rows:    &m.composeLogRows,
+		n:       len(m.composeLogView),
+		line:    func(i int) string { return m.composeLogText[i] },
+		gutter:  gutter,
+		gutterW: gw,
+		dim:     func(i int) bool { return i < len(m.composeLogViewDim) && m.composeLogViewDim[i] },
+		hit: func(i int) int {
+			if i == cur {
+				return 2
+			}
+			if m.composeLogSearchQuery != "" && containsSorted(m.composeLogSearchMatches, i) {
+				return 1
+			}
+			return 0
+		},
+	}
+}
+
+// composeLogStatusLine renders the line under the compose log pane.
+func (m *Model) composeLogStatusLine() string {
 	if m.composeLogGotoMode {
-		status = fmt.Sprintf("GOTO LINE: %s", m.composeLogGotoInput)
-	} else if m.composeLogSearchMode {
-		status = fmt.Sprintf("SEARCH: %s", m.composeLogSearchInput)
-	} else if m.composeLogSearchQuery != "" {
-		total := len(m.composeLogSearchMatches)
+		return m.styles.AccentText.Render("Go to line: "+m.composeLogGotoInput) + m.styles.MutedText.Render("_  Enter go · Esc cancel")
+	}
+	if m.composeLogSearchMode {
+		return m.styles.AccentText.Render("Search: "+m.composeLogSearchInput) + m.styles.MutedText.Render("_  Enter find · Esc cancel")
+	}
+	mode := m.styles.StatusRunning.Render("● at end")
+	if !m.composeLogPane.follow {
+		mode = m.styles.MutedText.Render("○ scroll (End to jump to the end)")
+	}
+	parts := []string{mode, fmt.Sprintf("line %d/%d", m.composeLogPane.cursor+1, len(m.composeLogView))}
+	if m.composeLogSearchQuery != "" {
 		cur := 0
-		if total > 0 {
+		if len(m.composeLogSearchMatches) > 0 {
 			cur = m.composeLogSearchIdx + 1
 		}
-		status = fmt.Sprintf("match %d/%d | /%s  (n/N to move)", cur, total, m.composeLogSearchQuery)
+		parts = append(parts, fmt.Sprintf("/%s %d/%d (n/N)", m.composeLogSearchQuery, cur, len(m.composeLogSearchMatches)))
 	}
-
-	// Scrollbar tracks composeInspectViewport (the real scroll owner).
-	logSb := NewScrollbar(&m.composeInspectViewport, DefaultScrollbarStyles(m.styles))
-	return m.styles.LogsBox.Render(
-		lipgloss.JoinVertical(lipgloss.Left, logSb.ScrollbarViewWithGap(" "), m.styles.MutedText.Render(status)),
-	)
+	return strings.Join(parts, m.styles.MutedText.Render("  ·  ")) + m.styles.MutedText.Render(m.composeLogFilterSummary())
 }
 
 func (m *Model) composeListMaxLines() int {
@@ -729,7 +749,8 @@ func (m *Model) composeListMove(delta int) tea.Cmd {
 		return m.loadComposeTabContentCmd()
 	}
 
-	// Dual-list tabs: Tab switches focus between stacks and the lower list.
+	// Dual-list tabs: ↓ past the last stack enters the lower list, and ↑
+	// above its first row returns to the stack table.
 	if !m.composeSubListFocus {
 		n := len(m.compose)
 		if n == 0 {
@@ -743,6 +764,11 @@ func (m *Model) composeListMove(delta int) tea.Cmd {
 			next = n - 1
 		}
 		if next == m.selectedIdx {
+			if delta == 1 && m.selectedIdx == n-1 {
+				m.composeSubListFocus = true
+				m.ensureComposeSubSelection()
+				m.markDirty()
+			}
 			return nil
 		}
 		m.selectedIdx = next
@@ -770,6 +796,11 @@ func (m *Model) composeListMove(delta int) tea.Cmd {
 		cur, n = m.composeVolumeSelIdx, len(m.composeStackVolumes(st))
 	}
 	if n <= 0 {
+		// An empty lower list: ↑ still leads back to the stack table.
+		if delta < 0 {
+			m.composeSubListFocus = false
+			m.markDirty()
+		}
 		return nil
 	}
 	if cur < 0 {
@@ -783,6 +814,10 @@ func (m *Model) composeListMove(delta int) tea.Cmd {
 		next = n - 1
 	}
 	if next == cur {
+		if delta == -1 && cur == 0 {
+			m.composeSubListFocus = false
+			m.markDirty()
+		}
 		return nil
 	}
 	switch m.composeTab {
@@ -842,9 +877,6 @@ func (m *Model) ensureComposeSubSelection() {
 
 func composeSepWidth(wsWidth int) int {
 	w := wsWidth - 2
-	if w > 60 {
-		w = 60
-	}
 	if w < 10 {
 		w = 10
 	}
@@ -938,11 +970,21 @@ func (m *Model) renderComposeServices(wsWidth int) string {
 		m.composeServiceSel = total - 1
 	}
 	start, end := WindowedRows(total, m.composeServiceSel, maxLines)
-	nameW, stateW, healthW, contW := 16, 11, 10, 18
+	// Columns follow their content; IMAGE takes what is left.
+	var names, conts, images []string
+	for _, sv := range st.Services {
+		names = append(names, sv.Name)
+		conts = append(conts, strings.Join(svcContainers[sv.Name], ", "))
+		images = append(images, sv.Image)
+	}
+	cw := fitCols(wsWidth-2-4,
+		[]int{8, 11, 7, 10, 10},
+		[]int{maxWidth(7, names...), 11, 9, maxWidth(10, conts...), maxWidth(5, images...)}, 4)
+	nameW, stateW, healthW, contW := cw[0], cw[1], cw[2], cw[3]
 	header := m.styles.TableHeader.Render(padLine(
 		fmt.Sprintf("%-*s %-*s %-*s %-*s %s", nameW, "SERVICE", stateW, "STATE", healthW, "HEALTH", contW, "CONTAINERS", "IMAGE"),
 		wsWidth-2))
-	hint := m.styles.MutedText.Render("  [Tab] switch lists · ↑↓ move · u start · t/s stop · r restart · R rebuild · b build")
+	hint := m.styles.MutedText.Render("  ↑↓ move (↓ past the last stack enters this list) · u start · t/s stop · r restart · R rebuild · b build")
 	var data []string
 	for i := start; i < end; i++ {
 		s := st.Services[i]
@@ -955,10 +997,7 @@ func (m *Model) renderComposeServices(wsWidth int) string {
 		stateCell := m.composeStateCell(s.State, stateW)
 		healthCell := m.composeHealthCell(s.Health, healthW)
 		contCell := padLine(truncateString(contStr, contW), contW)
-		imgW := wsWidth - 2 - nameW - stateW - healthW - contW - 4
-		if imgW < 8 {
-			imgW = 8
-		}
+		imgW := cw[4]
 		imgCell := truncateString(s.Image, imgW)
 		if i == m.composeServiceSel {
 			nameCell = m.styles.TableRowSelected.Render(nameCell)
@@ -1281,11 +1320,14 @@ func (m *Model) renderComposeContainers(wsWidth int) string {
 	if bodyW < 20 {
 		bodyW = 20
 	}
-	idW, nameW, imgW, stateW, portsW := 12, 16, 18, 12, 14
-	ipW := bodyW - (idW + nameW + imgW + stateW + portsW + 5)
-	if ipW < 8 {
-		ipW = 8
+	var cNames, cImgs, cPorts []string
+	for _, c := range containers {
+		cNames, cImgs, cPorts = append(cNames, c.Name), append(cImgs, c.Image), append(cPorts, c.Ports)
 	}
+	cw := fitCols(bodyW-5,
+		[]int{12, 10, 10, 12, 6, 10},
+		[]int{12, maxWidth(4, cNames...), maxWidth(5, cImgs...), 12, maxWidth(5, cPorts...), 15}, 5)
+	idW, nameW, imgW, stateW, portsW, ipW := cw[0], cw[1], cw[2], cw[3], cw[4], cw[5]
 	header := m.styles.TableHeader.Render(padLine(
 		fmt.Sprintf("%-*s %-*s %-*s %-*s %-*s %-*s",
 			idW, "CONTAINER ID", nameW, "NAME", imgW, "IMAGE", stateW, "STATE", portsW, "PORTS", ipW, "IP ADDRESS"),
@@ -1403,7 +1445,8 @@ func (m *Model) renderComposeImages(wsWidth int) string {
 	}
 	start, end := WindowedRows(total, m.composeImageSelIdx, maxLines)
 
-	idW, tagW, sizeW, createdW := 12, 28, 10, 16
+	cw := fitCols(wsWidth-2-3, []int{12, 12, 9, 16}, []int{12, 12, 9, 16}, 1) // TAG takes the rest
+	idW, tagW, sizeW, createdW := cw[0], cw[1], cw[2], cw[3]
 	header := m.styles.TableHeader.Render(padLine(
 		fmt.Sprintf("%-*s %-*s %*s %-*s", idW, "IMAGE ID", tagW, "TAG", sizeW, "SIZE", createdW, "CREATED AT"),
 		wsWidth-2))
@@ -1447,7 +1490,14 @@ func (m *Model) renderComposeVolumes(wsWidth int) string {
 	}
 	start, end := WindowedRows(total, m.composeVolumeSelIdx, maxLines)
 
-	nameW, drvW, sizeW, usedW, mountW := 22, 8, 8, 16, 20
+	var vNames, vUsed []string
+	for _, v := range vols {
+		vNames, vUsed = append(vNames, v.Name), append(vUsed, volumeUsedByLabel(v))
+	}
+	cw := fitCols(wsWidth-2-4,
+		[]int{14, 6, 9, 10, 12},
+		[]int{maxWidth(11, vNames...), 6, 9, maxWidth(7, vUsed...), 12}, 4)
+	nameW, drvW, sizeW, usedW, mountW := cw[0], cw[1], cw[2], cw[3], cw[4]
 	header := m.styles.TableHeader.Render(padLine(
 		fmt.Sprintf("%-*s %-*s %*s %-*s %-*s", nameW, "VOLUME NAME", drvW, "DRIVER", sizeW, "SIZE", usedW, "USED BY", mountW, "MOUNT POINT"),
 		wsWidth-2))
@@ -1577,105 +1627,43 @@ func (m *Model) refreshComposeLogView() {
 	}
 	m.composeLogView = view
 	m.composeLogViewDim = dim
-	m.composeLogViewGen++
-	m.composeLogFilter.RatePerSec = docker.ComputeLogRate(m.composeLogLines)
-	if m.composeLogCursorLine >= len(m.composeLogView) {
-		m.composeLogCursorLine = len(m.composeLogView) - 1
-	}
-	if m.composeLogCursorLine < 0 {
-		m.composeLogCursorLine = 0
-	}
-}
-
-// composeLogPlainRow renders one logical line as wrapped plain rows (gutter +
-// text, no colorization): row 0 carries the timestamp gutter, continuation
-// rows carry a blank gutter. The rows are cached per projection + width so
-// scrolling re-wraps nothing.
-func (m *Model) composeLogPlainRow(i int, textW int) []string {
-	line := m.composeLogView[i]
-	var gutter, text string
-	if matches := composeLogTimeRe.FindStringSubmatch(line); len(matches) == 3 {
-		gutter = fmt.Sprintf("%*s", gutterW, matches[1])
-		text = matches[2]
-	} else {
-		gutter = strings.Repeat(" ", gutterW)
-		text = line
-	}
-	wrapped := m.wrapLogLine(text, textW)
-	rows := make([]string, len(wrapped))
-	for j, w := range wrapped {
-		prefix := gutter
-		if j > 0 {
-			prefix = strings.Repeat(" ", gutterW)
-		}
-		rows[j] = prefix + " " + w
-	}
-	return rows
-}
-
-// ensureComposeLogPlainRows rebuilds the wrapped plain rows whenever the
-// compose log projection or the pane width changes. The cursor and search
-// highlights are applied on top at render time, so scrolling a long buffer
-// re-styles only the single cursor line instead of the whole buffer.
-func (m *Model) ensureComposeLogPlainRows(vw int) {
-	textW := vw - gutterW - 2
-	if textW < 20 {
-		textW = 20
-	}
-	if len(m.composeLogPlainRows) == len(m.composeLogView) &&
-		m.composeLogPlainK.gen == m.composeLogViewGen &&
-		m.composeLogPlainK.vw == vw {
-		return
-	}
-	rows := make([][]string, len(m.composeLogView))
-	for i := range m.composeLogView {
-		rows[i] = m.composeLogPlainRow(i, textW)
-	}
-	m.composeLogPlainRows = rows
-	m.composeLogPlainK.gen = m.composeLogViewGen
-	m.composeLogPlainK.vw = vw
-}
-
-// renderComposeLogLines renders the gutter + text for compose logs. Per-line
-// coloring is deliberately omitted (it cost a regexp + lipgloss render per
-// line on every frame); only the cursor and search-hit rows are highlighted.
-func (m *Model) renderComposeLogLines() string {
-	if len(m.composeLogView) == 0 {
-		return ""
-	}
-	vw := m.composeInspectViewport.Width
-	if vw <= 0 {
-		vw = 80
-	}
-	m.ensureComposeLogPlainRows(vw)
-	matched := make(map[int]bool)
-	if m.composeLogSearchQuery != "" {
-		for _, mi := range m.composeLogSearchMatches {
-			matched[mi] = true
-		}
-	}
-	var out []string
-	for i := range m.composeLogView {
-		rows := m.composeLogPlainRows[i]
-		if i == m.composeLogCursorLine || matched[i] {
-			style := m.styles.LogCursor
-			if matched[i] {
-				style = m.styles.LogSearchHit
+	// Split each line into a short time gutter and the text once, so the
+	// pane does not run the regexp on every frame.
+	m.composeLogGutter = make([]string, len(view))
+	m.composeLogText = make([]string, len(view))
+	m.composeLogHasTime = false
+	for i, line := range view {
+		if mm := composeLogTimeRe.FindStringSubmatch(line); len(mm) == 3 {
+			ts := mm[1]
+			if t := strings.IndexByte(ts, 'T'); t >= 0 && len(ts) >= t+13 {
+				ts = ts[t+1 : t+13] // hh:mm:ss.mmm
 			}
-			styled := make([]string, len(rows))
-			for j, r := range rows {
-				if j == 0 {
-					styled[j] = style.Render(r)
-				} else {
-					styled[j] = r
-				}
-			}
-			out = append(out, styled...)
+			m.composeLogGutter[i], m.composeLogText[i] = ts, mm[2]
+			m.composeLogHasTime = true
 		} else {
-			out = append(out, rows...)
+			m.composeLogText[i] = line
 		}
 	}
-	return strings.Join(out, "\n")
+	m.composeLogFilter.RatePerSec = docker.ComputeLogRate(m.composeLogLines)
+	m.composeLogPane.clamp(len(view))
+	m.markDirty()
+}
+
+// setComposeLogsContent rebuilds the compose log projection.
+func (m *Model) setComposeLogsContent() {
+	for i, l := range m.composeLogLines {
+		m.composeLogLines[i] = sanitizeLogLine(l)
+	}
+	m.refreshComposeLogView()
+}
+
+// gotoComposeLogLine moves the cursor to line n (1-based) and centers it.
+func (m *Model) gotoComposeLogLine(n int) {
+	m.composeLogPane.follow = false
+	m.composeLogPane.cursor = n - 1
+	m.composeLogPane.top = n - 1 - m.composeLogPaneHeight()/2
+	m.composeLogPane.clamp(len(m.composeLogView))
+	m.markDirty()
 }
 
 // composeLogFilterSummary renders the active advanced-log controls for the status line.
@@ -1743,7 +1731,6 @@ func (m *Model) handleComposeLogKeys(msg tea.KeyMsg) (tea.Cmd, bool) {
 		case "enter":
 			if n, err := strconv.Atoi(m.composeLogGotoInput); err == nil {
 				m.gotoComposeLogLine(n)
-				m.composeLogFollow = false
 			}
 			m.composeLogGotoMode = false
 			m.composeLogGotoInput = ""
@@ -1794,61 +1781,15 @@ func (m *Model) handleComposeLogKeys(msg tea.KeyMsg) (tea.Cmd, bool) {
 		m.composeLogSearchQuery = ""
 		m.composeLogSearchMatches = nil
 		m.composeLogSearchIdx = 0
-		m.composeLogCursorLine = 0
+		return nil, true
+	}
+
+	if m.composeLogPane.handleNavKey(key, len(m.composeLogView), m.composeLogPaneHeight()) {
+		m.markDirty()
 		return nil, true
 	}
 
 	switch key {
-	case "up", "k":
-		if m.composeLogCursorLine > 0 {
-			m.composeLogCursorLine--
-			m.composeLogFollow = false
-		}
-	case "down", "j":
-		if m.composeLogCursorLine < len(m.composeLogView)-1 {
-			m.composeLogCursorLine++
-			m.composeLogFollow = false
-		}
-	case "home":
-		m.composeLogCursorLine = 0
-		m.composeLogFollow = false
-		m.composeInspectViewport.GotoTop()
-	case "end":
-		if len(m.composeLogView) > 0 {
-			m.composeLogCursorLine = len(m.composeLogView) - 1
-		} else {
-			m.composeLogCursorLine = 0
-		}
-		m.composeLogFollow = false
-		m.composeInspectViewport.GotoBottom()
-	case "pgup":
-		page := m.termHeight / 3
-		if page < 5 {
-			page = 5
-		}
-		m.composeLogCursorLine -= page
-		if m.composeLogCursorLine < 0 {
-			m.composeLogCursorLine = 0
-		}
-		m.composeLogFollow = false
-		m.composeInspectViewport.LineUp(page)
-	case "pgdown":
-		page := m.termHeight / 3
-		if page < 5 {
-			page = 5
-		}
-		m.composeLogCursorLine += page
-		if m.composeLogCursorLine >= len(m.composeLogView) {
-			m.composeLogCursorLine = len(m.composeLogView) - 1
-		}
-		m.composeLogFollow = false
-		m.composeInspectViewport.LineDown(page)
-	case "f":
-		m.composeLogFollow = !m.composeLogFollow
-		if m.composeLogFollow {
-			m.composeInspectViewport.GotoBottom()
-		}
-		return nil, true
 	case "g":
 		m.composeLogGotoMode = true
 		m.composeLogGotoInput = ""
@@ -1880,7 +1821,7 @@ func (m *Model) handleComposeLogKeys(msg tea.KeyMsg) (tea.Cmd, bool) {
 	case "p":
 		m.composeLogFilter.Paused = !m.composeLogFilter.Paused
 		if m.composeLogFilter.Paused {
-			m.composeLogFollow = false
+			m.composeLogPane.follow = false
 			m.statusNotification = "Logs paused (buffer still filling)"
 		} else {
 			m.statusNotification = "Logs resumed"
@@ -1889,7 +1830,7 @@ func (m *Model) handleComposeLogKeys(msg tea.KeyMsg) (tea.Cmd, bool) {
 		return nil, true
 	case "C":
 		m.composeLogLines = nil
-		m.composeLogCursorLine = 0
+		m.composeLogPane = logPane{}
 		m.composeLogSearchMatches = nil
 		m.composeLogSearchIdx = 0
 		m.setComposeLogsContent()
@@ -1912,37 +1853,7 @@ func (m *Model) handleComposeLogKeys(msg tea.KeyMsg) (tea.Cmd, bool) {
 		return nil, true
 	}
 
-	var vpCmd tea.Cmd
-	m.composeInspectViewport, vpCmd = m.composeInspectViewport.Update(msg)
-	if vpCmd != nil {
-		return vpCmd, true
-	}
 	return nil, true
-}
-
-// setComposeLogsContent re-renders the compose log lines into the viewport
-// and jumps to the bottom when following.
-func (m *Model) setComposeLogsContent() {
-	m.refreshComposeLogView()
-	content := m.renderComposeLogLines()
-	m.composeInspectViewport.SetContent(content)
-	m.composeLogsContent = content
-	m.composeLogsWidth = m.composeInspectViewport.Width
-	if m.composeLogFollow {
-		m.composeInspectViewport.GotoBottom()
-	}
-}
-
-// gotoComposeLogLine jumps to a specific line number in the compose log view.
-func (m *Model) gotoComposeLogLine(n int) {
-	if n < 1 {
-		n = 1
-	}
-	if n > len(m.composeLogView) {
-		n = len(m.composeLogView)
-	}
-	m.composeLogCursorLine = n - 1
-	m.composeInspectViewport.SetYOffset(n - 1)
 }
 
 // runComposeLogSearch performs a search in the compose log view.
@@ -1981,27 +1892,18 @@ func (m *Model) nextComposeLogSearch(delta int) {
 
 // composeContextMenu returns the action hints for the current Compose tab.
 func (m *Model) composeContextMenu() string {
+	const tabs = "\nTabs: [ / ] or [Tab] Previous / next tab"
 	switch m.composeTab {
 	case domain.ComposeTabContainers:
-		return styleActionBar(m.styles,
-			"Actions: [Enter] Inspect | [l] Limits | [r] Restart | [R] Rebuild | [s] Stop | [d] Remove | [C] Compose file\n"+
-				"         Tabs: Details · Config · Logs · Services · Containers · Images · Volumes  ·  [ / ] switch")
+		return "Actions: [Enter] Inspect | [l] Limits | [r] Restart | [R] Rebuild | [s] Stop | [d] Remove | [C] Compose file" + tabs
 	case domain.ComposeTabServices:
-		return styleActionBar(m.styles,
-			"Actions: [Enter] Inspect | [b] Build | [B] Rebuild | [i] Inspect\n"+
-				"         Tabs: Details · Config · Logs · Services · Containers · Images · Volumes  ·  [ / ] switch")
+		return "Actions: [Enter] Inspect | [b] Build | [B] Rebuild | [i] Inspect" + tabs
 	case domain.ComposeTabImages:
-		return styleActionBar(m.styles,
-			"Actions: [Enter] Inspect | [i] Inspect | [p] Pull | [d] Remove | [S] Search\n"+
-				"         Tabs: Details · Config · Logs · Services · Containers · Images · Volumes  ·  [ / ] switch")
+		return "Actions: [Enter] Inspect | [i] Inspect | [p] Pull | [d] Remove | [S] Search" + tabs
 	case domain.ComposeTabVolumes:
-		return styleActionBar(m.styles,
-			"Actions: [Enter] Inspect | [i] Inspect | [d] Remove | [o] Orphan Volumes\n"+
-				"         Tabs: Details · Config · Logs · Services · Containers · Images · Volumes  ·  [ / ] switch")
+		return "Actions: [Enter] Inspect | [i] Inspect | [d] Remove | [o] Orphan Volumes" + tabs
 	default:
-		return styleActionBar(m.styles,
-			"Actions: [Enter] Inspect | [v] Services | [u] Up | [d] Down | [R] Restart | [s] Scale | [l] Logs\n"+
-				"         [w] Recreate | [p] Pull | [b] Build | [U] Update | [W] Watch | [C] Compose file\n"+
-				"         Tabs: Details · Config · Logs · Services · Containers · Images · Volumes  ·  [ / ] switch")
+		return "Actions: [Enter] Inspect | [v] Services | [u] Up | [d] Down | [R] Restart | [s] Scale | [l] Logs\n" +
+			"         [w] Recreate | [p] Pull | [b] Build | [U] Update | [W] Watch | [C] Compose file" + tabs
 	}
 }

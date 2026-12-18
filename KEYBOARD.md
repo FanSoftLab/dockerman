@@ -4,17 +4,19 @@
 
 | Key | Action |
 |-----|--------|
-| `Tab` | Toggle focus (Sidebar ↔ Workspace) |
+| `Tab` / `Shift+Tab` | Next / previous tab in the workspace. In the sidebar, or in a section without tabs: toggle focus |
 | `1`..`8` | Jump to section (1 = Containers … 8 = Events/Diagnostics order) |
-| `[` / `]` | Previous / next tab within the current section (wraps) |
+| `[` / `]` | Previous / next tab within the current section (wraps). On a Ukrainian or Russian layout, `х` / `ї` (`ъ`) also work |
+| `←` / `→` | Previous / next tab (in file browsers they open and leave directories) |
+| `Esc` | Move focus from the workspace to the sidebar (`Tab` or `→` returns) |
 | `↑/↓` / `j/k` | Navigate lists |
 | `Enter` | Select / Run action |
 | `?` | Context-sensitive help cheatsheet (section/tab) |
 | `Ctrl+K` | Command palette (fuzzy search of all actions + key hints) |
-| `.` | Expand / collapse workspace action bar |
+| `.` | Expand / collapse workspace action bar (compact by default on terminals shorter than 32 rows) |
 | `/` | Quick-find / filter on list sections |
 | `z` | Toggle master-detail split |
-| `q` / `Esc` | Quit / Close modal / Go back |
+| `q` | Quit |
 
 ## Container Tabs
 
@@ -127,7 +129,8 @@ Details → Logs → Top → Env → Files → Diagnostics → (wrap)
 
 | Key | Action |
 |-----|--------|
-| `Tab` | Toggle focus (Local ↔ Container pane) |
+| `Tab` | Container Files: local pane → container pane → next tab |
+| `Shift+Tab` | Container Files: container pane → local pane → previous tab |
 | `Enter` | Open directory / select file |
 | `↑/↓` | Navigate |
 | `Esc` / `q` | Go back / close |
@@ -135,14 +138,28 @@ Details → Logs → Top → Env → Files → Diagnostics → (wrap)
 
 ## Logs Tab (Containers & Compose)
 
+The highlighted line is the cursor. The pane follows new lines while the
+status line shows `● following`.
+
 | Key | Action |
 |-----|--------|
-| `Space` | Pause / resume follow |
-| `f` | Filter logs |
-| `s` | Search logs |
-| `t` | Toggle timestamps |
-| `n` | Next search match |
-| `p` | Previous search match |
+| `↑/↓`, `k/j` | Move the cursor 1 line (stops following) |
+| `PgUp` / `b`, `PgDn` / `Space` | Move 1 page |
+| `Ctrl+U` / `Ctrl+D` | Move half a page |
+| `Home` | Go to the first line |
+| `End` / `G` | Go to the last line and follow new lines |
+| Mouse wheel | Scroll; scroll to the bottom to follow again |
+| `f` | Follow on / off |
+| `p` | Pause / resume the stream (lines that arrive meanwhile are kept) |
+| `g` | Go to line number |
+| `/` | Search; `n` / `N` next / previous match |
+| `F` | Filter (level, regex, since/until, tail) |
+| `T` | Timestamps on / off |
+| `J` | Pretty-print JSON lines |
+| `D` | Dim lines that do not match the filter |
+| `A` | Logs of all containers |
+| `C` | Clear the buffer |
+| `d` | Save to a file |
 
 ## Command Palette (Ctrl+K)
 

@@ -123,23 +123,25 @@ type NetworkState struct {
 // the active tab and the loaded Configuration/Logs payloads for the selected
 // stack.
 type ComposeState struct {
-	compose                []domain.ComposeStackItem
-	composeServiceView     *domain.ComposeStackItem
-	composeServiceSel      int
-	composeTab             domain.ComposeTab
-	composeConfig          string
-	composeLogs            string
-	composeConfigLoaded    bool
-	composeLogsLoaded      bool
-	selectedComposeName    string
-	composeInspectViewport viewport.Model
-	composeContainerStats  map[string]domain.ContainerRealtimeStats // containerID -> stats
+	compose               []domain.ComposeStackItem
+	composeServiceView    *domain.ComposeStackItem
+	composeServiceSel     int
+	composeTab            domain.ComposeTab
+	composeConfig         string
+	composeLogs           string
+	composeConfigLoaded   bool
+	composeLogsLoaded     bool
+	selectedComposeName   string
+	composeContainerStats map[string]domain.ContainerRealtimeStats // containerID -> stats
 
 	// Compose logs state (mirrors LogState for container logs)
 	composeLogLines         []string
 	composeLogView          []string
 	composeLogViewDim       []bool
-	composeLogFollow        bool
+	composeLogGutter        []string // per view line: short time, or ""
+	composeLogText          []string // per view line: text after the time
+	composeLogHasTime       bool     // some line carries a timestamp gutter
+	composeLogRows          logRowsCache
 	composeLogInitialLoad   bool
 	composeLogStreamCh      <-chan docker.LogChunkMsg
 	composeLogStreamProject string
@@ -153,22 +155,8 @@ type ComposeState struct {
 	composeLogSearchQuery   string
 	composeLogSearchMatches []int
 	composeLogSearchIdx     int
-	composeLogCursorLine    int
+	composeLogPane          logPane
 	composeLogFilter        domain.LogFilterState
-
-	// composeLogViewGen bumps when the compose log projection is rebuilt;
-	// composeLogPlainRows caches the wrapped plain rows per logical line so
-	// scrolling re-styles only the cursor line. composeLogsContent/Width
-	// guard the viewport re-wrap (SetContent) so it only runs when the buffer
-	// or the pane width actually changed.
-	composeLogViewGen   int
-	composeLogPlainRows [][]string
-	composeLogPlainK    struct {
-		gen int
-		vw  int
-	}
-	composeLogsContent string
-	composeLogsWidth   int
 
 	// Selection indices for tab tables
 	composeContainerSelIdx int // for Containers tab
@@ -189,9 +177,7 @@ type ComposeState struct {
 // LogState holds the active container log stream/projection and its search,
 // goto and follow controls.
 type LogState struct {
-	activeLogs         string
 	logLines           []string
-	logFollow          bool
 	logInitialLoad     bool
 	logRenderScheduled bool
 	logStreamCh        <-chan docker.LogChunkMsg
@@ -206,44 +192,28 @@ type LogState struct {
 	logSearchQuery     string
 	logSearchMatches   []int
 	logSearchIdx       int
-	logCursorLine      int
-	logsViewport       viewport.Model
 	logFilter          domain.LogFilterState
-	logView            []string
-	logViewDim         []bool
 	logAllMode         bool
 	logFilterForm      domain.LogFilterForm
 
-	// logViewGen bumps whenever the styled projection (logView/logViewDim)
-	// or the search-match set is rebuilt, so the rendered-log cache can key
-	// on it. logRenderCache memoizes the styled view so View() stops
-	// re-styling the whole buffer (up to logBufferCap lines) on every frame.
-	logViewGen      int
-	logRenderCache  string
-	logRenderCacheK logRenderKey
-	logSetWidth     int
-
-	// logRowsCache memoizes the styled rendering of each logical log line
-	// (gutter + plain text), WITHOUT the moving cursor highlight. Scrolling a
-	// long buffer re-styles only the single cursor row and reuses the rest, so
-	// a 5000-line log does not re-run lipgloss per line on every arrow press.
-	logRowsCache  []string
-	logRowsCacheK int // logViewGen the cache was built for
-
-	// logRowCache memoizes the cumulative wrapped-row table used by
-	// gotoLogLine/nextLogSearch jumps (see logRowOffsets).
-	logRowCache  []int
-	logRowCacheK struct {
-		gen int
-		vw  int
-	}
+	// logView is the filtered projection of logLines that the pane shows;
+	// logViewDim marks muted context lines and logViewNum holds each line's
+	// number in the stream (it keeps counting after the head is dropped).
+	logView    []string
+	logViewDim []bool
+	logViewNum []int64
+	// logReceived counts every line received from the current stream.
+	logReceived int64
+	// logPane holds the scroll position, cursor and follow mode.
+	logPane logPane
+	logRows logRowsCache // wrapped-row counts of long lines
+	// logPendingLines holds lines that arrived while the view was paused.
+	logPendingLines []string
 
 	// logTruncatedLines counts log lines dropped from the head of the capped
-	// buffer, so the log status can show "head 5000/N".
+	// buffer, so the log status can show how many lines are kept.
 	logTruncatedLines int64
 }
-
-// FileMgrState holds the two-pane file manager state.
 
 // FileMgrState holds the two-pane file manager state.
 type FileMgrState struct {
@@ -293,6 +263,9 @@ type ModalState struct {
 	// actionBarExpanded shows the full action bar instead of the compact
 	// primary-keys row. Toggled with '.' while the workspace has focus.
 	actionBarExpanded bool
+	// actionBarUserSet is true once the user toggled the bar with '.'. Until
+	// then the bar follows the terminal height (compact on short terminals).
+	actionBarUserSet bool
 	// contextMenuCache memoizes the styled + width-padded action-hints bar
 	// (see workspaceContextMenuView).
 	contextMenuCache  string

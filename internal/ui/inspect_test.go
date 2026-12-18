@@ -361,9 +361,9 @@ func TestRefreshLogView_FiltersAndFormats(t *testing.T) {
 	}
 
 	// Rendering the (possibly filtered) view must not panic on a stale cursor.
-	m.logCursorLine = 99
+	m.logPane.cursor = 99
 	m.refreshLogView()
-	_ = m.renderLogLines()
+	_ = m.renderContainerLogs()
 }
 
 func TestLogFilterSummary(t *testing.T) {

@@ -46,14 +46,17 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tea.WindowSizeMsg:
 		m.termWidth = msg.Width
 		m.termHeight = msg.Height
+		if !m.actionBarUserSet {
+			// The full bar takes 4-7 rows: on a short terminal that space
+			// is worth more to the list. '.' still expands it.
+			m.actionBarExpanded = msg.Height >= actionBarAutoMinHeight
+		}
 
 		layout := m.computeLayout()
 		wsWidth := layout.WorkspaceWidth
 		mainHeight := layout.MainHeight
 
 		m.tableView.SetDimensions(wsWidth-2, mainHeight-6)
-		m.logsViewport.Width = wsWidth - 4
-		m.logsViewport.Height = mainHeight - 8
 
 		m.inspectViewport.Width = msg.Width - 12
 		m.inspectViewport.Height = msg.Height - 10
@@ -344,6 +347,15 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 		}
 
+		// Tab navigation ([ / ], Tab / Shift+Tab, ← / →) comes before every
+		// per-tab handler so no tab can trap the keyboard.
+		if cmd, handled := m.handleTabNavKeys(msg); handled {
+			if cmd != nil {
+				cmds = append(cmds, cmd)
+			}
+			return m, tea.Batch(cmds...)
+		}
+
 		// The Volumes Files tab owns the keyboard for file navigation:
 		// moving the cursor is local, only descending hits the daemon.
 		if m.volumeFilesActive() && m.currentFocus != domain.FocusSidebar {
@@ -364,7 +376,6 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				case "enter":
 					if n, err := strconv.Atoi(m.logGotoInput); err == nil {
 						m.gotoLogLine(n)
-						m.logFollow = false
 					}
 					m.logGotoMode = false
 					m.logGotoInput = ""
@@ -414,46 +425,19 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.logSearchQuery = ""
 				m.logSearchMatches = nil
 				m.logSearchIdx = 0
-				m.logCursorLine = 0
+				m.markDirty()
 				return m, nil
 			}
 
-			switch msg.String() {
-			case "up", "k":
-				if m.logCursorLine > 0 {
-					m.logCursorLine--
-					m.logFollow = false
-					m.markDirty()
-				}
-			case "down", "j":
-				if m.logCursorLine < len(m.logView)-1 {
-					m.logCursorLine++
-					m.logFollow = false
-					m.markDirty()
-				}
-			case "home":
-				m.logCursorLine = 0
-				m.logFollow = false
-				m.logsViewport.GotoTop()
-				m.markDirty()
-			case "end", "G":
-				// G is the vim alias of End: cursor to the last log line and
-				// jump the viewport to the bottom without re-enabling follow.
-				if len(m.logView) > 0 {
-					m.logCursorLine = len(m.logView) - 1
-				} else {
-					m.logCursorLine = 0
-				}
-				m.logFollow = false
-				m.logsViewport.GotoBottom()
-				m.markDirty()
-			case "f":
-				m.logFollow = !m.logFollow
-				if m.logFollow {
-					m.logsViewport.GotoBottom()
-				}
+			// Navigation keys belong to the log pane. They must not fall
+			// through to the global switch, where the same keys move the
+			// container list and switch the active container.
+			if _, h := m.logPaneSize(); m.logPane.handleNavKey(msg.String(), len(m.logView), h) {
 				m.markDirty()
 				return m, tea.Batch(cmds...)
+			}
+
+			switch msg.String() {
 			case "g":
 				m.logGotoMode = true
 				m.logGotoInput = ""
@@ -487,30 +471,26 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			case "p":
 				m.logFilter.Paused = !m.logFilter.Paused
 				if m.logFilter.Paused {
-					m.logFollow = false
+					m.logPane.follow = false
 					m.statusNotification = "Logs paused (buffer still filling)"
 				} else {
 					m.statusNotification = "Logs resumed"
-					m.setLogsContent()
+					m.resumeLogs()
 				}
 				m.markDirty()
 				return m, tea.Batch(cmds...)
 			case "C":
-				m.logLines = nil
-				m.logCursorLine = 0
-				m.logSearchMatches = nil
-				m.logSearchIdx = 0
-				m.setLogsContent()
+				m.resetLogBuffer()
 				m.markDirty()
 				return m, tea.Batch(cmds...)
 			case "J":
 				m.logFilter.JSONMode = !m.logFilter.JSONMode
-				m.setLogsContent()
+				m.refreshLogView()
 				m.markDirty()
 				return m, tea.Batch(cmds...)
 			case "D":
 				m.logFilter.DimNonMatch = !m.logFilter.DimNonMatch
-				m.setLogsContent()
+				m.refreshLogView()
 				m.markDirty()
 				return m, tea.Batch(cmds...)
 			case "T":
@@ -522,8 +502,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				return m, tea.Batch(cmds...)
 			case "A":
 				m.logAllMode = !m.logAllMode
-				m.logLines = nil
-				m.logCursorLine = 0
+				m.resetLogBuffer()
 				if m.logAllMode {
 					m.statusNotification = "Aggregating logs from all running containers"
 				} else {
@@ -535,21 +514,6 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				return m, tea.Batch(cmds...)
 			}
 
-			var vpCmd tea.Cmd
-			m.logsViewport, vpCmd = m.logsViewport.Update(msg)
-			if vpCmd != nil {
-				cmds = append(cmds, vpCmd)
-			}
-
-			// The Logs tab owns the navigation keys: after the cursor moved and
-			// the viewport scrolled, they must not fall through to the global
-			// switch below, where the same keys move the container list and
-			// switch the active container. Keys the tab does not own (d/e/s/t/R
-			// and friends) still fall through to the global shortcuts.
-			switch msg.String() {
-			case "up", "k", "down", "j", "home", "end", "pgup", "pgdown", "ctrl+u", "ctrl+d", "G":
-				return m, tea.Batch(cmds...)
-			}
 		}
 
 		// Compose Logs tab key handling (mirrors container logs)
@@ -630,6 +594,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			// Expand / collapse the workspace action bar (primary vs full).
 			if m.activeModal == domain.ModalNone {
 				m.actionBarExpanded = !m.actionBarExpanded
+				m.actionBarUserSet = true
 				if m.actionBarExpanded {
 					m.notifyInfo("Action bar expanded: full keys shown")
 				} else {
@@ -640,6 +605,20 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		case "q", "ctrl+c":
 			return m, tea.Quit
 
+		case "esc":
+			// Nothing else used Esc: step back from the workspace to the
+			// sidebar. Tab / → / Enter go back to the workspace.
+			if m.currentFocus != domain.FocusSidebar {
+				m.currentFocus = domain.FocusSidebar
+				m.markDirty()
+			}
+
+		case "right":
+			if m.currentFocus == domain.FocusSidebar {
+				m.currentFocus = domain.FocusWorkspace
+				m.markDirty()
+			}
+
 		case "tab":
 			if m.currentSection == domain.SectionContainers && m.currentTab == domain.TabFiles {
 				if m.currentFocus == domain.FocusFilePaneLocal {
@@ -647,10 +626,6 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				} else {
 					m.currentFocus = domain.FocusFilePaneLocal
 				}
-				m.markDirty()
-			} else if m.currentSection == domain.SectionCompose && m.currentFocus == domain.FocusWorkspace && m.composeHasSubList() {
-				// Toggle focus between upper stack table and lower tab list.
-				m.composeSubListFocus = !m.composeSubListFocus
 				m.markDirty()
 			} else {
 				if m.currentFocus == domain.FocusSidebar {

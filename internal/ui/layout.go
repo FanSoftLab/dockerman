@@ -26,7 +26,9 @@ func (m *Model) computeLayout() Layout {
 		sidebarWidth = 15
 	}
 
-	wsWidth := m.termWidth - sidebarWidth - 2
+	// The workspace box adds border (2) and padding (2) around wsWidth columns
+	// of content, so the full row is sidebarWidth + wsWidth + 4 columns.
+	wsWidth := m.termWidth - sidebarWidth - 4
 	if wsWidth < 20 {
 		wsWidth = 20
 	}

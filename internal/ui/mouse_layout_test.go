@@ -22,7 +22,7 @@ func TestLogStreamInitialLoadPaintsThroughDebounce(t *testing.T) {
 	m.termWidth, m.termHeight = 120, 40
 	m.currentSection = domain.SectionContainers
 	m.currentTab = domain.TabLogs
-	m.logFollow = true
+	m.logPane.follow = true
 
 	ch := make(chan docker.LogChunkMsg, 8)
 	defer close(ch)
@@ -51,7 +51,7 @@ func TestLogStreamInitialLoadPaintsThroughDebounce(t *testing.T) {
 	}
 
 	m.View() // exercise the render path so it cannot panic
-	content := m.logsViewport.View()
+	content := m.renderContainerLogs()
 	if !strings.Contains(content, "line-one") || !strings.Contains(content, "line-two") {
 		t.Errorf("logs must be visible after the debounce paint, got:\n%s", content)
 	}

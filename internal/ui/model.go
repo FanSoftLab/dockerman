@@ -125,14 +125,10 @@ type Model struct {
 	headerCache  string
 	headerCacheK headerCacheKey
 
-	// logMatchedCache is a reusable slice for tracking search-matched lines in
-	// renderLogLines, avoiding map allocation per frame.
-	logMatchedCache []bool
-
 	// frameCache holds the fully composed frame string. When frameCacheValid is
 	// true, View() returns this immediately without re-composing components.
 	// Invalidated by markDirty() whenever state changes that affects rendering.
-	frameCache     string
+	frameCache      string
 	frameCacheValid bool
 }
 
@@ -168,7 +164,6 @@ func NewModel() *Model {
 		return m
 	}
 
-	logsVp := viewport.New(80, 20)
 	inspectVp := viewport.New(80, 20)
 
 	m := &Model{
@@ -183,9 +178,8 @@ func NewModel() *Model {
 			currentTab:     domain.TabDetails,
 		},
 		LogState: LogState{
-			logsViewport: logsVp,
-			logFollow:    true,
-			logFilter:    domain.DefaultLogFilterState(),
+			logPane:   logPane{follow: true},
+			logFilter: domain.DefaultLogFilterState(),
 		},
 		ContainerState: ContainerState{
 			inspectViewport:  inspectVp,
@@ -209,7 +203,7 @@ func NewModel() *Model {
 			actionBarExpanded: true, // full action bar by default; '.' collapses
 		},
 		ComposeState: ComposeState{
-			composeLogFollow:       true,
+			composeLogPane:         logPane{follow: true},
 			composeLogFilter:       domain.DefaultLogFilterState(),
 			composeContainerSelIdx: -1,
 			composeImageSelIdx:     -1,
@@ -977,10 +971,14 @@ func (m *Model) handleMouseMsg(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 			m.inspectViewport, _ = m.inspectViewport.Update(msg)
 		case m.currentSection == domain.SectionContainers && m.currentTab == domain.TabLogs:
 			m.currentFocus = domain.FocusWorkspace
-			m.logsViewport, _ = m.logsViewport.Update(msg)
+			w, h := m.logPaneSize()
+			m.logPane.scroll(wheelDelta(msg.Button, wheelStep), m.logPaneSrc(), w-2, h)
+			m.markDirty()
 		case m.currentSection == domain.SectionCompose && m.composeTab == domain.ComposeTabLogs:
 			m.currentFocus = domain.FocusWorkspace
-			m.composeInspectViewport, _ = m.composeInspectViewport.Update(msg)
+			w, h := m.computeLayout().WorkspaceWidth, m.composeLogPaneHeight()
+			m.composeLogPane.scroll(wheelDelta(msg.Button, wheelStep), m.composeLogPaneSrc(), w-2, h)
+			m.markDirty()
 		case m.currentSection == domain.SectionDiagnostics && m.activeModal == domain.ModalNone:
 			m.currentFocus = domain.FocusWorkspace
 			switch msg.Button {
@@ -1280,8 +1278,8 @@ func (m *Model) handleMouseMsg(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 	}
 
 	// Plain list sections: table header occupies rows 2-3, data rows from 4.
-	// For tabbed sections (Images/Volumes/Compose), the tab bar is row 2,
-	// blanks are rows 3-4, table header row 5, divider row 6, data from 7.
+	// Images/Volumes: tab bar row 2, blank row 3, table header row 4,
+	// divider row 5, data from 6. Compose has one more blank row: data from 7.
 	n := 0
 	dataTop := 4
 	switch m.currentSection {
@@ -1289,14 +1287,14 @@ func (m *Model) handleMouseMsg(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 		// The entity list is only rendered on the Details tab.
 		if m.imageTab == domain.ImageTabDetails {
 			n = len(m.images)
-			dataTop = 7
+			dataTop = 6
 		}
 	case domain.SectionNetworks:
 		n = len(m.networks)
 	case domain.SectionVolumes:
 		if m.volumeTab == domain.VolumeTabDetails {
 			n = len(m.volumes)
-			dataTop = 7
+			dataTop = 6
 		}
 	case domain.SectionCompose:
 		n = len(m.compose)
@@ -1419,14 +1417,14 @@ func (m *Model) sectionManagesOwnScroll() bool {
 		return m.volumeFilesActive()
 	case domain.SectionContainers:
 		// Details (list) already covered; Files / Top window themselves;
-		// Logs owns scroll via logsViewport (not the outer workspace viewport).
+		// Logs owns scroll via its logPane (not the outer workspace viewport).
 		return m.currentTab == domain.TabFiles || m.currentTab == domain.TabTop || m.currentTab == domain.TabLogs
 	case domain.SectionImages:
 		return m.imageTab != domain.ImageTabDetails // History / Containers tabs
 	case domain.SectionCompose:
 		switch m.composeTab {
 		case domain.ComposeTabLogs:
-			return true // scroll owned by composeInspectViewport
+			return true // scroll owned by composeLogPane
 		case domain.ComposeTabDetails, domain.ComposeTabConfig:
 			return false // tall content uses outer workspace viewport
 		default:
@@ -2073,10 +2071,7 @@ func (m *Model) submitModal() tea.Cmd {
 			m.logFilter.JSONMode = true
 		}
 		m.closeFormModal()
-		m.setLogsContent()
-		if m.logSearchQuery != "" {
-			m.recomputeLogSearch()
-		}
+		m.refreshLogView()
 		// Tail/since/until are daemon-side, so they need a fresh stream.
 		if tailChanged || sinceChanged || untilChanged {
 			if c := m.restartLogStreamForFilter(); c != nil {
@@ -2509,43 +2504,6 @@ func (m *Model) startLogStream(id, name string) tea.Cmd {
 	return m.dockerService.StreamContainerLogsCmd(id, name, stop, gen, m.logFilter)
 }
 
-// refreshLogView rebuilds the filtered/formatted projection of the raw log
-// buffer. Level and regex filtering, plus JSON pretty-printing, are applied
-// client-side so they can be toggled without re-fetching from the daemon.
-func (m *Model) refreshLogView() {
-	re := docker.CompileLogRegex(m.logFilter.Regex)
-	level := m.logFilter.Level
-	view := make([]string, 0, len(m.logLines))
-	dim := make([]bool, 0, len(m.logLines))
-	for _, line := range m.logLines {
-		if !docker.LogLineMatchesFilter(line, level, re) {
-			if !m.logFilter.DimNonMatch {
-				continue
-			}
-			// Dim-non-match keeps surrounding context visible instead of
-			// dropping it entirely.
-			view = append(view, line)
-			dim = append(dim, true)
-			continue
-		}
-		if m.logFilter.JSONMode {
-			line = docker.PrettyJSONLine(line)
-		}
-		view = append(view, line)
-		dim = append(dim, false)
-	}
-	m.logView = view
-	m.logViewDim = dim
-	m.logViewGen++
-	m.logFilter.RatePerSec = docker.ComputeLogRate(m.logLines)
-	if m.logCursorLine >= len(m.logView) {
-		m.logCursorLine = len(m.logView) - 1
-	}
-	if m.logCursorLine < 0 {
-		m.logCursorLine = 0
-	}
-}
-
 // logFilterSummary renders the active advanced-log controls for the status line.
 func (m *Model) logFilterSummary() string {
 	var parts []string
@@ -2595,74 +2553,6 @@ func (m *Model) restartLogStreamForFilter() tea.Cmd {
 		return nil
 	}
 	return m.startLogStream(c.ID, c.Name)
-}
-
-// logRenderKey collects every input renderLogLines reads so cache equality
-// implies an identical styled string. viewGen covers logView/logViewDim and
-// search-match rebuilds; the rest are values the renderer reads directly.
-type logRenderKey struct {
-	viewGen  int
-	stream   int
-	nLines   int
-	first    string
-	last     string
-	cursor   int
-	query    string
-	nMatches int
-	matchIdx int
-	curMatch int
-	dimLast  bool
-}
-
-// renderLogLinesCached memoizes the styled log view. Rendering styles every
-// buffered line (up to logBufferCap), so calling it from View() on every
-// frame — any keypress, tick or spinner frame — restyled the whole buffer
-// for a viewport that shows ~40 rows. All mutations of the projection or
-// search state bump the generation (refreshLogView/recomputeLogSearch) or
-// are part of the key, so equality implies an identical string.
-func (m *Model) renderLogLinesCached() string {
-	key := logRenderKey{
-		viewGen:  m.logViewGen,
-		stream:   m.logGen,
-		nLines:   len(m.logView),
-		cursor:   m.logCursorLine,
-		query:    m.logSearchQuery,
-		matchIdx: m.logSearchIdx,
-		nMatches: len(m.logSearchMatches),
-	}
-	if n := len(m.logView); n > 0 {
-		key.first = m.logView[0]
-		key.last = m.logView[n-1]
-	}
-	if len(m.logViewDim) == len(m.logView) && len(m.logViewDim) > 0 {
-		key.dimLast = m.logViewDim[len(m.logViewDim)-1]
-	}
-	if len(m.logSearchMatches) > 0 {
-		idx := m.logSearchIdx
-		if idx >= len(m.logSearchMatches) {
-			idx = len(m.logSearchMatches) - 1
-		}
-		key.curMatch = m.logSearchMatches[idx]
-	}
-	if m.logRenderCacheK == key && m.logRenderCache != "" {
-		return m.logRenderCache
-	}
-	m.logRenderCache = m.renderLogLines()
-	m.logRenderCacheK = key
-	return m.logRenderCache
-}
-
-// setLogsContent re-renders the gutter + colorized log lines into the viewport
-// and jumps to the bottom when following (unless initial load).
-func (m *Model) setLogsContent() {
-	m.refreshLogView()
-	content := m.renderLogLinesCached()
-	m.logsViewport.SetContent(content)
-	m.activeLogs = content
-	m.logSetWidth = m.logsViewport.Width
-	if m.logFollow && !m.logInitialLoad {
-		m.logsViewport.GotoBottom()
-	}
 }
 
 // setStatus sets a temporary status notification message.
@@ -3045,215 +2935,24 @@ func (m *Model) renderStepBar() string {
 	return fmt.Sprintf("%s%s%s %s", fill, mid, track, m.styles.Progress.Render(fmt.Sprintf("%3d%%", pct)))
 }
 
-// logRowPlain returns the unstyled gutter + text of logical line i, used as
-// the base for whole-row highlights (cursor, search hit, dim).
-func (m *Model) logRowPlain(i int) string {
-	// Use pre-computed line number format for common case (up to 99999) to avoid
-	// fmt.Sprintf allocation per call.
-	lineNum := i + 1
-	if lineNum < len(logLineFormatCache) {
-		return logLineFormatCache[lineNum] + m.logView[i]
+// wheelDelta maps a wheel button to a line delta (0 for other buttons).
+func wheelDelta(b tea.MouseButton, step int) int {
+	switch b {
+	case tea.MouseButtonWheelUp:
+		return -step
+	case tea.MouseButtonWheelDown:
+		return step
 	}
-	return fmt.Sprintf("%5d│ %s", lineNum, m.logView[i])
+	return 0
 }
 
-// ensureLogRowsCache rebuilds the per-line styled rows (gutter + plain text,
-// dim context rows included) whenever the projection changes. The cursor is
-// deliberately NOT part of the cache: it is applied on top at render time.
-func (m *Model) ensureLogRowsCache() {
-	if len(m.logRowsCache) == len(m.logView) && m.logRowsCacheK == m.logViewGen {
-		return
-	}
-	m.logRowsCache = make([]string, len(m.logView))
-	for i := range m.logView {
-		if i < len(m.logViewDim) && m.logViewDim[i] {
-			m.logRowsCache[i] = m.styles.MutedText.Render(m.logRowPlain(i))
-			continue
-		}
-		// Use pre-computed line number format instead of fmt.Sprintf
-		lineNum := i + 1
-		if lineNum < len(logLineFormatCache) {
-			// Extract just the number part (first 5 chars) without "│ "
-			num := logLineFormatCache[lineNum][:5]
-			m.logRowsCache[i] = m.styles.LogGutter.Render(num) + m.styles.LogGutterSep.Render("│") + " " + m.logView[i]
-		} else {
-			num := fmt.Sprintf("%5d", lineNum)
-			m.logRowsCache[i] = m.styles.LogGutter.Render(num) + m.styles.LogGutterSep.Render("│") + " " + m.logView[i]
-		}
-	}
-	m.logRowsCacheK = m.logViewGen
-}
-
-func (m *Model) renderLogLines() string {
-	m.ensureLogRowsCache()
-	// Build a set of matched line indices so every search hit is highlighted as a
-	// whole line, with the active match using the same (brighter) style.
-	// Use slice instead of map for O(1) lookup with less allocation.
-	matched := m.logMatchedCache
-	if cap(matched) < len(m.logView) {
-		matched = make([]bool, len(m.logView))
-	} else {
-		matched = matched[:len(m.logView)]
-	}
-	// Clear only the needed portion
-	for i := range matched {
-		matched[i] = false
-	}
-	curMatch := -1
-	if m.logSearchQuery != "" && len(m.logSearchMatches) > 0 {
-		for _, idx := range m.logSearchMatches {
-			if idx < len(matched) {
-				matched[idx] = true
-			}
-		}
-		curMatch = m.logSearchMatches[m.logSearchIdx]
-	}
-	m.logMatchedCache = matched // Save for reuse
-	var b strings.Builder
-	b.Grow(len(m.logView) * 40)
-	for i := range m.logView {
-		switch {
-		case i == curMatch || (i < len(matched) && matched[i]):
-			b.WriteString(m.styles.LogSearchHit.Render(m.logRowPlain(i)))
-		case i == m.logCursorLine:
-			b.WriteString(m.styles.LogCursor.Render(m.logRowPlain(i)))
-		default:
-			b.WriteString(m.logRowsCache[i])
-		}
-		b.WriteString("\n")
-	}
-	return strings.TrimRight(b.String(), "\n")
-}
-
-// logRowOffsets returns the cumulative wrapped-row offsets for the current
-// logView at viewport width vw, memoized per (projection generation, width).
-// gotoLogLine calls logLineRow twice per jump; without the memo every jump
-// re-measured up to 2×logBufferCap line widths (ANSI-aware width scans) even
-// though nothing but the cursor had moved.
-func (m *Model) logRowOffsets(vw int) []int {
-	if m.logRowCache != nil && m.logRowCacheK.gen == m.logViewGen && m.logRowCacheK.vw == vw {
-		return m.logRowCache
-	}
-	offsets := make([]int, len(m.logView)+1)
-	row := 0
-	for i, line := range m.logView {
-		total := gutterW + lipgloss.Width(line)
-		rows := (total + vw - 1) / vw
-		if rows < 1 {
-			rows = 1
-		}
-		row += rows
-		offsets[i+1] = row
-	}
-	m.logRowCache = offsets
-	m.logRowCacheK.gen = m.logViewGen
-	m.logRowCacheK.vw = vw
-	return m.logRowCache
-}
-
-// logLineRow returns the cumulative number of wrapped viewport rows above the
-// given logical line index. The gutter (gutterW chars) is rendered once per
-// logical line and the whole "gutter + text" string is wrapped by the viewport
-// at its own width, so the row count is ceil((gutterW + textWidth) / vpWidth).
-func (m *Model) logLineRow(lineIdx int) int {
-	vw := m.logsViewport.Width
-	if vw < 1 {
-		vw = 1
-	}
-	offsets := m.logRowOffsets(vw)
-	if lineIdx < 0 {
-		return 0
-	}
-	if lineIdx < 0 {
-		return 0
-	}
-	if lineIdx > len(offsets)-1 {
-		lineIdx = len(offsets) - 1
-	}
-	return offsets[lineIdx]
-}
-
-func (m *Model) gotoLogLine(n int) {
-	if n < 1 || n > len(m.logView) {
-		return
-	}
-	height := m.logsViewport.Height
-	if height < 1 {
-		height = 1
-	}
-	target := m.logLineRow(n - 1)
-	maxRow := m.logLineRow(len(m.logView))
-	// Center the target line vertically for easier reading.
-	target -= height / 2
-	if target > maxRow-height {
-		target = maxRow - height
-	}
-	if target < 0 {
-		target = 0
-	}
-	m.logsViewport.YOffset = target
-}
-
-// recomputeLogSearch rebuilds the list of matching line indices for the active
-// query over the current log buffer, clamping the active match index. The
-// viewport is left untouched so streaming updates don't yank the user's scroll.
-func (m *Model) recomputeLogSearch() {
-	if m.logSearchQuery == "" {
-		m.logSearchMatches = nil
-		m.logViewGen++
-		return
-	}
-	q := m.logSearchQuery
-	m.logSearchMatches = nil
-	for i, line := range m.logView {
-		if strings.Contains(strings.ToLower(line), q) {
-			m.logSearchMatches = append(m.logSearchMatches, i)
-		}
-	}
-	m.logViewGen++
-	if m.logSearchIdx >= len(m.logSearchMatches) {
-		m.logSearchIdx = 0
-	}
-}
-
-// runLogSearch commits the typed query, recomputes matches and jumps to the
-// first one (if any), turning off follow mode. A miss is acknowledged with a
-// footer flash instead of being silently ignored.
-func (m *Model) runLogSearch() {
-	m.logSearchQuery = strings.ToLower(m.logSearchInput)
-	m.logSearchIdx = 0
-	m.recomputeLogSearch()
-	if len(m.logSearchMatches) > 0 {
-		m.logFollow = false
-		m.gotoLogLine(m.logSearchMatches[0] + 1)
-		return
-	}
-	if m.logSearchQuery != "" {
-		m.notifyWarn(fmt.Sprintf("No matches for %q in visible log buffer. Try a different search term.", m.logSearchQuery))
-	}
-}
-
-// nextLogSearch moves to the next (dir=+1) or previous (dir=-1) match and jumps.
-func (m *Model) nextLogSearch(dir int) {
-	if len(m.logSearchMatches) == 0 {
-		return
-	}
-	m.logSearchIdx += dir
-	if m.logSearchIdx < 0 {
-		m.logSearchIdx = len(m.logSearchMatches) - 1
-	}
-	if m.logSearchIdx >= len(m.logSearchMatches) {
-		m.logSearchIdx = 0
-	}
-	m.logFollow = false
-	m.gotoLogLine(m.logSearchMatches[m.logSearchIdx] + 1)
-}
-
-func listenLogStream(ch <-chan docker.LogChunkMsg) tea.Cmd {
+// listenLogStream waits for the next chunk of stream gen. The end message
+// carries gen so the handler can tell the current stream from an old one.
+func listenLogStream(ch <-chan docker.LogChunkMsg, gen int) tea.Cmd {
 	return func() tea.Msg {
 		msg, ok := <-ch
 		if !ok {
-			return docker.LogStreamEndedMsg{}
+			return docker.LogStreamEndedMsg{Gen: gen}
 		}
 		return msg
 	}
@@ -3743,10 +3442,14 @@ func (m *Model) renderHeader() string {
 		return m.headerCache
 	}
 
-	headLabel := "DOCKERMAN " + domain.AppVersion + "  |  Host: "
-	const midLabel = "  |  Engine: "
-	const tailLabel = "  |  "
-	const actPrefix = "  |  Active: "
+	// Plain-text twins of the rendered labels, used only to measure the row.
+	headLabel := "DOCKERMAN " + domain.AppVersion + " | Host: "
+	const midLabel = " | Engine: "
+	const tailLabel = " | "
+	actPrefix := ""
+	if activeName != "" {
+		actPrefix = " | Selected: "
+	}
 
 	host := m.systemStats.HostName
 	engine := m.systemStats.EngineVer
@@ -3770,7 +3473,7 @@ func (m *Model) renderHeader() string {
 		case wAct > 8:
 			activeName = truncateString(activeName, wAct-4)
 		case wAct > 0:
-			activeName = ""
+			activeName, actPrefix = "", ""
 		case wHost > 8 && wHost >= wEng:
 			host = truncateString(host, wHost-4)
 		case wEng > 4:
@@ -3791,7 +3494,7 @@ func (m *Model) renderHeader() string {
 			sep + m.styles.MutedText.Render("Host: ") + host +
 			sep + m.styles.MutedText.Render("Engine: ") + engine +
 			sep + connStatus +
-			m.styles.AccentText.Render(actPrefix+activeName),
+			m.styles.MutedText.Render(actPrefix) + m.styles.AccentText.Render(activeName),
 	)
 
 	m.headerCacheK, m.headerCache = key, title
@@ -3803,7 +3506,19 @@ func (m *Model) renderSidebar() string {
 	sidebarWidth := layout.SidebarWidth
 	mainHeight := layout.MainHeight
 
+	// Running containers, when the loaded list matches the counted total.
+	running := -1
+	if len(m.containers) > 0 && len(m.containers) == m.counts.Containers {
+		running = 0
+		for _, c := range m.containers {
+			if c.State == "running" {
+				running++
+			}
+		}
+	}
+
 	key := sidebarCacheKey{
+		runningCount:     running,
 		currentSection:   m.currentSection,
 		currentFocus:     m.currentFocus,
 		containerCount:   m.counts.Containers,
@@ -3824,10 +3539,20 @@ func (m *Model) renderSidebar() string {
 	var items []string
 	for i, sec := range domain.SectionNavOrder() {
 		label := fmt.Sprintf("[%d] %s", i+1, sec.Label)
-		// System and Diagnostics are host-wide views, not entity lists —
-		// a parenthesized action-count ("Diagnostics (10)") is misleading.
-		if sec.Sec != domain.SectionSystem && sec.Sec != domain.SectionDiagnostics {
-			label = fmt.Sprintf("%-13s (%d)", label, m.countsFor(sec.Sec))
+		// System and Diagnostics are host-wide views, not entity lists, so
+		// they get no count. Containers show running/total when known.
+		count := ""
+		switch {
+		case sec.Sec == domain.SectionContainers && running >= 0:
+			count = fmt.Sprintf("%d/%d", running, m.countsFor(sec.Sec))
+		case sec.Sec != domain.SectionSystem && sec.Sec != domain.SectionDiagnostics:
+			count = fmt.Sprintf("%d", m.countsFor(sec.Sec))
+		}
+		if count != "" {
+			// Right-align the count inside the row (box border + padding = 4,
+			// "> " marker = 2).
+			pad := sidebarWidth - 6 - lipgloss.Width(label) - lipgloss.Width(count)
+			label += strings.Repeat(" ", max(1, pad)) + count
 		}
 		if sec.Sec == m.currentSection {
 			items = append(items, m.styles.SidebarActive.Render("> "+label))
@@ -3891,7 +3616,7 @@ func (m *Model) renderWorkspace() string {
 	contextMenuView := m.workspaceContextMenuView(wsWidth)
 	m.workspaceChromeRows = lipgloss.Height(contextMenuView) + 1
 
-	vpHeight := mainHeight - 4 - m.workspaceChromeRows
+	vpHeight := mainHeight - 2 - m.workspaceChromeRows
 	if vpHeight < 5 {
 		vpHeight = 5
 	}
@@ -3965,7 +3690,7 @@ func (m *Model) renderWorkspace() string {
 	}
 	fullWorkspace := lipgloss.JoinVertical(lipgloss.Left, vpView, "", contextMenuView)
 
-	return style.Width(wsWidth + 2).Height(mainHeight - 2).MaxHeight(mainHeight - 2).Render(fullWorkspace)
+	return style.Width(wsWidth + 2).Height(mainHeight - 2).MaxHeight(mainHeight).Render(fullWorkspace)
 }
 
 // workspaceContentRows is the number of terminal rows the current section may
@@ -4075,7 +3800,7 @@ func (m *Model) workspaceContextMenuView(wsWidth int) string {
 	if m.contextMenuCache != "" && m.contextMenuCacheK == key {
 		return m.contextMenuCache
 	}
-	view := lipgloss.NewStyle().Width(wsWidth).Render(m.workspaceContextMenu())
+	view := lipgloss.NewStyle().Width(wsWidth).Render(flowActionBar(m.styles, m.workspaceContextMenu(), wsWidth))
 	m.contextMenuCache = view
 	m.contextMenuCacheK = key
 	return m.contextMenuCache
@@ -4182,73 +3907,10 @@ func (m *Model) renderContainersSection() string {
 		content = lipgloss.JoinVertical(lipgloss.Left, tableContent, "", m.containerDetailBlock(wsWidth))
 
 	case domain.TabLogs:
-		if len(m.logLines) > 0 || m.logAllMode {
-			follow := m.styles.MutedText.Render("follow:off")
-			if m.logFollow {
-				follow = m.styles.StatusRunning.Render("follow:on")
-			}
-			truncated := ""
-			if m.logTruncatedLines > 0 {
-				// The buffer is capped (logBufferCap); tell the user the head
-				// was dropped instead of silently pretending it is all there.
-				truncated = fmt.Sprintf(" | head %d/%d", len(m.logLines), int64(len(m.logLines))+m.logTruncatedLines)
-			}
-			status := fmt.Sprintf("%s | lines:%d/%d | %.1f/s%s%s",
-				follow, len(m.logView), len(m.logLines), m.logFilter.RatePerSec, truncated, m.logFilterSummary())
-			if m.logGotoMode {
-				status = fmt.Sprintf("GOTO LINE: %s", m.logGotoInput)
-			} else if m.logSearchMode {
-				status = fmt.Sprintf("SEARCH: %s", m.logSearchInput)
-			} else if m.logSearchQuery != "" {
-				total := len(m.logSearchMatches)
-				cur := 0
-				if total > 0 {
-					cur = m.logSearchIdx + 1
-				}
-				status = fmt.Sprintf("match %d/%d | /%s  (n/N to move)", cur, total, m.logSearchQuery)
-			}
-			// Size the logs viewport to the real content area (tab bar + status
-			// line + scrollbar column) so TotalLineCount/Height/YOffset stay in
-			// sync with what is drawn — required for a correct thumb position.
-			layout := m.computeLayout()
-			logH := layout.MainHeight - 10
-			if logH < 5 {
-				logH = 5
-			}
-			logW := layout.WorkspaceWidth - 4 // gap + scrollbar column
-			if logW < 20 {
-				logW = 20
-			}
-			// Apply size first, then re-bind content so TotalLineCount matches
-			// the current width (viewport wrapping depends on Width). Preserve
-			// YOffset so resizing does not jump the user's place in the log.
-			// The styled content comes from a memoized render, and SetContent
-			// (which re-wraps the whole buffer) only re-runs when the content
-			// string or the width actually changed.
-			prevOff := m.logsViewport.YOffset
-			m.logsViewport.Width = logW
-			m.logsViewport.Height = logH
-			if m.activeLogs != "" || len(m.logView) > 0 {
-				content := m.renderLogLinesCached()
-				if m.activeLogs != content || m.logSetWidth != logW {
-					m.logsViewport.SetContent(content)
-					m.activeLogs = content
-					m.logSetWidth = logW
-				}
-				if m.logFollow && !m.logInitialLoad {
-					m.logsViewport.GotoBottom()
-				} else {
-					m.logsViewport.SetYOffset(prevOff)
-				}
-			}
-			// Scrollbar tracks logsViewport (the real scroll owner), not the
-			// outer workspace viewport — otherwise the thumb never moves.
-			logSb := NewScrollbar(&m.logsViewport, DefaultScrollbarStyles(m.styles))
-			content = m.styles.LogsBox.Render(
-				lipgloss.JoinVertical(lipgloss.Left, logSb.ScrollbarViewWithGap(" "), m.styles.MutedText.Render(status)),
-			)
-		} else {
+		if len(m.containers) == 0 && !m.logAllMode {
 			content = m.styles.MutedText.Render("Select a container to view logs...")
+		} else {
+			content = m.renderContainerLogs()
 		}
 
 	case domain.TabTop:
@@ -4440,45 +4102,89 @@ func (m *Model) containerDetailBlock(wsWidth int) string {
 	}
 
 	divider := m.blockDivider(wsWidth)
+	field := func(k, v string) string {
+		return m.styles.FieldKey.Render(k) + " " + m.styles.FieldValue.Render(v)
+	}
+	orDash := func(v string) string {
+		if strings.TrimSpace(v) == "" {
+			return "—"
+		}
+		return v
+	}
+	valW := max(16, (wsWidth-30)/2)
 
-	selectedBlock := []string{
-		m.styles.AccentText.Render(fmt.Sprintf("● SELECTED: %s (%s)", sel.Name, cid)),
+	// Title: name, short ID, state and status on one row.
+	title := m.styles.AccentText.Bold(true).Render(sel.Name) + "  " +
+		m.styles.MutedText.Render(cid) + "  " +
+		stateStyle.Render(stateGlyph(sel.State)+" "+sel.State) + m.styles.MutedText.Render("  "+truncateString(sel.Status, 40))
+
+	// Static fields in two columns.
+	left := []string{
+		field("Image:  ", truncateString(sel.Image, valW)),
+		field("Ports:  ", truncateString(orDash(sel.Ports), valW)),
 	}
-	containerBlock := []string{
-		m.styles.TableHeader.Render(fmt.Sprintf("CONTAINER (%s):", sel.Name)),
-		fmt.Sprintf("  %s %s   %s %s", m.styles.FieldKey.Render("State:"), stateStyle.Render(sel.State), m.styles.FieldKey.Render("Status:"), m.styles.FieldValue.Render(truncateString(sel.Status, 40))),
-		fmt.Sprintf("  %s %s", m.styles.FieldKey.Render("Image:"), m.styles.FieldValue.Render(truncateString(sel.Image, 40))),
-		fmt.Sprintf("  %s %s", m.styles.FieldKey.Render("Created:"), m.styles.FieldValue.Render(sel.CreatedAt)),
-		fmt.Sprintf("  %s %s", m.styles.FieldKey.Render("Ports:"), m.styles.FieldValue.Render(truncateString(sel.Ports, 40))),
+	right := []string{
+		field("Created:", orDash(sel.CreatedAt)),
+		field("ID:     ", sel.ID[:min(len(sel.ID), 24)]),
 	}
-	statsBlock := []string{
-		m.styles.TableHeader.Render(fmt.Sprintf("REAL-TIME STATS (%s):", sel.Name)),
-		fmt.Sprintf("  %s %s", m.styles.FieldKey.Render("CPU Usage:"), m.styles.FieldValue.Render(fmt.Sprintf("%.2f%%", st.CPUPercent))),
-		fmt.Sprintf("  %s %s", m.styles.FieldKey.Render("Memory Usage:"), m.styles.FieldValue.Render(fmt.Sprintf("%.2f MB / %.2f MB (%.2f%%)", memMB, limitMB, memPct))),
-		fmt.Sprintf("  %s %s", m.styles.FieldKey.Render("Network I/O:"), m.styles.FieldValue.Render(fmt.Sprintf("Rx %.2f MB / Tx %.2f MB", rxMB, txMB))),
-		fmt.Sprintf("  %s %s", m.styles.FieldKey.Render("Block I/O:"), m.styles.FieldValue.Render(fmt.Sprintf("Read %d B / Write %d B", st.BlockRead, st.BlockWrite))),
+	colW := valW + 12
+	var fields []string
+	for i := range left {
+		pad := colW - lipgloss.Width(left[i])
+		if pad < 2 {
+			pad = 2
+		}
+		fields = append(fields, "  "+left[i]+strings.Repeat(" ", pad)+right[i])
 	}
 
 	var sb strings.Builder
-	sb.WriteString(strings.Join(selectedBlock, "\n"))
+	sb.WriteString(title)
+	sb.WriteString("\n")
+	sb.WriteString(strings.Join(fields, "\n"))
 	sb.WriteString("\n")
 	sb.WriteString(divider)
 	sb.WriteString("\n")
-	sb.WriteString(strings.Join(containerBlock, "\n"))
-	sb.WriteString("\n")
-	sb.WriteString(divider)
-	sb.WriteString("\n")
-	sb.WriteString(strings.Join(statsBlock, "\n"))
-	sb.WriteString("\n")
-	sb.WriteString(divider)
-	sb.WriteString("\n")
-	sb.WriteString(m.renderContainerResourceHistory(wsWidth))
-	sb.WriteString("\n")
+
+	if sel.State == "running" || sel.State == "paused" || sel.State == "restarting" {
+		metrics := []string{
+			field("CPU", fmt.Sprintf("%.1f%%", st.CPUPercent)),
+			field("MEM", fmt.Sprintf("%s / %s (%.0f%%)", formatBytes(int64(st.MemoryUsage)), formatBytes(int64(st.MemoryLimit)), memPct)),
+			field("NET", fmt.Sprintf("↓ %.1f MB  ↑ %.1f MB", rxMB, txMB)),
+			field("DISK", fmt.Sprintf("R %s  W %s", formatBytes(int64(st.BlockRead)), formatBytes(int64(st.BlockWrite)))),
+		}
+		sep := m.styles.MutedText.Render("   ·   ")
+		live := "  " + strings.Join(metrics, sep)
+		if lipgloss.Width(live) > wsWidth-2 {
+			// Too wide for one row: two metrics per row.
+			live = "  " + metrics[0] + sep + metrics[1] + "\n  " + metrics[2] + sep + metrics[3]
+		}
+		sb.WriteString(m.styles.TableHeader.Render("LIVE"))
+		sb.WriteString("\n")
+		sb.WriteString(live)
+		sb.WriteString("\n\n")
+		sb.WriteString(m.renderContainerResourceHistory(wsWidth))
+		sb.WriteString("\n")
+	} else {
+		sb.WriteString(m.styles.MutedText.Render("  Container is not running: no live stats.  ") +
+			styleKeyHints(m.styles, "[s] Start  [Enter] Inspect  [ / ] Logs, Env, Files…"))
+		sb.WriteString("\n")
+	}
 	sb.WriteString(m.styles.MutedText.Render(
-		"Deep inspection (health, limits, security, mounts, sockets) lives on the [Diagnostics] tab — press ] to cycle"))
+		"Health, limits, security, mounts and sockets: Diagnostics tab ( ] to cycle tabs)"))
 
 	m.detailCacheK, m.detailCache = key, sb.String()
 	return m.detailCache
+}
+
+// stateGlyph returns the state marker used in the container table.
+func stateGlyph(state string) string {
+	switch state {
+	case "running":
+		return "●"
+	case "restarting", "paused":
+		return "◐"
+	}
+	return "○"
 }
 
 // blockDivider renders the horizontal rule used to separate blocks inside a
@@ -4661,11 +4367,8 @@ func (m *Model) scrollSystemTo(offset int) {
 // and systemScrollRows measures it, so the scroll budget can never disagree
 // with what is actually drawn.
 func (m *Model) systemContextMenu() string {
-	return styleActionBar(m.styles,
-		"Actions:\n"+
-			"  [c] Disk Cleanup   [p] Prune Docker   [b]/[B] Clean build cache\n"+
-			"  Alerts, history, storage analyzer and the actions hub live in Diagnostics [8]",
-	)
+	return "Actions: [c] Disk cleanup | [p] Prune Docker | [b/B] Clean build cache | [ctrl+r] Refresh\n" +
+		"More: [8] Diagnostics: alerts, history, storage analyzer, actions hub"
 }
 
 // renderSystemSection renders the visible slice of the System workspace with a
@@ -4779,6 +4482,7 @@ type sparklineCacheKey struct {
 
 // sidebarCacheKey captures every input renderSidebar depends on.
 type sidebarCacheKey struct {
+	runningCount     int
 	currentSection   domain.Section
 	currentFocus     domain.FocusArea
 	containerCount   int
@@ -4871,11 +4575,9 @@ func (m *Model) buildFooter(key footerCacheKey) string {
 	if idx := strings.Index(status, "\n"); idx >= 0 {
 		status = status[:idx]
 	}
-	// Global chrome + dynamic primary keys for the current section/tab.
-	shortcuts := "[1-8] Section  [?] Help  [Ctrl+K] Palette  [q] Quit"
-	if key.contextKeys != "" {
-		shortcuts = key.contextKeys + "  ·  " + shortcuts
-	}
+	// Left: status, then the active filter and sort. Right: key hints.
+	// The status is the feedback for every action, so it keeps its place;
+	// on a narrow terminal the key hints shrink first.
 	filterChip := ""
 	if key.filter != "" {
 		filterChip = "  " + m.styles.KeyChip.Render("Filter:/"+key.filter)
@@ -4884,33 +4586,48 @@ func (m *Model) buildFooter(key footerCacheKey) string {
 	if sortInd != "" {
 		sortInd = "  " + sortInd
 	}
-	styledKeys := styleKeyHints(m.styles, shortcuts)
-	prefixW := lipgloss.Width(styledKeys) + lipgloss.Width(sortInd) + lipgloss.Width(filterChip) + lipgloss.Width("  ·  Status: ")
-	budget := key.width - 4 - prefixW
-	if budget < 35 {
-		budget = 35
+	global := "[1-8] Section  [?] Help  [Ctrl+K] Palette  [q] Quit"
+	hintSets := []string{global, "[?] Help  [Ctrl+K] Palette  [q] Quit", "[?] Help  [q] Quit", ""}
+	if key.contextKeys != "" {
+		hintSets = append([]string{key.contextKeys + "  ·  " + global}, hintSets...)
+	}
+	inner := key.width - 2 // Footer has Padding(0,1)
+	const minStatus = 24
+	var hints string
+	for _, h := range hintSets {
+		hints = styleKeyHints(m.styles, h)
+		if 2+minStatus+lipgloss.Width(sortInd)+lipgloss.Width(filterChip)+2+lipgloss.Width(hints) <= inner {
+			break
+		}
+	}
+	budget := inner - 2 - lipgloss.Width(sortInd) - lipgloss.Width(filterChip) - 2 - lipgloss.Width(hints)
+	if budget < 10 {
+		budget = 10
 	}
 	status = truncateString(singleLineStatus(status), budget)
 	// Color the status by its notification level so failures are visible at a
 	// glance instead of reading as neutral "Ready" text. Direct writes to
 	// statusNotification keep the info default (back-compat with the many
 	// informational statuses set outside notify()).
-	statusPrefix := m.styles.MutedText.Render("  ·  Status: ")
 	var statusStyled string
 	switch m.statusLevel {
 	case domain.ToastError:
-		statusStyled = m.styles.MutedText.Render("  ·  Status: ") + m.styles.StatusStopped.Render("⚠ "+status)
+		statusStyled = m.styles.StatusStopped.Render("⚠ " + status)
 	case domain.ToastWarn:
-		statusStyled = statusPrefix + m.styles.StatusWarning.Render(status)
+		statusStyled = m.styles.StatusWarning.Render(status)
 	case domain.ToastSuccess:
-		statusStyled = statusPrefix + m.styles.StatusRunning.Render(status)
+		statusStyled = m.styles.StatusRunning.Render(status)
 	default:
-		statusStyled = statusPrefix + m.styles.FieldValue.Render(status)
+		statusStyled = m.styles.FieldValue.Render(status)
 	}
 
-	content := styledKeys + sortInd + filterChip + statusStyled
-	// Use PlaceHorizontal to prevent wrapping; Footer has Padding(0,1) so inner width = key.width - 2
-	footer := m.styles.Footer.Render(lipgloss.PlaceHorizontal(key.width-2, lipgloss.Left, content))
+	left := " " + statusStyled + sortInd + filterChip
+	gap := inner - lipgloss.Width(left) - lipgloss.Width(hints)
+	if gap < 1 {
+		gap = 1
+	}
+	content := left + strings.Repeat(" ", gap) + hints
+	footer := m.styles.Footer.Render(lipgloss.PlaceHorizontal(inner, lipgloss.Left, content))
 	if banner := m.alertBanner(); banner != "" {
 		return banner + "\n" + footer
 	}

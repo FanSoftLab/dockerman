@@ -39,9 +39,6 @@ func TestLogsTabNavKeysDoNotSwitchContainer(t *testing.T) {
 		m.logLines = append(m.logLines, fmt.Sprintf("2026-01-01T00:%02d:00Z INFO line %d", i%60, i))
 	}
 	m.refreshLogView()
-	m.logsViewport.Width = 100
-	m.logsViewport.Height = 10
-	m.setLogsContent()
 	if len(m.logView) < 20 {
 		t.Fatalf("expected a long log view, got %d lines", len(m.logView))
 	}
@@ -58,58 +55,58 @@ func TestLogsTabNavKeysDoNotSwitchContainer(t *testing.T) {
 	// The realistic state: following the stream, then the user presses an
 	// arrow to scroll back. Arrow keys must scroll the log (and drop follow),
 	// never move the container selection.
-	m.logFollow = true
+	m.logPane.follow = true
 	_, _ = m.Update(tea.KeyMsg{Type: tea.KeyDown})
-	if m.logCursorLine != 1 {
-		t.Errorf("[down] logCursorLine = %d, want 1", m.logCursorLine)
+	if m.logPane.cursor != 1 {
+		t.Errorf("[down] logCursorLine = %d, want 1", m.logPane.cursor)
 	}
-	if m.logFollow {
+	if m.logPane.follow {
 		t.Error("[down] must leave follow mode when scrolling back")
 	}
 	assertSameContainer("down")
 	_, _ = m.Update(tea.KeyMsg{Type: tea.KeyUp})
-	if m.logCursorLine != 0 {
-		t.Errorf("[up] logCursorLine = %d, want 0", m.logCursorLine)
+	if m.logPane.cursor != 0 {
+		t.Errorf("[up] logCursorLine = %d, want 0", m.logPane.cursor)
 	}
 	assertSameContainer("up")
 
 	// j also moves the log cursor.
 	_, _ = m.Update(runeKey("j"))
-	if m.logCursorLine != 1 {
-		t.Errorf("[j] logCursorLine = %d, want 1", m.logCursorLine)
+	if m.logPane.cursor != 1 {
+		t.Errorf("[j] logCursorLine = %d, want 1", m.logPane.cursor)
 	}
 	assertSameContainer("j")
 	_, _ = m.Update(runeKey("k"))
-	if m.logCursorLine != 0 {
-		t.Errorf("[k] logCursorLine = %d, want 0", m.logCursorLine)
+	if m.logPane.cursor != 0 {
+		t.Errorf("[k] logCursorLine = %d, want 0", m.logPane.cursor)
 	}
 	assertSameContainer("k")
 
 	// pgdown/ctrl+d scroll the viewport.
 	_, _ = m.Update(tea.KeyMsg{Type: tea.KeyPgDown})
-	if m.logsViewport.YOffset == 0 {
-		t.Error("[pgdown] must scroll the log viewport")
+	if m.logPane.top == 0 || m.logPane.cursor == 0 {
+		t.Error("[pgdown] must scroll the log pane")
 	}
 	assertSameContainer("pgdown")
 	_, _ = m.Update(tea.KeyMsg{Type: tea.KeyCtrlD})
-	if m.logsViewport.YOffset == 0 {
-		t.Error("[ctrl+d] must scroll the log viewport")
+	if m.logPane.cursor == 0 {
+		t.Error("[ctrl+d] must move the log cursor")
 	}
 	assertSameContainer("ctrl+d")
 
 	// G = End: cursor to the last line, viewport to the bottom.
 	_, _ = m.Update(runeKey("G"))
-	if m.logCursorLine != len(m.logView)-1 {
-		t.Errorf("[G] logCursorLine = %d, want %d", m.logCursorLine, len(m.logView)-1)
+	if m.logPane.cursor != len(m.logView)-1 {
+		t.Errorf("[G] logCursorLine = %d, want %d", m.logPane.cursor, len(m.logView)-1)
 	}
 	assertSameContainer("G")
 	_, _ = m.Update(tea.KeyMsg{Type: tea.KeyHome})
-	if m.logCursorLine != 0 {
-		t.Errorf("[Home] logCursorLine = %d, want 0", m.logCursorLine)
+	if m.logPane.cursor != 0 {
+		t.Errorf("[Home] logCursorLine = %d, want 0", m.logPane.cursor)
 	}
 	_, _ = m.Update(tea.KeyMsg{Type: tea.KeyEnd})
-	if m.logCursorLine != len(m.logView)-1 {
-		t.Errorf("[End] logCursorLine = %d, want %d", m.logCursorLine, len(m.logView)-1)
+	if m.logPane.cursor != len(m.logView)-1 {
+		t.Errorf("[End] logCursorLine = %d, want %d", m.logPane.cursor, len(m.logView)-1)
 	}
 	assertSameContainer("G/Home/End")
 

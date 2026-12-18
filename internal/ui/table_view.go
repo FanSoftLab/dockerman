@@ -129,9 +129,10 @@ func (t *TableView) withListScrollbar(content string, total, maxLines, startIdx 
 	if bar == "" {
 		return content
 	}
-	// Header row sits above the data window — give it a track cell so the bar
-	// aligns with every table line under JoinHorizontal.
-	bar = styles.Track.Render("│") + "\n" + bar
+	// The header (title row + rule) sits above the data window: give each of
+	// its rows a track cell so the thumb lines up with the data rows.
+	headRows := lipgloss.Height(t.header("x"))
+	bar = strings.Repeat(styles.Track.Render("│")+"\n", headRows) + bar
 	return JoinWithScrollbar(content, bar, " ")
 }
 
@@ -164,8 +165,31 @@ func (t *TableView) RenderContainers(containers []domain.ContainerItem, selected
 	// column users scan by (compose-style names truncate first otherwise).
 	// STATE gets 12 so "◐ restarting" (12 runes) fits instead of clipping
 	// exactly when the state differs from running.
-	cols := distributeCols(bodyW, []int{8, 16, 12, 14, 12}, 6)
+	cols := distributeCols(bodyW, []int{12, 16, 12, 14, 15}, 6)
 	idW, nameW, imgW, stateW, portsW, ipW := cols[0], cols[5], cols[1], cols[2], cols[3], cols[4]
+	// A wide terminal leaves NAME far wider than any name. Hand the spare
+	// columns to IMAGE and PORTS, which truncate first; IP takes the rest.
+	{
+		var longName, longImg, longPorts int
+		for _, c := range containers {
+			longName = max(longName, lipgloss.Width(c.Name))
+			longImg = max(longImg, lipgloss.Width(shortImageName(c.Image)))
+			longPorts = max(longPorts, lipgloss.Width(c.Ports))
+		}
+		longName = max(longName, 8)
+		if spare := nameW - longName; spare > 0 {
+			nameW = longName
+			give := func(w *int, want int) {
+				if d := min(spare, want-*w); d > 0 {
+					*w += d
+					spare -= d
+				}
+			}
+			give(&imgW, longImg)
+			give(&portsW, longPorts)
+			ipW += spare
+		}
+	}
 
 	// Pre-render header
 	var hdr strings.Builder
@@ -448,8 +472,18 @@ func (t *TableView) RenderImages(images []domain.ImageItem, selectedIdx int) str
 	if bodyW < 20 {
 		bodyW = t.width
 	}
-	cols := distributeCols(bodyW, []int{12, 28, 10}, 6)
-	idW, tagW, sizeW, createdW := cols[0], cols[1], cols[2], cols[3]
+	// TAG is the column users read, so it takes the flexible width.
+	cols := distributeCols(bodyW, []int{12, 10, 18}, 6)
+	idW, sizeW, createdW, tagW := cols[0], cols[1], cols[2], cols[3]
+	// On a narrow table keep the date and drop the time, so TAG gets room.
+	if tagW < 24 && createdW > 12 {
+		tagW += createdW - 12
+		createdW = 12
+	}
+	if tagW < 16 && idW > 8 {
+		tagW += idW - 8
+		idW = 8
+	}
 
 	var hdr strings.Builder
 	padWrite(&hdr, t.colHeader("IMAGE ID", 0), idW)
@@ -472,7 +506,11 @@ func (t *TableView) RenderImages(images []domain.ImageItem, selectedIdx int) str
 		writeGap(&row)
 		padWriteRight(&row, img.Size, sizeW)
 		writeGap(&row)
-		padWrite(&row, img.CreatedAt, createdW)
+		created := img.CreatedAt
+		if createdW < 16 && len(created) > 10 {
+			created = created[:10]
+		}
+		padWrite(&row, created, createdW)
 		b.WriteString(t.row(row.String(), i == selectedIdx))
 		b.WriteByte('\n')
 	}
@@ -566,8 +604,20 @@ func (t *TableView) RenderVolumes(volumes []domain.VolumeItem, selectedIdx int) 
 	if bodyW < 20 {
 		bodyW = t.width
 	}
-	cols := distributeCols(bodyW, []int{22, 8, 8, 16}, 5)
+	cols := distributeCols(bodyW, []int{22, 8, 10, 16}, 5)
 	nameW, drvW, sizeW, usedW, mountW := cols[0], cols[1], cols[2], cols[3], cols[4]
+	// Volume names (often 64-char hashes) matter more than the mount point:
+	// let NAME grow into the mount column, keeping at least 20 columns there.
+	{
+		longName := 0
+		for _, v := range volumes {
+			longName = max(longName, lipgloss.Width(v.Name))
+		}
+		if d := min(longName-nameW, mountW-20); d > 0 {
+			nameW += d
+			mountW -= d
+		}
+	}
 
 	var hdr strings.Builder
 	padWrite(&hdr, t.colHeader("VOLUME NAME", 0), nameW)
@@ -951,4 +1001,55 @@ func volumeUsedByLabel(v domain.VolumeItem) string {
 	default:
 		return fmt.Sprintf("%s +%d", v.UsedByContainers[0], len(v.UsedByContainers)-1)
 	}
+}
+
+// fitCols splits total columns (gaps not included) among table columns.
+// Every column gets at least minW[i]; spare width then goes one column at a
+// time to columns whose content (wantW[i]) is wider than they are, and what
+// is still left goes to the flex column. On a narrow table, columns shrink
+// from the widest down to 4 so the row still fits.
+func fitCols(total int, minW, wantW []int, flex int) []int {
+	w := make([]int, len(minW))
+	copy(w, minW)
+	spare := total - sumInts(w)
+	for spare < 0 {
+		widest := 0
+		for i := range w {
+			if w[i] > w[widest] {
+				widest = i
+			}
+		}
+		if w[widest] <= 4 {
+			break
+		}
+		w[widest]--
+		spare++
+	}
+	for spare > 0 {
+		grew := false
+		for i := range w {
+			if spare > 0 && w[i] < wantW[i] {
+				w[i]++
+				spare--
+				grew = true
+			}
+		}
+		if !grew {
+			break
+		}
+	}
+	if spare > 0 && flex >= 0 && flex < len(w) {
+		w[flex] += spare
+	}
+	return w
+}
+
+// maxWidth returns the widest display width among ss, at least floor.
+func maxWidth(floor int, ss ...string) int {
+	for _, s := range ss {
+		if w := lipgloss.Width(s); w > floor {
+			floor = w
+		}
+	}
+	return floor
 }

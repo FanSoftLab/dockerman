@@ -45,15 +45,18 @@ func (m *Model) helpTitle() string {
 func (m *Model) helpContent() string {
 	var b strings.Builder
 	b.WriteString("GLOBAL\n")
-	b.WriteString("  [Tab]          Toggle sidebar ↔ workspace focus\n")
 	b.WriteString("  [1-8]          Jump to section\n")
-	b.WriteString("  [ / ]          Previous / next tab inside a section\n")
+	b.WriteString("  [ / ]          Previous / next tab (also х / ї on a Cyrillic layout)\n")
+	b.WriteString("  [Tab]          Next tab; in the sidebar, or a section without tabs: focus\n")
+	b.WriteString("  [Shift+Tab]    Previous tab\n")
+	b.WriteString("  [←/→]          Previous / next tab (not in file browsers)\n")
+	b.WriteString("  [Esc]          Workspace → sidebar focus\n")
 	b.WriteString("  [Ctrl+K]       Command palette (fuzzy search)\n")
 	b.WriteString("  [?]            This help\n")
 	b.WriteString("  [/]            Quick-find filter on list sections\n")
 	b.WriteString("  [z]            Toggle master-detail split\n")
 	b.WriteString("  [.]            Expand / collapse action bar\n")
-	b.WriteString("  [q] / [Esc]    Quit / close modal\n")
+	b.WriteString("  [q]            Quit   [Esc] Close modal\n")
 	b.WriteString("\n")
 	b.WriteString("SORTING & FILTERING (list tables)\n")
 	b.WriteString("  [S]            Cycle sort column (ID → Name → Image → …)\n")
@@ -221,7 +224,7 @@ func (m *Model) actionBarLines() (compact, full string) {
 		full = "Actions: [i] Inspect | [l] Layers | [u] Update | [t] Tag | [p] Pull | [P] Push\n" +
 			"         [s] Save | [d] Remove | [X] Dangling | [Z] Unused | [Enter] Run | [v] Vuln scan\n" +
 			"         [F] Hub search | Sort: [S] column | [r] direction | [/] filter\n" +
-			"         Tabs: [D] Details  [h] History  [c] Containers  ·  [ / ] switch"
+			"Tabs: [D] Details | [h] History | [c] Containers | [ / ] Previous / next"
 		compact = "Actions: [p] Pull | [d] Remove | [i] Inspect | [S] Sort | [.] more"
 		return compact, full
 	case domain.SectionNetworks:
@@ -231,14 +234,15 @@ func (m *Model) actionBarLines() (compact, full string) {
 	case domain.SectionVolumes:
 		if m.volumeTab == domain.VolumeTabFiles {
 			full = "Files: [up/down PgUp/PgDn Home/End] navigate | [Enter/right] open dir or view file | [backspace/left] up\n" +
-				"       [v] View | [e] Edit | [c] Copy out | [d] Download | [ctrl+r] Refresh | [ / ] switch tabs"
+				"       [v] View | [e] Edit | [c] Copy out | [d] Download | [ctrl+r] Refresh\n" +
+				"Tabs: [ / ] or [Tab] Previous / next tab"
 			compact = "Files: [Enter] Open | [v] View | [e] Edit | [.] more"
 			return compact, full
 		}
 		full = "Actions: [c] Create | [d] Remove | [i] Inspect | [o] Orphan Volumes\n" +
 			"         [B] Backup | [Z] Restore | [X] Export | [b] Browse files\n" +
 			"         Sort: [S] column | [r] direction | [/] filter\n" +
-			"         Tabs: Details · Files  ·  [ / ] switch"
+			"Tabs: [ / ] or [Tab] Previous / next tab"
 		compact = "Actions: [c] Create | [d] Remove | [b] Browse | [S] Sort | [.] more"
 		return compact, full
 	case domain.SectionCompose:
@@ -246,8 +250,8 @@ func (m *Model) actionBarLines() (compact, full string) {
 	case domain.SectionSystem:
 		return m.systemActionBars()
 	case domain.SectionDiagnostics:
-		full = "Tabs: Alerts · History · Storage · Actions  ·  [ / ] switch\n" +
-			"Actions: [↑/↓] Select  [Enter] Run  [r/g] Report  [i] View report"
+		full = "Actions: [↑/↓] Select | [Enter] Run | [r/g] Report | [i] View report\n" +
+			"Tabs: [ / ] or [Tab] Previous / next tab"
 		compact = "Actions: [Enter] Run | [r] Report | [.] more"
 		return compact, full
 	case domain.SectionEvents:
@@ -301,16 +305,17 @@ func (m *Model) systemActionBars() (compact, full string) {
 	return full, full
 }
 
-// renderWorkspaceActionBar picks compact or full action bar and styles it.
+// renderWorkspaceActionBar picks the compact or the full action bar text.
+// workspaceContextMenuView styles it and wraps it to the workspace width.
 func (m *Model) renderWorkspaceActionBar() string {
 	compact, full := m.actionBarLines()
 	if full == "" && compact == "" {
 		return ""
 	}
 	if m.actionBarExpanded || compact == full || compact == "" {
-		return styleActionBar(m.styles, full)
+		return full
 	}
-	return styleActionBar(m.styles, compact)
+	return compact
 }
 
 // RenderHelp draws a scrollable context-sensitive cheatsheet modal.
