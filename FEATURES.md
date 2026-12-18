@@ -1,6 +1,6 @@
 # Features
 
-## Section Navigation (1-8 / Alt+1..8)
+## Section Navigation (1-8)
 
 | Key | Section | Description |
 |-----|---------|-------------|
@@ -9,9 +9,12 @@
 | `3` | **Volumes** | Browse, create, remove, backup volumes |
 | `4` | **Networks** | List, inspect, create, remove networks |
 | `5` | **Compose** | Manage Docker Compose stacks |
-| `6` | **System** | Host resources, Docker info, events |
-| `7` | **Diagnostics** | Disk usage, cleanup, connectivity tests |
-| `8` | **Events** | Real-time Docker event stream |
+| `6` | **Events** | Real-time Docker event stream |
+| `7` | **System** | Host resources, Docker info |
+| `8` | **Diagnostics** | Disk usage, cleanup, connectivity tests |
+
+Use `[` / `]`, `Tab` / `Shift+Tab` or `←` / `→` to switch tabs in a section.
+`Esc` moves focus to the sidebar. See [KEYBOARD.md](./KEYBOARD.md).
 
 ## Container Management (Section 1)
 
@@ -20,17 +23,18 @@
 - **File Browser**: Browse container filesystem (read-only)
 - **Resource History**: Real-time CPU, Memory, Network sparklines
 - **Process List**: `docker top` equivalent with CPU/Memory
+- **Logs**: Live stream that follows new lines. Lines arrive in batches, and only the visible rows are drawn, so busy containers stay responsive. Search, filter, timestamps, JSON mode, save to file
 
 ## Image Management (Section 2)
 
-- **Tabs** (`Alt+1..3`): Details, History, Containers using image
+- **Tabs**: Details, History, Containers using image
 - **Actions**: Pull, Tag, Push, Save, Remove, Prune
 - **Image History**: Layer-by-layer with size and commands
 - **Containers Using**: Lists all containers using the image
 
 ## Volume Management (Section 3)
 
-- **Tabs** (`Alt+1..2`): Details, Files
+- **Tabs**: Details, Files
 - **Actions**: Create, Remove, Backup, Restore, Browse
 - **File Browser**: Read-only volume filesystem explorer
 - **Orphan Detection**: Identify unused volumes
@@ -42,13 +46,13 @@
 
 ## Compose Management (Section 5)
 
-- **Tabs** (`Alt+1..7`): Details (aggregate + per-service CPU/MEM/NET), Configuration, Logs, Services, Containers, Images, Volumes
+- **Tabs**: Details (aggregate + per-service CPU/MEM/NET), Configuration, Logs, Services, Containers, Images, Volumes
 - **Stack Actions**: Up, Down, Restart, Pull, Build, Watch
 - **Service Management**: Scale, Logs, Restart individual services
 - **Configuration**: View parsed `docker-compose.yml`
 - **Resource Usage**: Aggregate + per-service CPU/Memory/Network
 
-## System & Diagnostics (Sections 6-7)
+## System & Diagnostics (Sections 7-8)
 
 - **System Overview**: Host CPU, Memory, Disk, Docker Engine info
 - **Resource Monitoring**: Real-time CPU, Memory, Network, Disk I/O
@@ -57,7 +61,7 @@
 - **Connectivity Tests**: DNS, registry, daemon connectivity checks
 - **Diagnostic Reports**: Generate and save system reports
 
-## Event Stream (Section 8)
+## Event Stream (Section 6)
 
 - Real-time Docker event stream with filtering
 - Filter by container, image, network, volume, type

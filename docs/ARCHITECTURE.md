@@ -68,6 +68,18 @@ type Model struct {
 - `errgroup` for parallel fetches
 - Proper context propagation through call chains
 - Channels for streaming (logs, events, pull progress)
+- Log streams are batched: `pumpLogStream` (`internal/docker/service.go`)
+  joins lines split across reads and sends them at most every 50 ms
+  (`logBatchInterval`). The UI does not redraw on each read
+
+## Rendering
+
+- `logPane` (`internal/ui/logpane.go`) is a virtualized log viewer. Each frame
+  wraps and styles only the visible lines, so frame cost does not grow with
+  the buffer size
+- `handleTabNavKeys` (`internal/ui/tab_nav.go`) runs before the per-tab key
+  handlers. No tab can capture `[` / `]`, `Tab` or `←` / `→`
+- The workspace frame fits the terminal exactly; `frame_fit_test.go` checks it
 
 ## Error Handling
 

@@ -53,13 +53,13 @@ No prior TUI experience is required.
 │ Compose (2)      ││                                                                 │
 │                  ││                                                                 │
 │   [6]            ││                                                                 │
-│ System           ││                                                                 │
+│ Events           ││                                                                 │
 │                  ││                                                                 │
 │   [7]            ││                                                                 │
-│ Diagnostics      ││                                                                 │
+│ System           ││                                                                 │
 │                  ││                                                                 │
 │   [8]            ││                                                                 │
-│ Events           ││                                                                 │
+│ Diagnostics      ││                                                                 │
 └──────────────────┴─────────────────────────────────────────────────────────────┘
  [s] Start  [t] Stop  [e] Shell  [d] Remove  ·  [?] Help  [Ctrl+K] Palette  [q] Quit  ·  Status: Ready
 ```
@@ -68,13 +68,13 @@ No prior TUI experience is required.
 
 1. **Install**: See [INSTALLATION.md](./INSTALLATION.md)
 2. **Run**: `./dockerman` (connects to local Docker daemon)
-3. **Navigate**: `Tab` (focus), `1-8` (sections), `↑/↓` (lists), `Enter` (select)
+3. **Navigate**: `1-8` (sections), `[` / `]` or `Tab` (tabs), `Esc` (back to the sidebar), `↑/↓` (lists), `Enter` (select)
 4. **Help**: Press `?` for context-sensitive cheatsheet, `Ctrl+K` for command palette
 5. **Quit**: Press `q`
 
 ## Key Features
 
-- **8 sections**: Containers, Images, Volumes, Networks, Compose, System, Diagnostics, Events
+- **8 sections**: Containers, Images, Volumes, Networks, Compose, Events, System, Diagnostics
 - **Tabbed workspaces** with context-specific actions
 - **Real-time resource monitoring** with sparklines
 - **Mouse support** for clicks, scrolling, double-click navigation

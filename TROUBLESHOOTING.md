@@ -346,8 +346,9 @@ chmod 600 ~/.config/dockerman/prefs.json
 
 **Verification:**
 - Press `Ctrl+K` — should open command palette
-- Press `Alt+1` — should jump to Containers section
-- Press `Tab` — should toggle focus between sidebar and workspace
+- Press `1` — should jump to Containers section
+- Press `]` — should switch to the next tab
+- Press `Esc` — should move focus to the sidebar
 
 ---
 

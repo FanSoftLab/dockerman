@@ -5,7 +5,7 @@
 | Key | Action |
 |-----|--------|
 | `Tab` / `Shift+Tab` | Next / previous tab in the workspace. In the sidebar, or in a section without tabs: toggle focus |
-| `1`..`8` | Jump to section (1 = Containers … 8 = Events/Diagnostics order) |
+| `1`..`8` | Jump to section in sidebar order: 1 Containers, 2 Images, 3 Volumes, 4 Networks, 5 Compose, 6 Events, 7 System, 8 Diagnostics |
 | `[` / `]` | Previous / next tab within the current section (wraps). On a Ukrainian or Russian layout, `х` / `ї` (`ъ`) also work |
 | `←` / `→` | Previous / next tab (in file browsers they open and leave directories) |
 | `Esc` | Move focus from the workspace to the sidebar (`Tab` or `→` returns) |

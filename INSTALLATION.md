@@ -30,8 +30,8 @@ docker run -it --rm \
 ## First Run
 
 1. Run `dockerman` — it will connect to the local Docker daemon
-2. Use `Tab` to switch focus between sidebar and workspace
-3. Use `1-8` (or `Alt+1..8`) to jump to sections
+2. Use `1-8` to jump to sections
+3. Use `[` / `]`, `Tab` / `Shift+Tab` or `←` / `→` to switch tabs. Press `Esc` to move focus to the sidebar
 4. Use `↑/↓` to navigate lists, `Enter` to select
 5. Press `?` for a context-sensitive help cheatsheet (current section/tab)
 6. Press `Ctrl+K` for the command palette (fuzzy search of all actions)

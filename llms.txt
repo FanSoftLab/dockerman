@@ -27,6 +27,9 @@ dockerman/
         ├── messages_{images,logs,containers,files,events,volumes,core}.go
         ├── section_keys.go modal_keys.go modal_dispatch.go modal_view*.go
         ├── images.go volumes.go compose.go  # tabbed workspaces
+        ├── tab_nav.go                   # [ / ], Tab, ← / → tab switching (runs before tab keys)
+        ├── logpane.go logs_view.go      # virtualized log viewer: draws only visible rows
+        ├── action_bar.go                # action bar layout (breaks only between actions)
         └── table_view.go layout.go styles.go resource_format.go
 ```
 
@@ -69,7 +72,7 @@ type Model struct {
 
 ## Key Features
 
-### Sections (1-8 / Alt+1..8)
+### Sections (1-8)
 
 | Key | Section | Description |
 |-----|---------|-------------|
@@ -78,9 +81,9 @@ type Model struct {
 | `3` | Volumes | Browse, create, remove, backup volumes |
 | `4` | Networks | List, inspect, create, remove networks |
 | `5` | Compose | Manage Docker Compose stacks |
-| `6` | System | Host resources, Docker info, events |
-| `7` | Diagnostics | Disk usage, cleanup, connectivity tests |
-| `8` | Events | Real-time Docker event stream |
+| `6` | Events | Real-time Docker event stream |
+| `7` | System | Host resources, Docker info |
+| `8` | Diagnostics | Disk usage, cleanup, connectivity tests |
 
 ### Container Management (Section 1)
 
@@ -112,7 +115,7 @@ type Model struct {
 - **Configuration**: View parsed `docker-compose.yml`
 - **Resource Usage**: Aggregate + per-service CPU/Memory/Network
 
-### System & Diagnostics (Sections 6-7)
+### System & Diagnostics (Sections 7-8)
 
 - **System Overview**: Host CPU, Memory, Disk, Docker Engine info
 - **Resource Monitoring**: Real-time CPU, Memory, Network, Disk I/O
@@ -121,7 +124,7 @@ type Model struct {
 - **Connectivity Tests**: DNS, registry, daemon connectivity checks
 - **Diagnostic Reports**: Generate and save system reports
 
-### Event Stream (Section 8)
+### Event Stream (Section 6)
 
 - Real-time Docker event stream with filtering
 - Filter by container, image, network, volume, type
@@ -132,42 +135,42 @@ type Model struct {
 
 | Key | Action |
 |-----|--------|
-| `Tab` | Toggle focus (Sidebar ↔ Workspace) |
-| `1-8` | Jump to section |
-| `Alt+1..8` | Jump to section (Alt+1 = Containers) |
-| `Alt+1..6` | Switch tabs within current section |
-| `Tab` | Switch tabs (in workspace) |
+| `1-8` | Jump to section (sidebar order) |
+| `[` / `]` | Previous / next tab (`х` / `ї` on a Ukrainian or Russian layout) |
+| `Tab` / `Shift+Tab` | Next / previous tab. In the sidebar or a section without tabs: toggle focus |
+| `←` / `→` | Previous / next tab (in file browsers: leave / open directory) |
+| `Esc` | Move focus to the sidebar / close modal |
 | `↑/↓` | Navigate lists |
 | `Enter` | Select / Run action |
-| `q` / `Esc` | Quit / Close modal / Go back |
+| `.` | Expand / collapse the action bar |
 | `?` | Context-sensitive help |
+| `Ctrl+K` | Command palette |
+| `q` | Quit |
 
-### Container Tabs (Alt+1..6)
+### Container Tabs
 
-| Key | Tab |
-|-----|-----|
-| `Alt+1` | Details |
-| `Alt+2` | Logs |
-| `Alt+3` | Top (processes) |
-| `Alt+4` | Env |
-| `Alt+5` | Files |
-| `Alt+6` | Diagnostics |
+`[` / `]` cycle: Details → Logs → Top → Env → Files → Diagnostics → (wrap)
 
-### Common Actions
+### Common Container Actions (Details tab)
 
 | Key | Action |
 |-----|--------|
-| `Enter` | Run / Select / Inspect |
-| `i` | Inspect (modal) |
-| `l` | Logs |
-| `s` | Shell / Start |
-| `r` / `R` | Restart |
-| `p` / `P` | Pause / Unpause |
-| `d` / `d` | Remove / Stop |
-| `u` | Up (compose) |
-| `d` | Down (compose) |
-| `R` | Restart (compose) |
-| `l` | Logs (compose) |
+| `Enter` / `i` | Inspect |
+| `s` / `t` | Start / Stop |
+| `R` | Restart |
+| `p` / `u` | Pause / Unpause |
+| `e` | Shell (exec) |
+| `d` | Remove |
+
+### Compose Actions (Details tab)
+
+| Key | Action |
+|-----|--------|
+| `u` / `d` | Up / Down |
+| `R` | Restart stack |
+| `l` | Logs for service |
+
+Full reference: KEYBOARD.md.
 
 ## Configuration
 
@@ -228,7 +231,7 @@ docker run -it --rm \
 
 ## Prerequisites
 
-- Go 1.23+ (for building from source)
+- Go 1.27+ (for building from source)
 - Docker daemon running and accessible via `/var/run/docker.sock`
 - Terminal with 256-color support (recommended)
 
