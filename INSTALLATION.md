@@ -1,5 +1,7 @@
 # Installation
 
+Dockerman runs on Linux and macOS. It does not support Windows.
+
 ## Prerequisites
 
 - A Docker or Podman daemon that you can reach through its API socket
@@ -31,7 +33,6 @@ go build -ldflags "-X dockerman/internal/domain.AppVersion=$(cat VERSION)" -o do
 ```bash
 ./build.sh                          # linux/amd64
 ./build.sh -os darwin -arch arm64   # macOS on Apple silicon
-./build.sh -os windows              # windows/amd64
 ```
 
 The file name contains the platform, for example `dist/dockerman-linux-amd64`.

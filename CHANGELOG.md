@@ -6,6 +6,9 @@ refactors live in commit history.
 
 ## [Unreleased]
 
+### Removed
+- The Windows option in `build.sh` and the Windows instructions. Dockerman supports Linux and macOS; the Windows build did not compile.
+
 ## [1.3.0] - 2026-12-23
 
 ### Added

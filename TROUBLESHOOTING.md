@@ -43,7 +43,7 @@ For terminology, see [GLOSSARY.md](./GLOSSARY.md).
 1. Docker daemon not running
 2. User not in `docker` group (permission denied)
 3. Docker socket at non-standard path
-4. Docker Desktop not running (macOS/Windows)
+4. Docker Desktop not running (macOS)
 
 **Diagnostic Checks:**
 1. Run `docker ps` — if it works, daemon is reachable
@@ -81,7 +81,7 @@ For terminology, see [GLOSSARY.md](./GLOSSARY.md).
    ./dockerman
    ```
 
-4. **Docker Desktop (macOS/Windows)**
+4. **Docker Desktop (macOS)**
    - Ensure Docker Desktop is running
    - Check `docker context use default`
    - Socket at `/var/run/docker.sock` (via VM)

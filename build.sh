@@ -18,7 +18,7 @@ Usage: $0 [options]
 
 Options:
   -target <cli|gui|all>   Build target (default: cli)
-  -os <os>                Target OS: linux, windows, darwin (default: linux)
+  -os <os>                Target OS: linux, darwin (default: linux)
   -arch <arch>            Target arch: amd64, arm64 (default: amd64)
   -run-tests              Run tests during build
   -v <version>            Explicit version (overrides git)
@@ -28,7 +28,7 @@ Options:
 Examples:
   $0                           # Build CLI for linux/amd64
   $0 -target all               # Build all targets
-  $0 -os windows -arch amd64   # Cross-compile for Windows
+  $0 -os darwin -arch arm64    # Cross-compile for macOS
   $0 -v 1.2.3                  # Explicit version
   $0 -no-cache                 # Full rebuild without cache
 EOF
@@ -42,6 +42,10 @@ while [[ $# -gt 0 ]]; do
             shift 2
             ;;
         -os)
+            if [[ "$2" != "linux" && "$2" != "darwin" ]]; then
+                echo "Unsupported OS: $2 (use linux or darwin)" >&2
+                exit 1
+            fi
             PLATFORMS="${2}/$(echo "$PLATFORMS" | cut -d'/' -f2)"
             shift 2
             ;;

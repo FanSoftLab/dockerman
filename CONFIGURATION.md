@@ -8,7 +8,6 @@ Dockerman keeps its settings in one JSON file, `prefs.json`. Environment variabl
 |----------|------|
 | Linux | `~/.config/dockerman/prefs.json`, or `$XDG_CONFIG_HOME/dockerman/prefs.json` if that variable is set |
 | macOS | `~/Library/Application Support/dockerman/prefs.json` |
-| Windows | `%AppData%\dockerman\prefs.json` |
 
 The examples below use the Linux path.
 
@@ -185,7 +184,7 @@ Dockerman uses the first rule that applies:
 Dockerman looks for `compose.yaml`, `compose.yml`, `docker-compose.yaml` and `docker-compose.yml`.
 By default, it searches the current directory, `~/docker` and `/opt`, and the directories directly inside them.
 
-To use other directories, separate them with `:` (`;` on Windows). Your list replaces the default list:
+To use other directories, separate them with `:`. Your list replaces the default list:
 
 ```bash
 export DOCKERMAN_COMPOSE_PATHS="$HOME/projects:/srv/stacks"

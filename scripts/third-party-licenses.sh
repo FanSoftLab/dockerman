@@ -9,7 +9,7 @@ OUT="THIRD_PARTY_LICENSES"
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 
-for os in linux windows darwin; do
+for os in linux darwin; do
     for arch in amd64 arm64; do
         GOOS=$os GOARCH=$arch go list -deps -f \
             '{{with .Module}}{{if not .Main}}{{.Path}}|{{if .Replace}}{{.Replace.Version}}{{else}}{{.Version}}{{end}}|{{.Dir}}|{{$.Dir}}{{end}}{{end}}' \
@@ -60,10 +60,6 @@ print_file() {
             done
         done < "$TMP/packages"
 
-        # go-localereader states its license only in the README.
-        if [[ ! -s "$TMP/files" && "$path" == "github.com/mattn/go-localereader" ]]; then
-            echo "$dir/README.md" > "$TMP/files"
-        fi
         if [[ ! -s "$TMP/files" ]]; then
             echo "No license file found for $path $version" >&2
             exit 1
