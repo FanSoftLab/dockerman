@@ -7,7 +7,7 @@ Dockerman is a terminal UI for Docker and Podman.
 It shows containers, images, volumes, networks and compose stacks in one screen, with live logs and resource usage.
 
 ```text
- DOCKERMAN 1.2.0 | Host: devbox | Engine: 28.5.2 | ● Connected | Selected: api
+ DOCKERMAN 1.3.0 | Host: devbox | Engine: 28.5.2 | ● Connected | Selected: api
 ╭────────────────────────╮╭────────────────────────────────────────────────────────────────────────────────────╮
 │ > [1] Containers   2/3 ││  Details   Logs   Top   Env   Files   Diagnostics                                  │
 │                        ││                                                                                    │

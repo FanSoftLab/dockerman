@@ -6,6 +6,8 @@ refactors live in commit history.
 
 ## [Unreleased]
 
+## [1.3.0] - 2026-12-23
+
 ### Added
 - **Sort with the mouse**: Click a column header to sort by it. Click it again to reverse the direction. The selected item stays selected.
 - **Networks**: `d` removes the selected network after confirmation. Before this, the key did nothing.
@@ -170,6 +172,10 @@ refactors live in commit history.
 ---
 
 ## Upgrade Notes
+
+### From 1.2.x to 1.3.0
+- A scheduled cleanup policy runs only if it is also enabled. Check your scheduled policies.
+- `make release` is removed. Use `make build` or `build.sh`.
 
 ### From 1.1.x to 1.2.0
 - **No breaking changes** to configuration. `prefs.json` wire keys are stable.
