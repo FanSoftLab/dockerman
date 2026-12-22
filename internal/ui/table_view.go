@@ -21,6 +21,11 @@ type TableView struct {
 	// sortAsc controls the direction glyph shown in the header.
 	sortCol int
 	sortAsc bool
+	// headerText and headerStarts describe the last sortable header drawn:
+	// its plain text and the column offset where each field begins. Mouse
+	// clicks on the header are resolved against them.
+	headerText   string
+	headerStarts []int
 }
 
 // NewTableView creates a new table renderer with the given styles. The zero
@@ -71,6 +76,39 @@ func (t *TableView) header(s string) string {
 		return t.styles.TableHeader.Render(padLine(s, t.width))
 	}
 	return t.styles.TableHeader.Render(" " + padLine(s, bodyW))
+}
+
+// sortableHeader renders a header row and records where each column starts, so
+// headerColumnAt can map a click back to the column. widths are the drawn
+// column widths in sort-column order.
+func (t *TableView) sortableHeader(s string, widths ...int) string {
+	bodyW := t.width - 1
+	if bodyW < 1 {
+		bodyW = t.width
+	}
+	t.headerText = strings.TrimRight(padLine(s, bodyW), " ")
+	t.headerStarts = t.headerStarts[:0]
+	pos := 0
+	for _, w := range widths {
+		t.headerStarts = append(t.headerStarts, pos)
+		pos += w + colGap
+	}
+	return t.header(s)
+}
+
+// headerColumnAt returns the column drawn at offset x of the last sortable
+// header, or -1. The gap after a column belongs to that column.
+func (t *TableView) headerColumnAt(x int) int {
+	if x < 0 || x >= lipgloss.Width(t.headerText) {
+		return -1
+	}
+	col := -1
+	for i, start := range t.headerStarts {
+		if x >= start {
+			col = i
+		}
+	}
+	return col
 }
 
 // colHeader returns the display label for a column, appending a sort glyph
@@ -205,7 +243,7 @@ func (t *TableView) RenderContainers(containers []domain.ContainerItem, selected
 	padWrite(&hdr, t.colHeader("PORTS", 4), portsW)
 	writeGap(&hdr)
 	padWrite(&hdr, t.colHeader("IP ADDRESS", 5), ipW)
-	b.WriteString(t.header(hdr.String()))
+	b.WriteString(t.sortableHeader(hdr.String(), idW, nameW, imgW, stateW, portsW, ipW))
 	b.WriteByte('\n')
 
 	// Pre-compute state strings for common states to avoid per-row style.Render
@@ -493,7 +531,7 @@ func (t *TableView) RenderImages(images []domain.ImageItem, selectedIdx int) str
 	padWriteRight(&hdr, t.colHeader("SIZE", 2), sizeW)
 	writeGap(&hdr)
 	padWrite(&hdr, t.colHeader("CREATED AT", 3), createdW)
-	b.WriteString(t.header(hdr.String()))
+	b.WriteString(t.sortableHeader(hdr.String(), idW, tagW, sizeW, createdW))
 	b.WriteByte('\n')
 
 	for i := startIdx; i < endIdx; i++ {
@@ -556,7 +594,7 @@ func (t *TableView) RenderNetworks(networks []domain.NetworkItem, selectedIdx in
 	padWrite(&hdr, t.colHeader("SUBNET", 4), subnetW)
 	writeGap(&hdr)
 	padWrite(&hdr, t.colHeader("GATEWAY", 5), gwW)
-	b.WriteString(t.header(hdr.String()))
+	b.WriteString(t.sortableHeader(hdr.String(), idW, nameW, drvW, scopeW, subnetW, gwW))
 	b.WriteByte('\n')
 
 	for i := startIdx; i < endIdx; i++ {
@@ -629,7 +667,7 @@ func (t *TableView) RenderVolumes(volumes []domain.VolumeItem, selectedIdx int) 
 	padWrite(&hdr, t.colHeader("USED BY", 3), usedW)
 	writeGap(&hdr)
 	padWrite(&hdr, t.colHeader("MOUNT POINT", 4), mountW)
-	b.WriteString(t.header(hdr.String()))
+	b.WriteString(t.sortableHeader(hdr.String(), nameW, drvW, sizeW, usedW, mountW))
 	b.WriteByte('\n')
 
 	for i := startIdx; i < endIdx; i++ {
@@ -684,7 +722,7 @@ func (t *TableView) RenderCompose(stacks []domain.ComposeStackItem, selectedIdx 
 	padWrite(&hdr, t.colHeader("RUNNING/TOTAL", 1), countsW)
 	writeGap(&hdr)
 	padWrite(&hdr, t.colHeader("SERVICES", 2), svcW)
-	b.WriteString(t.header(hdr.String()))
+	b.WriteString(t.sortableHeader(hdr.String(), nameW, countsW, svcW))
 	b.WriteByte('\n')
 
 	for i := startIdx; i < endIdx; i++ {

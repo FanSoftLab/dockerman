@@ -1775,6 +1775,11 @@ func (m *Model) handleComposeLogKeys(msg tea.KeyMsg) (tea.Cmd, bool) {
 		return nil, true
 	}
 
+	// Refresh is a global key; this handler claims everything it does not know.
+	if key == "ctrl+r" {
+		return nil, false
+	}
+
 	// Esc clears an active search; other keys keep the highlight
 	// (and the cursor) so next/prev navigation stays usable.
 	if m.composeLogSearchQuery != "" && key == "esc" {

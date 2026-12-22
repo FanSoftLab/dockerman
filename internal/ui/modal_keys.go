@@ -5,7 +5,6 @@ package ui
 
 import (
 	"fmt"
-	"os"
 	"path/filepath"
 	"strings"
 
@@ -428,7 +427,9 @@ func (m *Model) handleModalKeys(msg tea.KeyMsg) tea.Cmd {
 				p := &m.cleanupPolicies[m.cleanupPolicySel]
 				p.Scheduled = !p.Scheduled
 				m.savePrefs()
-				if p.Scheduled {
+				if p.Scheduled && !p.Enabled {
+					m.statusNotification = "Schedule set for '" + p.Name + "', but the policy is disabled. Press Space to enable it"
+				} else if p.Scheduled {
 					m.statusNotification = "Scheduled cleanup ENABLED for '" + p.Name + "' (runs automatically)"
 				} else {
 					m.statusNotification = "Scheduled cleanup disabled for '" + p.Name + "'"
@@ -440,15 +441,15 @@ func (m *Model) handleModalKeys(msg tea.KeyMsg) tea.Cmd {
 				est := domain.EstimateCleanupBytes(m.diskUsage, p)
 				m.openConfirm(domain.ConfirmModalData{
 					Title:       "Run cleanup policy: " + p.Name,
-					Message:     fmt.Sprintf("Estimated reclaimable space: %s.\n\nThis will prune resources per the policy. This action cannot be undone.", humanBytes(est)),
+					Message:     fmt.Sprintf("Reclaimable space: up to %s.\n\nThis will prune resources per the policy. This action cannot be undone.", humanBytes(est)),
 					Action:      domain.ActionRunCleanupPolicy,
 					TargetID:    p.ID,
 					TargetName:  p.Name,
 					IsDangerous: true,
 					Risk:        domain.RiskAggressive,
 					ShowRisk:    true,
-					WhatFrees:   "Resources matched by the policy (est. " + humanBytes(est) + ").",
-					WhatKeeps:   "Everything else — nothing is removed without this confirm.",
+					WhatFrees:   "Resources matched by the policy (up to " + humanBytes(est) + ").",
+					WhatKeeps:   "Everything else, including images within the age and count limits of the policy.",
 				})
 			}
 		}
@@ -511,7 +512,7 @@ func (m *Model) handleModalKeys(msg tea.KeyMsg) tea.Cmd {
 			if len(m.containers) > m.selectedIdx {
 				c := m.containers[m.selectedIdx]
 				fileName := fmt.Sprintf("%s.env", c.Name)
-				if err := os.WriteFile(fileName, []byte(strings.TrimSpace(m.editEnvForm.EnvContent)), 0644); err != nil {
+				if err := writePrivateFile(fileName, []byte(strings.TrimSpace(m.editEnvForm.EnvContent))); err != nil {
 					return func() tea.Msg {
 						return docker.ActionResultMsg{Err: fmt.Errorf("failed to save env: %w", err)}
 					}

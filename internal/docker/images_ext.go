@@ -6,6 +6,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -315,26 +316,129 @@ func (d *DockerService) RemoveDanglingCmd() tea.Cmd {
 	}
 }
 
-// RemoveUnusedCmd prunes images not used by any container. keepLastN keeps the
-// most-recently-created N images per repository when > 0 (best effort).
-func (d *DockerService) RemoveUnusedCmd(keepLastN int) tea.Cmd {
+// RemoveUnusedCmd removes images that no container uses. olderThan (a Go
+// duration such as "168h", or empty) spares images created more recently, and
+// keepLastN spares the N newest images of each repository. An invalid
+// olderThan is an error: nothing is removed.
+func (d *DockerService) RemoveUnusedCmd(olderThan string, keepLastN int) tea.Cmd {
 	return func() tea.Msg {
+		var minAge time.Duration
+		if olderThan = strings.TrimSpace(olderThan); olderThan != "" {
+			age, err := time.ParseDuration(olderThan)
+			if err != nil || age < 0 {
+				return ImageRemoveMsg{Err: fmt.Errorf("invalid image age limit %q: use a duration such as 168h", olderThan)}
+			}
+			minAge = age
+		}
 		if err := d.ensureClient(); err != nil {
 			return ImageRemoveMsg{Err: err}
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 		defer cancel()
+		if minAge > 0 || keepLastN > 0 {
+			return d.removeUnusedWithLimits(ctx, minAge, keepLastN)
+		}
 		pruned, err := d.cli.ImagesPrune(ctx, filters.NewArgs(filters.Arg("dangling", "false")))
 		if err != nil {
 			return ImageRemoveMsg{Err: err}
 		}
-		msg := fmt.Sprintf("Removed %d unused image(s), freed %s",
-			len(pruned.ImagesDeleted), formatBytes(int64(pruned.SpaceReclaimed)))
-		if keepLastN > 0 {
-			msg += fmt.Sprintf(" (kept last %d per repo)", keepLastN)
-		}
-		return ImageRemoveMsg{Message: msg}
+		return ImageRemoveMsg{Message: fmt.Sprintf("Removed %d unused image(s), freed %s",
+			len(pruned.ImagesDeleted), formatBytes(int64(pruned.SpaceReclaimed)))}
 	}
+}
+
+// removeUnusedWithLimits removes images one by one, because the prune API has
+// no keep-last filter. Removal is never forced, so the daemon still refuses an
+// image that a container started using in the meantime.
+func (d *DockerService) removeUnusedWithLimits(ctx context.Context, minAge time.Duration, keepLastN int) ImageRemoveMsg {
+	images, err := d.cli.ImageList(ctx, ImageListOptions{})
+	if err != nil {
+		return ImageRemoveMsg{Err: err}
+	}
+	containers, err := d.cli.ContainerList(ctx, container.ListOptions{All: true})
+	if err != nil {
+		return ImageRemoveMsg{Err: err}
+	}
+	used := make(map[string]bool, len(containers))
+	for _, c := range containers {
+		used[c.ImageID] = true
+	}
+
+	removed := 0
+	var failures []string
+	for _, img := range selectUnusedImages(images, used, time.Now().Add(-minAge), keepLastN) {
+		// The daemon refuses to remove a multi-tag image by ID without force,
+		// so remove each tag. The last one deletes the image.
+		refs := imageTags(img)
+		if len(refs) == 0 {
+			refs = []string{img.ID}
+		}
+		var rmErr error
+		for _, ref := range refs {
+			if _, rmErr = d.cli.ImageRemove(ctx, ref, ImageRemoveOptions{PruneChildren: true}); rmErr != nil {
+				failures = append(failures, fmt.Sprintf("%s (%v)", ref, rmErr))
+				break
+			}
+		}
+		if rmErr == nil {
+			removed++
+		}
+	}
+	if len(failures) > 0 {
+		return ImageRemoveMsg{Err: fmt.Errorf("removed %d unused image(s); failed: %s", removed, strings.Join(failures, ", "))}
+	}
+	return ImageRemoveMsg{Message: fmt.Sprintf("Removed %d unused image(s) within the policy limits", removed)}
+}
+
+// selectUnusedImages returns the images that are unused, created before cutoff
+// and not among the keepLastN newest of any repository they are tagged in.
+// Used images count towards keepLastN. Untagged images have no repository, so
+// only the age limit protects them.
+func selectUnusedImages(images []image.Summary, used map[string]bool, cutoff time.Time, keepLastN int) []image.Summary {
+	sorted := append([]image.Summary(nil), images...)
+	sort.SliceStable(sorted, func(i, j int) bool { return sorted[i].Created > sorted[j].Created })
+
+	kept := map[string]int{}
+	var out []image.Summary
+	for _, img := range sorted {
+		protected := false
+		repos := map[string]bool{}
+		for _, tag := range imageTags(img) {
+			repos[imageRepository(tag)] = true
+		}
+		for repo := range repos {
+			if kept[repo] < keepLastN {
+				kept[repo]++
+				protected = true
+			}
+		}
+		if protected || used[img.ID] || !time.Unix(img.Created, 0).Before(cutoff) {
+			continue
+		}
+		out = append(out, img)
+	}
+	return out
+}
+
+// imageTags returns the real tags of an image, without the "<none>:<none>"
+// placeholder that some daemons report for untagged images.
+func imageTags(img image.Summary) []string {
+	var tags []string
+	for _, t := range img.RepoTags {
+		if t != "" && !strings.HasPrefix(t, "<none>") {
+			tags = append(tags, t)
+		}
+	}
+	return tags
+}
+
+// imageRepository strips the tag from a reference, keeping a registry port
+// ("host:5000/app:1.0" gives "host:5000/app").
+func imageRepository(ref string) string {
+	if i := strings.LastIndex(ref, ":"); i > strings.LastIndex(ref, "/") {
+		return ref[:i]
+	}
+	return ref
 }
 
 func (d *DockerService) ImageDetailCmd(imageID, tag string, silent bool) tea.Cmd {

@@ -1774,6 +1774,18 @@ func (d *DockerService) RemoveVolumeCmd(name string) tea.Cmd {
 	}
 }
 
+func (d *DockerService) RemoveNetworkCmd(id string) tea.Cmd {
+	return func() tea.Msg {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+
+		if err := d.cli.NetworkRemove(ctx, id); err != nil {
+			return ActionResultMsg{Err: err}
+		}
+		return ActionResultMsg{Message: "Network removed"}
+	}
+}
+
 func (d *DockerService) RunContainerCmd(form domain.RunContainerForm) tea.Cmd {
 	return func() tea.Msg {
 		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)

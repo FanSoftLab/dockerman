@@ -379,6 +379,7 @@ const (
 	// (restart running, remove stopped, prune unused networks and orphan
 	// volumes) behind a single risk-confirmed action from the System hub.
 	ActionManageRuntime
+	ActionRemoveNetwork
 )
 
 // RiskLevel categorizes how destructive/irreversible a cleanup action is so the

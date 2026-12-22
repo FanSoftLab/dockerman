@@ -213,7 +213,7 @@ func (m *Model) commandRegistry() []UICommand {
 			ID: "ui.refresh", Title: "Refresh current section", Category: "UI", KeyHint: "ctrl+r",
 			Run: func(m *Model) (tea.Model, tea.Cmd) {
 				m.currentFocus = domain.FocusWorkspace
-				return m, m.refreshCurrentSectionCmd()
+				return m, m.refreshVisibleCmd()
 			},
 		},
 		UICommand{

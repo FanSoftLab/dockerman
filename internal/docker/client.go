@@ -80,6 +80,7 @@ type (
 		NetworkList(ctx context.Context, options NetworkListOptions) ([]network.Summary, error)
 		NetworksPrune(ctx context.Context, pruneFilters filters.Args) (NetworksPruneReport, error)
 		NetworkCreate(ctx context.Context, name string, options NetworkCreate) (NetworkCreateResponse, error)
+		NetworkRemove(ctx context.Context, networkID string) error
 		NetworkInspect(ctx context.Context, networkID string, options NetworkInspectOptions) (network.Inspect, error)
 	}
 

@@ -13,8 +13,8 @@ const (
 )
 
 // CleanupPolicy describes an automatic-cleanup rule. It is persisted in
-// prefs.json. Policies are NEVER applied automatically without an explicit
-// confirm — the UI always shows a dry-run estimate and a confirm prompt first.
+// prefs.json. A policy runs after a confirm prompt, or automatically when the
+// user set both Enabled and Scheduled.
 type CleanupPolicy struct {
 	ID               string         `json:"id"`
 	Name             string         `json:"name"`
@@ -23,8 +23,8 @@ type CleanupPolicy struct {
 	ImagesOlderThan  string         `json:"imagesOlderThan"` // e.g. "168h"
 	KeepLastImages   int            `json:"keepLastImages"`
 	BuildCacheMaxAge string         `json:"buildCacheMaxAge"` // e.g. "168h"
-	// Scheduled runs the policy automatically on a long interval. It defaults
-	// to OFF and requires explicit enable + confirm before it can delete data.
+	// Scheduled runs the policy automatically, without a confirm. It defaults
+	// to OFF and has no effect unless Enabled is also set (see RunsOnSchedule).
 	Scheduled bool `json:"scheduled"`
 }
 
@@ -54,6 +54,11 @@ func DefaultCleanupPolicies() []CleanupPolicy {
 			KeepLastImages:  5,
 		},
 	}
+}
+
+// RunsOnSchedule reports whether the policy may run without a confirm.
+func (p CleanupPolicy) RunsOnSchedule() bool {
+	return p.Enabled && p.Scheduled
 }
 
 func (p CleanupPolicy) HasScope(s CleanupScope) bool {

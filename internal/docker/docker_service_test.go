@@ -106,6 +106,11 @@ func (m *MockDockerClient) ContainersPrune(ctx context.Context, pruneFilters fil
 	return args.Get(0).(ContainersPruneReport), args.Error(1)
 }
 
+func (m *MockDockerClient) NetworkRemove(ctx context.Context, networkID string) error {
+	args := m.Called(ctx, networkID)
+	return args.Error(0)
+}
+
 func (m *MockDockerClient) NetworksPrune(ctx context.Context, pruneFilters filters.Args) (NetworksPruneReport, error) {
 	args := m.Called(ctx, pruneFilters)
 	return args.Get(0).(NetworksPruneReport), args.Error(1)

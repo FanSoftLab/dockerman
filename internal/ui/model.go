@@ -1123,6 +1123,12 @@ func (m *Model) handleMouseMsg(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 		contentX = 0
 	}
 
+	if col := m.hitSortHeader(x, y); col >= 0 {
+		m.currentFocus = domain.FocusWorkspace
+		m.setSortColumn(m.currentSection, col)
+		return m, tea.Batch(cmds...)
+	}
+
 	// In the opt-in split layout, the list pane only occupies the left
 	// ListPaneWidth columns; clicks in the right (detail) pane must not select a
 	// list row. The tab bar (row 2) is full width, so it stays clickable.
@@ -1306,6 +1312,26 @@ func (m *Model) handleMouseMsg(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 		m.afterListSelectionChange()
 	}
 	return m, tea.Batch(cmds...)
+}
+
+// hitSortHeader maps a click to a sortable table column, or returns -1. It
+// looks for the header in the last painted frame, so the split view, a wrapped
+// app header or extra rows above the table cannot shift the target.
+func (m *Model) hitSortHeader(x, y int) int {
+	header := m.tableView.headerText
+	if header == "" || m.sortStateFor(m.currentSection) == nil {
+		return -1
+	}
+	lines := strings.Split(m.frameCache, "\n")
+	if y < 0 || y >= len(lines) {
+		return -1
+	}
+	line := stripANSI(lines[y])
+	i := strings.Index(line, header)
+	if i < 0 {
+		return -1
+	}
+	return m.tableView.headerColumnAt(x - lipgloss.Width(line[:i]))
 }
 
 // visibleListIndex maps a terminal row inside a table to the corresponding
@@ -1688,6 +1714,9 @@ func (m *Model) executeConfirmAction() tea.Cmd {
 		} else {
 			cmds = append(cmds, m.dockerService.RemoveVolumeCmd(m.confirmData.TargetID))
 		}
+	case domain.ActionRemoveNetwork:
+		cmds = append(cmds, m.startOp("Removing network "+m.confirmData.TargetName))
+		cmds = append(cmds, m.dockerService.RemoveNetworkCmd(m.confirmData.TargetID))
 	case domain.ActionPruneSystem:
 		cmds = append(cmds, m.startOperation("Pruning Docker resources", m.dockerService.PruneSystemCmd()))
 	case domain.ActionKillProcess:
@@ -1767,7 +1796,7 @@ func (m *Model) executeConfirmAction() tea.Cmd {
 		cmds = append(cmds, m.dockerService.RemoveDanglingCmd())
 	case domain.ActionRemoveUnused:
 		cmds = append(cmds, m.startOp("Removing unused images"))
-		cmds = append(cmds, m.dockerService.RemoveUnusedCmd(0))
+		cmds = append(cmds, m.dockerService.RemoveUnusedCmd("", 0))
 
 	// --- Phase 1 volume data operations ---
 	case domain.ActionBackupVolume:
@@ -1803,8 +1832,10 @@ func (m *Model) executeConfirmAction() tea.Cmd {
 }
 
 // runCleanupPolicyCmd translates a persisted cleanup policy into the matching
-// prune commands. It is only ever invoked AFTER an explicit confirm (the UI
-// always shows a dry-run estimate first), so it never deletes silently.
+// prune commands. It runs after a confirm, or on schedule for a policy that is
+// both enabled and scheduled. The policy limits must hold for every scope:
+// `system prune` cannot keep the last N images, so a system policy with image
+// limits prunes each resource type on its own.
 func (m *Model) runCleanupPolicyCmd(id string) []tea.Cmd {
 	var cmds []tea.Cmd
 	var p *domain.CleanupPolicy
@@ -1817,17 +1848,28 @@ func (m *Model) runCleanupPolicyCmd(id string) []tea.Cmd {
 	if p == nil {
 		return cmds
 	}
+	imageLimits := strings.TrimSpace(p.ImagesOlderThan) != "" || p.KeepLastImages > 0
+	pruneImages := p.HasScope(domain.ScopeImages)
 	if p.HasScope(domain.ScopeSystem) {
 		cmds = append(cmds, m.startOp("Running cleanup policy: system prune"))
-		cmds = append(cmds, m.dockerService.PruneSystemCmd())
+		if imageLimits {
+			cmds = append(cmds, m.dockerService.ContainersPruneUntilCmd(""), m.dockerService.PruneNetworksCmd())
+			pruneImages = true
+		} else {
+			cmds = append(cmds, m.dockerService.PruneSystemCmd())
+		}
 	}
-	if p.HasScope(domain.ScopeImages) {
+	if pruneImages {
 		cmds = append(cmds, m.startOp("Running cleanup policy: prune images"))
-		cmds = append(cmds, m.dockerService.RemoveUnusedCmd(0))
+		cmds = append(cmds, m.dockerService.RemoveUnusedCmd(p.ImagesOlderThan, p.KeepLastImages))
 	}
 	if p.HasScope(domain.ScopeBuildx) {
 		cmds = append(cmds, m.startOp("Running cleanup policy: rotate build cache"))
-		cmds = append(cmds, m.dockerService.PruneBuildxAllCmd())
+		if age := strings.TrimSpace(p.BuildCacheMaxAge); age != "" {
+			cmds = append(cmds, m.dockerService.BuildxPruneUntilCmd(age))
+		} else {
+			cmds = append(cmds, m.dockerService.PruneBuildxAllCmd())
+		}
 	}
 	if p.HasScope(domain.ScopeVolumes) {
 		cmds = append(cmds, m.startOp("Running cleanup policy: prune orphan volumes"))
@@ -2182,7 +2224,7 @@ func (m *Model) submitTextArea() tea.Cmd {
 		if len(m.containers) > m.selectedIdx {
 			c := m.containers[m.selectedIdx]
 			fileName := fmt.Sprintf("%s.env", c.Name)
-			if err := os.WriteFile(fileName, []byte(strings.TrimSpace(content)), 0644); err != nil {
+			if err := writePrivateFile(fileName, []byte(strings.TrimSpace(content))); err != nil {
 				return func() tea.Msg { return docker.ActionResultMsg{Err: fmt.Errorf("failed to save env: %w", err)} }
 			}
 			return func() tea.Msg { return docker.ActionResultMsg{Message: "Environment saved to " + fileName} }
@@ -2374,6 +2416,39 @@ func (m *Model) refreshCurrentSectionCmd() tea.Cmd {
 		return m.restartEventStream()
 	}
 	return nil
+}
+
+// refreshVisibleCmd reloads what the user is looking at: the section list, plus
+// the content of the current container tab. The Logs tab is a live stream, so
+// a refresh must not restart it.
+func (m *Model) refreshVisibleCmd() tea.Cmd {
+	m.statusNotification = "Refreshing " + m.currentSection.String()
+	m.markDirty()
+	switch m.currentSection {
+	case domain.SectionContainers:
+		cmds := []tea.Cmd{m.dockerService.FetchContainersCmd()}
+		switch m.currentTab {
+		case domain.TabLogs:
+		case domain.TabFiles:
+			cmds = append(cmds, m.refreshFilePanesCmd())
+		default:
+			cmds = append(cmds, m.loadContainerTabContent(true))
+		}
+		return tea.Batch(cmds...)
+	case domain.SectionSystem:
+		return tea.Batch(m.dockerService.FetchSystemStatsCmd(), m.dockerService.FetchDiskUsageCmdForce())
+	}
+	return m.refreshCurrentSectionCmd()
+}
+
+// isPredefinedNetwork reports whether the engine creates the network itself
+// and refuses to remove it.
+func isPredefinedNetwork(name string) bool {
+	switch name {
+	case "bridge", "host", "none":
+		return true
+	}
+	return false
 }
 
 // getSelectedContainer safely returns the currently selected container,
@@ -3086,6 +3161,7 @@ func (m *Model) applySort(sec domain.Section) {
 }
 
 func (m *Model) toggleSortDir(sec domain.Section) {
+	m.markDirty()
 	switch sec {
 	case domain.SectionContainers:
 		m.sortPrefs.Containers.Asc = !m.sortPrefs.Containers.Asc
@@ -3118,6 +3194,7 @@ func (m *Model) cycleSortColumn(sec domain.Section) {
 	}
 	st.Column = (st.Column + 1) % len(names)
 	m.applySort(sec)
+	m.markDirty()
 	m.statusNotification = fmt.Sprintf("Sort by %s %s", names[st.Column], map[bool]string{true: "↑", false: "↓"}[st.Asc])
 }
 
@@ -3132,6 +3209,7 @@ func (m *Model) setSortColumn(sec domain.Section, col int) {
 	if st == nil {
 		return
 	}
+	m.afterListSelectionChange() // record the selected item before it moves
 	if st.Column == col {
 		st.Asc = !st.Asc
 	} else {
@@ -3139,6 +3217,12 @@ func (m *Model) setSortColumn(sec domain.Section, col int) {
 		st.Asc = true
 	}
 	m.applySort(sec)
+	if sec == domain.SectionContainers {
+		m.syncContainerSelection()
+	} else {
+		m.restoreSectionSelection()
+	}
+	m.markDirty()
 	m.statusNotification = fmt.Sprintf("Sort by %s %s", names[st.Column], map[bool]string{true: "↑", false: "↓"}[st.Asc])
 }
 
@@ -5398,7 +5482,7 @@ func (m *Model) saveReportToPathCmd(path string) tea.Cmd {
 				return docker.ActionResultMsg{Err: fmt.Errorf("failed to save report: %w", err)}
 			}
 		}
-		if err := os.WriteFile(full, []byte(body), 0644); err != nil {
+		if err := writePrivateFile(full, []byte(body)); err != nil {
 			return docker.ActionResultMsg{Err: fmt.Errorf("failed to save report: %w", err)}
 		}
 		return docker.ActionResultMsg{Message: "Diagnostic report saved to " + full}

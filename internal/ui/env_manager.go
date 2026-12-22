@@ -412,7 +412,7 @@ func WriteEnvFileCmd(path string, vars []EnvVar) tea.Cmd {
 	body := FormatDotEnv(vars)
 	return func() tea.Msg {
 		full := normalizeUserPath(path)
-		if err := os.WriteFile(full, []byte(body), 0644); err != nil {
+		if err := writePrivateFile(full, []byte(body)); err != nil {
 			return docker.ActionResultMsg{Err: fmt.Errorf("failed to write %s: %w", full, err)}
 		}
 		return docker.ActionResultMsg{Message: fmt.Sprintf("Exported %d variable(s) to %s", len(vars), full)}

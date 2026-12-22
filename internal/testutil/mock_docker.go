@@ -623,6 +623,20 @@ id := fmt.Sprintf("network-%s-%d", name, time.Now().UnixNano())
 	return docker.NetworkCreateResponse{ID: id}, nil
 }
 
+func (m *MockDockerClient) NetworkRemove(ctx context.Context, networkID string) error {
+	m.recordCall("NetworkRemove")
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	for i, n := range m.Networks {
+		if n.ID == networkID || n.Name == networkID {
+			m.Networks = append(m.Networks[:i], m.Networks[i+1:]...)
+			return nil
+		}
+	}
+	return fmt.Errorf("network not found: %s", networkID)
+}
+
 func (m *MockDockerClient) NetworkInspect(ctx context.Context, networkID string, options docker.NetworkInspectOptions) (network.Inspect, error) {
 	m.recordCall("NetworkInspect")
 	m.mu.RLock()

@@ -172,3 +172,26 @@ func replaceDisplayRange(s string, startCol, endCol int, replacement string) str
 	}
 	return b.String()
 }
+
+// writePrivateFile writes data to a file that only the user can read. Env
+// exports and reports can contain secrets. os.WriteFile applies its mode only
+// to new files, so an existing file is restricted before the data goes in.
+func writePrivateFile(path string, data []byte) (err error) {
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY, 0o600)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if cerr := f.Close(); err == nil {
+			err = cerr
+		}
+	}()
+	if err := f.Chmod(0o600); err != nil {
+		return err
+	}
+	if err := f.Truncate(0); err != nil {
+		return err
+	}
+	_, err = f.Write(data)
+	return err
+}

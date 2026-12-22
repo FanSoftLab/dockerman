@@ -132,11 +132,9 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 
 	case ScheduledCleanupTickMsg:
-		// Run any policies explicitly marked Scheduled. This only deletes data
-		// for policies the user enabled via the cleanup-policy modal, never
-		// silently.
+		// These runs have no confirm, so a policy needs both flags.
 		for _, p := range m.cleanupPolicies {
-			if p.Scheduled {
+			if p.RunsOnSchedule() {
 				cmds = append(cmds, m.runCleanupPolicyCmd(p.ID)...)
 			}
 		}
@@ -1304,6 +1302,20 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					TargetName:  vol.Name,
 					IsDangerous: true,
 				})
+			} else if m.currentSection == domain.SectionNetworks && len(m.networks) > m.selectedIdx {
+				net := m.networks[m.selectedIdx]
+				if isPredefinedNetwork(net.Name) {
+					m.notifyWarn("Cannot remove network " + net.Name + ": it is built into the engine.")
+					return m, tea.Batch(cmds...)
+				}
+				m.openConfirm(domain.ConfirmModalData{
+					Title:       "Confirm Network Removal",
+					Message:     "Remove this network? The engine refuses if containers are connected to it.",
+					Action:      domain.ActionRemoveNetwork,
+					TargetID:    net.ID,
+					TargetName:  net.Name,
+					IsDangerous: true,
+				})
 			} else if m.currentSection == domain.SectionCompose && m.composeTab == domain.ComposeTabContainers {
 				// Compose container removal
 				st := m.selectedCompose()
@@ -1438,9 +1450,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 
 		case "ctrl+r":
-			if m.currentSection == domain.SectionContainers && m.currentTab == domain.TabFiles {
-				cmds = append(cmds, m.loadContainerTabContent(true))
-			}
+			cmds = append(cmds, m.refreshVisibleCmd())
 
 		case "e":
 			if m.currentSection == domain.SectionContainers && m.currentTab == domain.TabFiles {
