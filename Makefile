@@ -1,7 +1,7 @@
 # Dockerman Makefile
 # Common development tasks
 
-.PHONY: help build test test-race test-cover lint fmt vet clean install release check
+.PHONY: help build test test-race test-cover lint fmt vet clean install check
 
 # Default target
 help:
@@ -17,7 +17,6 @@ help:
 	@echo "  vet         - Run go vet"
 	@echo "  clean       - Clean build artifacts"
 	@echo "  install     - Install binary to GOPATH/bin"
-	@echo "  release     - Build release with GoReleaser (snapshot)"
 	@echo "  check       - Run all checks (fmt, vet, lint, test)"
 	@echo "  deps        - Download and verify dependencies"
 	@echo "  bench       - Run benchmarks"
@@ -96,10 +95,6 @@ deps:
 
 # Run all checks
 check: fmt vet lint test
-
-# Build release with GoReleaser (snapshot)
-release:
-	goreleaser release --snapshot --clean
 
 # Run vulnerability scan
 vuln:
