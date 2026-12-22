@@ -15,7 +15,7 @@ Thank you for your interest in contributing to Dockerman! This guide will help y
 
 ```bash
 # Clone the repository
-git clone https://github.com/nikolya/dockerman
+git clone https://github.com/FanSoftLab/dockerman
 cd dockerman
 
 # Install dependencies
@@ -54,7 +54,7 @@ docs: update README with new keyboard shortcuts
 
 ## Code of Conduct
 
-This project follows the [Contributor Covenant Code of Conduct](https://www.contributor-covenant.org/version/2/1/code_of_conduct/). By participating, you agree to uphold this code.
+This project follows the [Code of Conduct](./CODE_OF_CONDUCT.md). By participating, you agree to uphold this code.
 
 ## License
 

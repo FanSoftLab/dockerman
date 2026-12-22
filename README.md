@@ -1,87 +1,110 @@
 # Dockerman
 
-[![Go Version](https://img.shields.io/github/go-mod/go-version/nikolya/dockerman)](https://go.dev/)
-[![License](https://img.shields.io/github/license/nikolya/dockerman)](./LICENSE)
-[![Build Status](https://img.shields.io/github/actions/workflow/status/nikolya/dockerman/test.yml?branch=main)](https://github.com/nikolya/dockerman/actions)
-[![Go Report Card](https://goreportcard.com/badge/github.com/nikolya/dockerman)](https://goreportcard.com/report/github.com/nikolya/dockerman)
-[![Go Reference](https://pkg.go.dev/badge/github.com/nikolya/dockerman.svg)](https://pkg.go.dev/github.com/nikolya/dockerman)
+[![License](https://img.shields.io/github/license/FanSoftLab/dockerman)](./LICENSE)
+[![Go Version](https://img.shields.io/github/go-mod/go-version/FanSoftLab/dockerman)](https://go.dev/)
 
-A terminal-based Docker management application (TUI) built with Bubble Tea. Manage containers, images, volumes, networks, and compose stacks from a single terminal interface with real-time resource monitoring.
+Dockerman is a terminal UI for Docker and Podman.
+It shows containers, images, volumes, networks and compose stacks in one screen, with live logs and resource usage.
 
-## Audience
-
-This documentation is for **operators** — DevOps engineers, SREs, and developers who manage Docker or Podman containers. You should be familiar with:
-- Basic container concepts (images, containers, volumes, networks)
-- Docker or Podman CLI basics
-- Terminal navigation
-
-No prior TUI experience is required.
-
-## Quick Links
-
-| Topic | Document |
-|-------|----------|
-| Installation & first run | [INSTALLATION.md](./INSTALLATION.md) |
-| Features by section | [FEATURES.md](./FEATURES.md) |
-| Keyboard shortcuts | [KEYBOARD.md](./KEYBOARD.md) |
-| Configuration reference | [CONFIGURATION.md](./CONFIGURATION.md) |
-| Podman support | [PODMAN.md](./PODMAN.md) |
-| Troubleshooting | [TROUBLESHOOTING.md](./TROUBLESHOOTING.md) |
-| Development setup | [CONTRIBUTING.md](./CONTRIBUTING.md) |
-| Release history | [CHANGELOG.md](./CHANGELOG.md) |
-| Terminology | [GLOSSARY.md](./GLOSSARY.md) |
-
-## Demo
-
+```text
+ DOCKERMAN 1.2.0 | Host: devbox | Engine: 28.5.2 | ● Connected | Selected: api
+╭────────────────────────╮╭────────────────────────────────────────────────────────────────────────────────────╮
+│ > [1] Containers   2/3 ││  Details   Logs   Top   Env   Files   Diagnostics                                  │
+│                        ││                                                                                    │
+│   [2] Images        12 ││  CONTAINER ID  NAME ↑  IMAGE             STATE         PORTS           IP ADDRE…   │
+│                        ││ ────────────────────────────────────────────────────────────────────────────────   │
+│   [3] Volumes        5 ││ ▌3f9a1c7be204  api     api:2.4           ● running     8080->8080/tcp  172.20.0…   │
+│                        ││  8b20de51fa77  db      postgres:17       ● running     5432/tcp        172.20.0…   │
+│   [4] Networks       4 ││  c41e6690ad3b  worker  worker:2.4        ○ exited                                  │
+│                        ││                                                                                    │
+│   [5] Compose        1 ││                                                                                    │
+│                        ││ api  3f9a1c7be204  ● running  Up 3 hours                                           │
+│   [6] Events         0 ││   Image:   shop/api:2.4                 Created: 2026-12-18 09:12                  │
+│                        ││   Ports:   8080->8080/tcp               ID:      3f9a1c7be204                      │
+│   [7] System           ││ ────────────────────────────────────────────────────────────────────────────       │
+│                        ││ LIVE                                                                               │
+│   [8] Diagnostics      ││ ────                                                                               │
+│                        ││   CPU 3.4%   ·   MEM 188.0 MB / 1.0 GB (18%)                                       │
+│                        ││   NET ↓ 42.0 MB  ↑ 17.0 MB   ·   DISK R 9.0 MB  W 3.0 MB                           │
+│                        ││                                                                                    │
+│                        ││ RESOURCE HISTORY:                                                                  │
+│                        ││ ───────────────── collecting samples…                                              │
+│                        ││                                                                                    │
+│                        ││ Actions:  s  Start   t  Stop   e  Shell   d  Remove   S  Sort   .  more            │
+╰────────────────────────╯╰────────────────────────────────────────────────────────────────────────────────────╯
+  Ready   Sort:Name ↑                                        1-8  Section   ?  Help   Ctrl+K  Palette   q  Quit
 ```
-┌─────────────────────────────────────────────────────────────────────────────┐
-│ DOCKERMAN 1.2  |  Host: my-host  |  Engine: 25.0.6  |  ● Connected          │
-├──────────────────┬──────────────────────────────────────────────────────────┤
-│ > [1]            ││  Details  Logs  Top  Env  Files  Diagnostics            │
-│ Containers (3)   ││  ████████░░░░░░░░░░░░░░░░░░░░ 45.2%  avg: 23.1%          │
-│                  ││  ████████░░░░░░░░░░░░░░░░░░░░ 67.8%  avg: 54.3%          │
-│   [2]            ││  ████████████████████ 2.3 MB/s  avg: 1.1 MB/s            │
-│ Images (12)      ││                                                                 │
-│                  ││                                                                 │
-│   [3]            ││ Actions: [i] Inspect | [e] Shell | [s] Start | [t] Stop   │
-│ Volumes (5)      ││          [R] Restart | [p] Pause | [u] Unpause | [d] Remove│
-│                  ││                                                                 │
-│   [4]            ││                                                                 │
-│ Networks (3)     ││                                                                 │
-│                  ││                                                                 │
-│   [5]            ││                                                                 │
-│ Compose (2)      ││                                                                 │
-│                  ││                                                                 │
-│   [6]            ││                                                                 │
-│ Events           ││                                                                 │
-│                  ││                                                                 │
-│   [7]            ││                                                                 │
-│ System           ││                                                                 │
-│                  ││                                                                 │
-│   [8]            ││                                                                 │
-│ Diagnostics      ││                                                                 │
-└──────────────────┴─────────────────────────────────────────────────────────────┘
- [s] Start  [t] Stop  [e] Shell  [d] Remove  ·  [?] Help  [Ctrl+K] Palette  [q] Quit  ·  Status: Ready
-```
+
+*Example data. The interface uses color in a real terminal.*
+
+## Features
+
+- **Containers**: start, stop, limit, clone and export containers, open a shell, and read live logs with search and filters
+- **Files**: copy, edit and compare files between your computer and a container
+- **Images**: pull, push, tag, view layers, search Docker Hub, and scan with Trivy or Grype
+- **Volumes**: browse files, find orphan volumes, back up and restore
+- **Compose**: control whole stacks or one service, including stopped stacks found on disk
+- **Diagnostics**: alerts, resource history, disk usage analysis and cleanup with a risk label on each action
+- **Podman**: detected automatically, rootless or rootful
+
+You can use the keyboard, the mouse, or the command palette (`Ctrl+K`).
+See [FEATURES.md](./FEATURES.md) for the full list.
 
 ## Quick Start
 
-1. **Install**: See [INSTALLATION.md](./INSTALLATION.md)
-2. **Run**: `./dockerman` (connects to local Docker daemon)
-3. **Navigate**: `1-8` (sections), `[` / `]` or `Tab` (tabs), `Esc` (back to the sidebar), `↑/↓` (lists), `Enter` (select)
-4. **Help**: Press `?` for context-sensitive cheatsheet, `Ctrl+K` for command palette
-5. **Quit**: Press `q`
+You need Go 1.27 or later, and a running Docker or Podman daemon.
 
-## Key Features
+```bash
+git clone https://github.com/FanSoftLab/dockerman
+cd dockerman
+go build -o dockerman ./cmd/dockerman
+./dockerman
+```
 
-- **8 sections**: Containers, Images, Volumes, Networks, Compose, Events, System, Diagnostics
-- **Tabbed workspaces** with context-specific actions
-- **Real-time resource monitoring** with sparklines
-- **Mouse support** for clicks, scrolling, double-click navigation
-- **Command palette** (`Ctrl+K`) for fuzzy action search
-- **Podman support** with auto-detection
-- **Persistent configuration** in `~/.config/dockerman/prefs.json`
+Dockerman finds the local daemon socket. To use a different daemon, set `DOCKER_HOST`.
+See [INSTALLATION.md](./INSTALLATION.md) for other build options.
+
+## Essential Keys
+
+| Key | Action |
+|-----|--------|
+| `1`..`8` | Open a section |
+| `[` / `]` | Previous / next tab |
+| `↑` / `↓` | Move in a list |
+| `/` | Filter the list |
+| `.` | Show all actions for the current tab |
+| `Esc` | Close a modal, or go to the sidebar |
+| `?` | Help for the current section and tab |
+| `Ctrl+K` | Command palette |
+| `q` | Quit |
+
+See [KEYBOARD.md](./KEYBOARD.md) for all keys.
+
+## Before You Use It
+
+- Start, stop, restart and compose **Up** run immediately. Removal and prune actions ask for confirmation, except [cleanup policies](./CONFIGURATION.md#cleanup-policies) that you enable and schedule.
+- CPU and memory limits that you set in Dockerman are temporary. When you quit, Dockerman removes them from the containers that you changed.
+- Access to the Docker socket gives full control of the daemon. See [SECURITY.md](./SECURITY.md).
+
+## Documentation
+
+| Topic | Document |
+|-------|----------|
+| Installation and first run | [INSTALLATION.md](./INSTALLATION.md) |
+| Features by section | [FEATURES.md](./FEATURES.md) |
+| Keyboard shortcuts | [KEYBOARD.md](./KEYBOARD.md) |
+| Configuration and environment variables | [CONFIGURATION.md](./CONFIGURATION.md) |
+| Podman and rootless Docker | [PODMAN.md](./PODMAN.md) |
+| Troubleshooting | [TROUBLESHOOTING.md](./TROUBLESHOOTING.md) |
+| Security | [SECURITY.md](./SECURITY.md) |
+| Architecture | [docs/ARCHITECTURE.md](./docs/ARCHITECTURE.md) |
+| Terminology | [GLOSSARY.md](./GLOSSARY.md) |
+| Release history | [CHANGELOG.md](./CHANGELOG.md) |
+
+## Contributing
+
+See [CONTRIBUTING.md](./CONTRIBUTING.md) for the development setup and the pull request checklist.
 
 ## License
 
-MIT License - see [LICENSE](./LICENSE) for details.
+MIT License. See [LICENSE](./LICENSE).

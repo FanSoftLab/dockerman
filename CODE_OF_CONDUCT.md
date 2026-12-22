@@ -59,8 +59,8 @@ representative at an online or offline event.
 ## Enforcement
 
 Instances of abusive, harassing, or otherwise unacceptable behavior may be
-reported to the community leaders responsible for enforcement at
-security@nikolya.example.com (replace with actual contact).
+reported to the community leaders responsible for enforcement, as described in
+[Reporting](#reporting).
 All complaints will be reviewed and investigated promptly and fairly.
 
 All community leaders are obligated to respect the privacy and security of the
@@ -129,20 +129,12 @@ enforcement ladder][mozilla].
 
 ## Dockerman-Specific Notes
 
-### Project Maintainers
-
-The following individuals are responsible for Code of Conduct enforcement in
-the Dockerman project:
-
-- **Nikolay** (project owner) — security@nikolya.example.com
-
 ### Reporting
 
 For security-related issues, see [SECURITY.md](SECURITY.md).
 
 For Code of Conduct violations:
-- Email: security@nikolya.example.com
-- GitHub: Use "Report a violation" in repository settings
+- Open the menu (`...`) of the comment, issue or pull request on GitHub, and select **Report content**
 
 ### Community Spaces
 

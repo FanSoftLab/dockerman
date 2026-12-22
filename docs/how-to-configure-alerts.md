@@ -1,33 +1,30 @@
 # How to Configure Alert Thresholds
 
-## Prerequisites
+## In Dockerman
 
-- dockerman running and connected to Docker daemon
-- Access to Diagnostics section (Section 7)
+1. Press `7` to open System.
+2. Press `A` to open the alert thresholds form.
+3. Press `Tab` to go to the field that you want to change.
+4. Type the new value.
+5. Press `Enter` to save.
 
-## Procedure
+| Field | Default |
+|-------|---------|
+| Disk usage % | 80 |
+| Memory usage % | 85 |
+| Docker storage % | 80 |
+| Build cache limit (GB) | 2 |
 
-### Via UI (Recommended)
+Dockerman saves the values to `prefs.json` immediately.
 
-1. Press `7` to open Diagnostics section
-2. Open Diagnostics and use `]` / `[` to reach the Alerts tab
-3. Navigate to the threshold you want to change:
-   - Disk usage % (default 80%)
-   - Memory usage % (default 85%)
-   - Docker storage % (default 90%)
-   - Build cache limit (default 2 GB)
-4. Press `Enter` to edit the value
-5. Type the new value
-6. Press `Enter` to save
-7. Changes auto-save to `~/.config/dockerman/prefs.json`
+## In the Configuration File
 
-### Via File Editor
+Dockerman writes `prefs.json` when it quits, so it replaces changes that you make while it runs.
 
-1. Open the configuration file:
-   ```bash
-   $EDITOR ~/.config/dockerman/prefs.json
-   ```
-2. Modify the `thresholds` section:
+1. Quit Dockerman.
+2. Open `~/.config/dockerman/prefs.json`. For other systems, see [File Location](../CONFIGURATION.md#file-location).
+3. Change the `thresholds` object. Keep all four fields, because a missing field becomes 0:
+
    ```json
    "thresholds": {
      "DiskUsagePct": 85,
@@ -36,29 +33,17 @@
      "BuildCacheBytes": 3221225472
    }
    ```
-3. Save the file
-4. Restart dockerman or press `Ctrl+R` to refresh
 
-### Via Command Line (jq)
+4. Save the file and start Dockerman.
 
-```bash
-# Update disk threshold to 85%
-jq '.thresholds.DiskUsagePct = 85' ~/.config/dockerman/prefs.json > /tmp/prefs.json && mv /tmp/prefs.json ~/.config/dockerman/prefs.json
+`BuildCacheBytes` is in bytes. The example value is 3 GiB.
 
-# Update memory threshold to 90%
-jq '.thresholds.MemUsagePct = 90' ~/.config/dockerman/prefs.json > /tmp/prefs.json && mv /tmp/prefs.json ~/.config/dockerman/prefs.json
+## Check the Result
 
-# Update build cache limit to 3 GB
-jq '.thresholds.BuildCacheBytes = 3221225472' ~/.config/dockerman/prefs.json > /tmp/prefs.json && mv /tmp/prefs.json ~/.config/dockerman/prefs.json
-```
-
-## Verification
-
-- Open Diagnostics → Alerts tab — new values should display
-- Trigger an alert (e.g., create large container) — alert badge should appear in System and Diagnostics
-- Footer should show alert indicator when threshold exceeded
+1. Press `7`, then `A`. The form shows the new values.
+2. Press `Esc` to close the form.
 
 ## Related
 
-- [CONFIGURATION.md](../CONFIGURATION.md#thresholds) — Field reference
-- [GLOSSARY.md](../GLOSSARY.md#threshold) — Terminology
+- [Thresholds field reference](../CONFIGURATION.md#thresholds)
+- [Glossary](../GLOSSARY.md#configuration)

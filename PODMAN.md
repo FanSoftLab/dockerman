@@ -1,24 +1,13 @@
-# Podman Support
+# Podman and Rootless Docker
 
-dockerman auto-detects Docker or Podman.
+Dockerman detects Docker and Podman automatically.
 
-## Engine Detection Priority
+## Engine Detection
 
-1. `DOCKERMAN_ENGINE=podman|docker` — explicit override
-2. `DOCKER_HOST` — use given API socket (works with both)
-3. Probe Docker sockets in order (rootful first, then rootless):
-   - `/var/run/docker.sock` (rootful Docker)
-   - `/run/docker.sock` (rootful Docker, alternate)
-   - `$XDG_RUNTIME_DIR/docker.sock` (rootless Docker)
-   - `/run/user/$UID/docker.sock` (rootless Docker)
-   - `~/.docker/run/docker.sock` (legacy rootless Docker)
-4. Probe Podman sockets in order:
-   - `$XDG_RUNTIME_DIR/podman/podman.sock`
-   - `/run/user/$UID/podman/podman.sock`
-   - `/run/podman/podman.sock`
-   - `/var/run/podman/podman.sock`
+Dockerman looks for Docker sockets before Podman sockets. If both engines run, set `DOCKERMAN_ENGINE=podman` to use Podman.
+See [Engine Detection](./CONFIGURATION.md#engine-detection) for the full order.
 
-CLI operations (`compose`, `system df`, `prune`, `exec`, `run`, …) call the matching binary (`docker` or `podman`) based on the detected engine.
+CLI operations such as compose, exec and prune use the `docker` or `podman` binary that matches the engine.
 
 ## Quick Start (Rootless Docker)
 
@@ -48,11 +37,11 @@ systemctl --user enable --now podman.socket
 # Verify
 podman ps
 
-# Set DOCKER_HOST for dockerman
-export DOCKER_HOST=unix://$XDG_RUNTIME_DIR/podman/podman.sock
-
-# Optional: force Podman engine
+# Select Podman (necessary only if a Docker socket also exists)
 export DOCKERMAN_ENGINE=podman
+
+# Optional: set DOCKER_HOST if automatic detection does not find the socket
+export DOCKER_HOST=unix://$XDG_RUNTIME_DIR/podman/podman.sock
 
 # Run
 ./dockerman
@@ -68,13 +57,16 @@ export DOCKER_HOST=unix:///run/podman/podman.sock
 
 ## Compose Stacks
 
-Compose stacks use both `com.docker.compose.*` and `io.podman.compose.*` labels. Ensure your compose files create containers with these labels.
+Dockerman reads the `com.docker.compose.*` and `io.podman.compose.*` container labels. It also finds compose files on disk.
+Stack actions run `podman compose`, so install a compose provider such as `podman-compose`.
 
-## Known Limitations
+## Limitations
 
-- **Buildx cache prune**: Docker-only feature. Podman shows a clear error message. Use `podman builder prune -a` manually.
-- **Compose provider**: Install a compose provider for Podman (`podman compose` plugin or compatible) for stack actions.
-- **Some Docker-specific features** may not be available with Podman.
+These features need Docker:
+
+- Build cache cleanup. With Podman, run `podman builder prune -a` in a shell
+- Swarm status
+- Docker contexts
 
 ## Troubleshooting
 

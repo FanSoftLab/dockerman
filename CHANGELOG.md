@@ -6,7 +6,13 @@ refactors live in commit history.
 
 ## [Unreleased]
 
+### Added
+- **Sort with the mouse**: Click a column header to sort by it. Click it again to reverse the direction. The selected item stays selected.
+- **Networks**: `d` removes the selected network after confirmation. Before this, the key did nothing.
+- **Refresh**: `Ctrl+R` refreshes every section. Before this, it worked only on the Files tabs.
+
 ### Changed
+- **Cleanup policies**: A scheduled policy now runs only if it is also enabled. If you use a scheduled policy, check that it is enabled.
 - **Tab navigation**: `Tab` / `Shift+Tab` and `←` / `→` now switch workspace tabs, as `[` / `]` do. `х` / `ї` work on a Ukrainian or Russian layout. `Esc` moves focus to the sidebar; `Tab` or `→` moves it back. On the container Files tab, `Tab` moves from the local pane to the container pane, then to the next tab.
 - **Compose**: `↓` past the last stack enters the lower list, and `↑` above its first row returns to the stack table. Before this, `Tab` switched between the two lists.
 - **Action bar**: Lines break only between actions, never inside one. Group labels (`Actions:`, `Sort:`, `Tabs:`) line up in one column. On terminals shorter than 32 rows the bar starts compact; press `.` to expand it.
@@ -17,7 +23,21 @@ refactors live in commit history.
 - **Logs**: The cursor line and the visible page now move together, so the cursor never leaves the screen. `End` / `G` goes to the last line and follows new lines; scrolling the mouse wheel to the bottom does the same. `Space` / `b` move one page. Line numbers count from the start of the stream and stay the same when old lines are dropped. Long lines wrap at word boundaries.
 - **Compose → Logs**: The log pane uses the full panel height; the stack table is replaced by a one-line stack summary.
 
+### Removed
+- The GoReleaser configuration and `make release`. To build a binary, use `make build` or `build.sh`.
+
+### Documentation
+- The keyboard, feature and configuration references now match the code. Several documented keys were wrong, for example the keys for image tag, volume backup and volume restore.
+- `CONFIGURATION.md` now describes scheduled cleanup policies, `DOCKERMAN_COMPOSE_PATHS` and `splitDetail`.
+- `INSTALLATION.md` no longer has a `docker run` command, because the `Dockerfile` does not create a runnable image.
+- `SECURITY.md` now lists the real file permissions and archive checks.
+
+### Security
+- `.env` exports and diagnostic reports are now readable only by you (0600), also when they replace an existing file.
+
 ### Fixed
+- Cleanup policies ignored `imagesOlderThan`, `keepLastImages` and `buildCacheMaxAge`. For example, "Keep last 5 images" removed all unused images.
+- After `S` or `r`, the new sort order could appear only at the next refresh.
 - `Tab` could not leave the container Files tab: it only switched between the two panes.
 - Logs were slow on busy containers: each 8 KB read redrew the whole screen. Lines now arrive in batches at most every 50 ms, and only the visible rows are drawn. A frame with a new batch takes about 2.5 ms instead of 36 ms, with 10 times less memory.
 - Log lines split across two reads showed as two lines.
@@ -33,7 +53,7 @@ refactors live in commit history.
 ## [1.2.0] - 2026-10-29
 
 ### Added
-- **User-configurable keybindings**: Rebind global actions (quit, help, palette, refresh, split, sort, filter, action bar) via `~/.config/dockerman/prefs.json` or the Diagnostics → Alerts UI. Rebound keys work alongside built-ins and never interfere with text input.
+- **User-configurable keybindings**: Rebind global actions (quit, help, palette, refresh, split, sort, filter, action bar) via `~/.config/dockerman/prefs.json`. Rebound keys work alongside built-ins and never interfere with text input.
 - **Podman support**: Auto-detects Docker or Podman daemon. Force engine with `DOCKERMAN_ENGINE=podman|docker` or `DOCKER_HOST`. CLI operations call the matching binary (`docker` or `podman`).
 - **Command palette** (`Ctrl+K`): Fuzzy search over all actions with key hints. Press `?` for context-sensitive help cheatsheet per section/tab.
 - **Context-sensitive help** (`?`): Shows relevant shortcuts for the current section and tab.
@@ -166,4 +186,4 @@ refactors live in commit history.
 
 - [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
 - [Semantic Versioning](https://semver.org/)
-- [GitHub Releases](https://github.com/nikolya/dockerman/releases)
+- [GitHub Releases](https://github.com/FanSoftLab/dockerman/releases)

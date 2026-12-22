@@ -47,7 +47,7 @@ dockerman/
 ### Core Types
 
 - **Model** - Main application state (embeds all state structs)
-- **DockerService** - Docker API operations (interface for testing)
+- **DockerService** - Docker operations as `tea.Cmd` factories
 - **Domain Types** - Pure data types in `internal/domain/`
 - **Commands/Messages** - Async operations via tea.Cmd/tea.Msg
 
@@ -70,170 +70,22 @@ type Model struct {
 }
 ```
 
-## Key Features
+## Usage
 
-### Sections (1-8)
+- Sections: 1 Containers, 2 Images, 3 Volumes, 4 Networks, 5 Compose, 6 Events, 7 System, 8 Diagnostics
+- `[` / `]` change the tab, `?` opens help, `Ctrl+K` opens the command palette, `q` quits
+- Dockerman has no command-line options
 
-| Key | Section | Description |
-|-----|---------|-------------|
-| `1` | Containers | List, inspect, manage containers |
-| `2` | Images | List, pull, inspect, remove images |
-| `3` | Volumes | Browse, create, remove, backup volumes |
-| `4` | Networks | List, inspect, create, remove networks |
-| `5` | Compose | Manage Docker Compose stacks |
-| `6` | Events | Real-time Docker event stream |
-| `7` | System | Host resources, Docker info |
-| `8` | Diagnostics | Disk usage, cleanup, connectivity tests |
+## Documentation
 
-### Container Management (Section 1)
-
-- **Tabs**: Details, Logs, Top, Env, Files, Diagnostics
-- **Actions**: Start, Stop, Restart, Pause, Remove, Shell, Logs, Inspect
-- **File Browser**: Browse container filesystem (read-only)
-- **Resource History**: Real-time CPU, Memory, Network sparklines
-- **Process List**: `docker top` equivalent with CPU/Memory
-
-### Image Management (Section 2)
-
-- **Tabs**: Details, History, Containers using image
-- **Actions**: Pull, Tag, Push, Save, Remove, Prune
-- **Image History**: Layer-by-layer with size and commands
-- **Containers Using**: Lists all containers using the image
-
-### Volume Management (Section 3)
-
-- **Tabs**: Details, Files
-- **Actions**: Create, Remove, Backup, Restore, Browse
-- **File Browser**: Read-only volume filesystem explorer
-- **Orphan Detection**: Identify unused volumes
-
-### Compose Management (Section 5)
-
-- **Tabs**: Details, Configuration, Logs, Services, Containers, Images, Volumes
-- **Stack Actions**: Up, Down, Restart, Pull, Build, Watch
-- **Service Management**: Scale, Logs, Restart individual services
-- **Configuration**: View parsed `docker-compose.yml`
-- **Resource Usage**: Aggregate + per-service CPU/Memory/Network
-
-### System & Diagnostics (Sections 7-8)
-
-- **System Overview**: Host CPU, Memory, Disk, Docker Engine info
-- **Resource Monitoring**: Real-time CPU, Memory, Network, Disk I/O
-- **Disk Usage**: Reclaimable space breakdown (images, containers, volumes, build cache)
-- **Cleanup Actions**: Prune system, images, volumes, networks, build cache
-- **Connectivity Tests**: DNS, registry, daemon connectivity checks
-- **Diagnostic Reports**: Generate and save system reports
-
-### Event Stream (Section 6)
-
-- Real-time Docker event stream with filtering
-- Filter by container, image, network, volume, type
-
-## Keyboard Shortcuts
-
-### Global
-
-| Key | Action |
-|-----|--------|
-| `1-8` | Jump to section (sidebar order) |
-| `[` / `]` | Previous / next tab (`х` / `ї` on a Ukrainian or Russian layout) |
-| `Tab` / `Shift+Tab` | Next / previous tab. In the sidebar or a section without tabs: toggle focus |
-| `←` / `→` | Previous / next tab (in file browsers: leave / open directory) |
-| `Esc` | Move focus to the sidebar / close modal |
-| `↑/↓` | Navigate lists |
-| `Enter` | Select / Run action |
-| `.` | Expand / collapse the action bar |
-| `?` | Context-sensitive help |
-| `Ctrl+K` | Command palette |
-| `q` | Quit |
-
-### Container Tabs
-
-`[` / `]` cycle: Details → Logs → Top → Env → Files → Diagnostics → (wrap)
-
-### Common Container Actions (Details tab)
-
-| Key | Action |
-|-----|--------|
-| `Enter` / `i` | Inspect |
-| `s` / `t` | Start / Stop |
-| `R` | Restart |
-| `p` / `u` | Pause / Unpause |
-| `e` | Shell (exec) |
-| `d` | Remove |
-
-### Compose Actions (Details tab)
-
-| Key | Action |
-|-----|--------|
-| `u` / `d` | Up / Down |
-| `R` | Restart stack |
-| `l` | Logs for service |
-
-Full reference: KEYBOARD.md.
-
-## Configuration
-
-Configuration is stored in `~/.config/dockerman/prefs.json`:
-
-```json
-{
-  "section": "Containers",
-  "containerTab": "Details",
-  "imageTab": "Details",
-  "volumeTab": "Details",
-  "composeTab": "Details",
-  "sortPrefs": {
-    "Containers": "Name",
-    "Images": "Repository",
-    "Volumes": "Name",
-    "Networks": "Name",
-    "Compose": "Name"
-  },
-  "containerLimits": {
-    "cpu": 0,
-    "memory": 0
-  },
-  "thresholds": {
-    "cpuPercent": 80,
-    "memoryPercent": 85,
-    "diskPercent": 90
-  }
-}
-```
-
-### Thresholds
-
-Configure alert thresholds in the Diagnostics section or via preferences:
-
-- `cpuPercent`: CPU usage alert threshold (default 80%)
-- `memoryPercent`: Memory usage alert threshold (default 85%)
-- `diskPercent`: Disk usage alert threshold (default 90%)
-
-## Installation
-
-### From Source
-
-```bash
-git clone https://github.com/nikolya/dockerman
-cd dockerman
-go build -o dockerman ./cmd/dockerman
-./dockerman
-```
-
-### Docker
-
-```bash
-docker run -it --rm \
-  -v /var/run/docker.sock:/var/run/docker.sock \
-  nikolya/dockerman:latest
-```
-
-## Prerequisites
-
-- Go 1.27+ (for building from source)
-- Docker daemon running and accessible via `/var/run/docker.sock`
-- Terminal with 256-color support (recommended)
+- [Features](./FEATURES.md): what each section and tab does
+- [Keyboard](./KEYBOARD.md): all keys by section and tab
+- [Configuration](./CONFIGURATION.md): `prefs.json` fields, environment variables and engine detection
+- [Installation](./INSTALLATION.md): build from source or with `build.sh`
+- [Podman](./PODMAN.md): Podman and rootless Docker
+- [Troubleshooting](./TROUBLESHOOTING.md): common problems
+- [Security](./SECURITY.md): threat model, file permissions and archive checks
+- [Architecture](./docs/ARCHITECTURE.md): code structure and message flow
 
 ## Development
 

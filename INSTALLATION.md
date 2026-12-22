@@ -2,45 +2,61 @@
 
 ## Prerequisites
 
-- Go 1.27+ (for building from source)
-- Docker **or Podman** daemon accessible via API socket
-  - Docker: `/var/run/docker.sock` (default)
-  - Podman: user socket `$XDG_RUNTIME_DIR/podman/podman.sock` or set `DOCKER_HOST`
-  - Optional: `DOCKERMAN_ENGINE=podman|docker` to force the engine
-  - CLI on `PATH`: `docker` and/or `podman` (compose / prune / exec use the matching binary)
-- Terminal with 256-color support (recommended)
+- A Docker or Podman daemon that you can reach through its API socket
+- The `docker` or `podman` CLI on `PATH`. Compose, shell and some cleanup actions use it
+- A terminal with 256-color support (recommended)
+- To build from source: Go 1.27 or later
 
-## From Source
+## Build from Source
 
 ```bash
-git clone https://github.com/nikolya/dockerman
+git clone https://github.com/FanSoftLab/dockerman
 cd dockerman
 go build -o dockerman ./cmd/dockerman
 ./dockerman
 ```
 
-## Docker
+To install the binary in your Go `bin` directory, run `make install` in the project directory.
+
+A plain `go build` shows the version as `dev`. To set the version, add a linker flag:
 
 ```bash
-docker run -it --rm \
-  -v /var/run/docker.sock:/var/run/docker.sock \
-  nikolya/dockerman:latest
+go build -ldflags "-X dockerman/internal/domain.AppVersion=$(cat VERSION)" -o dockerman ./cmd/dockerman
 ```
+
+## Build without Go
+
+`build.sh` compiles Dockerman in a Docker container and writes the binary to `dist/`. It needs Docker with BuildKit.
+
+```bash
+./build.sh                          # linux/amd64
+./build.sh -os darwin -arch arm64   # macOS on Apple silicon
+./build.sh -os windows              # windows/amd64
+```
+
+The file name contains the platform, for example `dist/dockerman-linux-amd64`.
+
+The `Dockerfile` only exports binaries. It does not make an image that you can start with `docker run`.
+
+## Select a Daemon
+
+Dockerman looks for local Docker sockets first, then for Podman sockets. To select a daemon yourself, set a variable:
+
+```bash
+DOCKER_HOST=tcp://127.0.0.1:2375 ./dockerman
+DOCKERMAN_ENGINE=podman ./dockerman
+```
+
+See [Environment Variables](./CONFIGURATION.md#environment-variables) and [PODMAN.md](./PODMAN.md).
 
 ## First Run
 
-1. Run `dockerman` — it will connect to the local Docker daemon
-2. Use `1-8` to jump to sections
-3. Use `[` / `]`, `Tab` / `Shift+Tab` or `←` / `→` to switch tabs. Press `Esc` to move focus to the sidebar
-4. Use `↑/↓` to navigate lists, `Enter` to select
-5. Press `?` for a context-sensitive help cheatsheet (current section/tab)
-6. Press `Ctrl+K` for the command palette (fuzzy search of all actions)
-7. Press `.` to expand/collapse the action bar; the footer shows primary keys for the current tab
-8. Press `q` to quit
+1. Run `./dockerman`.
+2. Check that the header shows `● Connected` and the engine version.
+3. Press `1` to `8` to open a section.
+4. Press `[` or `]` to change the tab.
+5. Press `.` to show all actions for the tab.
+6. Press `?` for help, or `Ctrl+K` to search all actions.
+7. Press `q` to quit.
 
-## Verify Installation
-
-- Header shows `Connected` and engine version
-- Sidebar shows section counts (Containers, Images, etc.)
-- Press `?` — help cheatsheet opens
-- Press `Ctrl+K` — command palette opens
+If the header shows `○ Disconnected`, see [Daemon Connection Issues](./TROUBLESHOOTING.md#daemon-connection-issues).

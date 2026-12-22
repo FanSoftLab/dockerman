@@ -81,6 +81,6 @@ All user-facing strings (toasts, status line, help) must follow ASD-STE100:
 
 ## Related
 
-- [Development Setup](../DEVELOPMENT_SETUP.md) — Getting started
-- [Architecture](../ARCHITECTURE.md) — System design
-- [PR Guidelines](../PR_GUIDELINES.md) — Contribution workflow
+- [Development Setup](./DEVELOPMENT_SETUP.md) — Getting started
+- [Architecture](./ARCHITECTURE.md) — System design
+- [PR Guidelines](./PR_GUIDELINES.md) — Contribution workflow

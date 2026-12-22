@@ -26,7 +26,7 @@ Preferred terms, definitions, and disallowed variants for consistent documentati
 |----------------|------------|---------------------|---------|
 | **configuration** | The persisted settings file (`prefs.json`) | config, preferences, settings (when referring to file) | CONFIGURATION.md |
 | **preferences** | User-facing term for configurable options in the UI | config, settings, options | UI, help |
-| **threshold** | An alert limit (CPU, memory, disk, build cache) | alert limit, trigger, alarm | Diagnostics |
+| **threshold** | An alert limit (host disk, host memory, Docker storage, build cache) | alert limit, trigger, alarm | Diagnostics |
 | **cleanup policy** | A persisted rule for automated pruning | prune policy, cleanup rule, scheduled cleanup | Diagnostics |
 | **keybinding** | A physical key mapped to a logical action | shortcut, hotkey, keybind | Keyboard help |
 

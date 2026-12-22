@@ -10,7 +10,7 @@
 
 ```bash
 # Clone the repository
-git clone https://github.com/nikolya/dockerman
+git clone https://github.com/FanSoftLab/dockerman
 cd dockerman
 
 # Install dependencies
@@ -93,6 +93,14 @@ go install github.com/golangci/golangci-lint/cmd/golangci-lint@latest
 golangci-lint run
 ```
 
+### Integration Tests
+
+These tests need a running daemon. They create and remove containers.
+
+```bash
+make test-integration
+```
+
 ### Performance & Security Gates
 
 ```bash
@@ -127,7 +135,7 @@ dockerman/
     │   ├── types.go          # Section/Tab enums, item structs, wire-tagged prefs types
     │   ├── resource_history.go  # O(1) ring buffer + windowed averages
     │   ├── alerts.go cleanup_policy.go netconn.go
-    └── docker/               # Engine API + docker/compose CLI wrappers
+    ├── docker/               # Engine API + docker/compose CLI wrappers
     │   ├── client.go         # DockerClient = 6 role interfaces (System/Container/Image/Network/Volume/Events)
     │   ├── service.go        # DockerService: every UI action as an async tea.Cmd
     │   ├── *_ext.go          # per-resource command groups
@@ -140,12 +148,13 @@ dockerman/
         ├── section_keys.go   # per-section key routing
         ├── modal_keys.go modal_dispatch.go modal_view*.go
         ├── images.go volumes.go compose.go   # tabbed workspaces
+        ├── tab_nav.go action_bar.go logpane.go logs_view.go
         ├── table_view.go layout.go styles.go resource_format.go
         └── model_state.go    # embedded state structs
 ```
 
 ## Related
 
-- [Architecture](../ARCHITECTURE.md) — System design
-- [Code Style](../CODE_STYLE.md) — Formatting and linting rules
-- [PR Guidelines](../PR_GUIDELINES.md) — Contribution workflow
+- [Architecture](./ARCHITECTURE.md) — System design
+- [Code Style](./CODE_STYLE.md) — Formatting and linting rules
+- [PR Guidelines](./PR_GUIDELINES.md) — Contribution workflow

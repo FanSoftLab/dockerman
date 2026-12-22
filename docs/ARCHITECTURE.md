@@ -11,7 +11,7 @@
 ## Key Types
 
 - **Model** — Main application state (embeds all state structs)
-- **DockerService** — Docker API operations (interface for testing)
+- **DockerService** — Docker operations as `tea.Cmd` factories
 - **Domain Types** — Pure data types in `internal/domain/`
 - **Commands/Messages** — Async operations via tea.Cmd/tea.Msg
 
@@ -45,14 +45,17 @@ type Model struct {
 
 ## Docker Service
 
-`DockerService` exposes six role interfaces for testability:
+`DockerService` calls the daemon through `DockerClient` (`internal/docker/client.go`). `DockerClient` combines six role interfaces, so tests can use a mock:
 
-- `SystemAPI` — System stats, disk usage, events
-- `ContainerAPI` — Container CRUD, stats, logs, exec
-- `ImageAPI` — Image CRUD, history, layers, search
-- `NetworkAPI` — Network CRUD
-- `VolumeAPI` — Volume CRUD, backup/restore
-- `EventsAPI` — Event streaming
+- `SystemClient`: engine information and disk usage
+- `ContainerClient`: container lifecycle, logs, stats, exec and files
+- `ImageClient`: list, pull, tag, history, search and prune
+- `NetworkClient`: list, create, inspect, remove and prune
+- `VolumeClient`: list, create, inspect, remove and prune
+- `EventsClient`: event stream
+
+Some operations run the `docker` or `podman` CLI instead: compose, shell, system prune, and volume backup and restore.
+`runtime.go` detects the engine and builds these commands.
 
 ## Adding New Features
 
@@ -102,6 +105,6 @@ type Model struct {
 
 ## Related
 
-- [Development Setup](../DEVELOPMENT_SETUP.md) — Getting started
-- [Code Style](../CODE_STYLE.md) — Formatting and linting
-- [PR Guidelines](../PR_GUIDELINES.md) — Contribution workflow
+- [Development Setup](./DEVELOPMENT_SETUP.md) — Getting started
+- [Code Style](./CODE_STYLE.md) — Formatting and linting
+- [PR Guidelines](./PR_GUIDELINES.md) — Contribution workflow

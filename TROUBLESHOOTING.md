@@ -137,7 +137,7 @@ For terminology, see [GLOSSARY.md](./GLOSSARY.md).
 
 **Verification:**
 - Run `podman ps` — should list containers without error
-- Start dockerman — should show "Connected" in header with "Podman" engine indicator
+- Start dockerman — should show "Connected" in header
 - Sidebar counts should populate
 
 ## Permission Issues
@@ -154,13 +154,11 @@ For terminology, see [GLOSSARY.md](./GLOSSARY.md).
 **Resolution:**
 
 ```bash
-# Quick fix (temporary, survives until reboot)
-sudo chmod 666 /var/run/docker.sock
-
-# Permanent fix
 sudo usermod -aG docker $USER
 newgrp docker
 ```
+
+Members of the `docker` group have root-level access to the host. Do not make the socket writable for all users.
 
 **Verification:**
 - Run `docker ps` — should list containers without error
@@ -219,9 +217,8 @@ newgrp docker
 
 **Verification:**
 - Run `docker ps` — should list containers without error
-- Start dockerman — should show "Connected" in header with "docker" engine indicator
+- Start dockerman — should show "Connected" in header
 - Sidebar counts should populate
-- `Engine Status` in System section should show the rootless socket path
 
 ### "Permission denied" when saving files (exports, logs)
 
@@ -229,8 +226,7 @@ newgrp docker
 
 **Diagnostic Checks:**
 1. Run `ls -la ~/.config/dockerman/` — verify ownership and permissions
-2. Directory should be `drwx------` owned by your user
-3. `prefs.json` should be `-rw-------` owned by your user
+2. Your user should own the directory and `prefs.json`, and have write access to both
 
 **Resolution:**
 
@@ -247,7 +243,7 @@ chmod 600 ~/.config/dockerman/prefs.json
 
 **Verification:**
 - Start dockerman — should load config without error
-- Modify a threshold in Diagnostics → Alerts — should save without error
+- Change a threshold (press `7`, then `A`) — should save without error
 - Restart dockerman — settings should persist
 
 ---
@@ -331,12 +327,12 @@ chmod 600 ~/.config/dockerman/prefs.json
 
 **Verified Causes:**
 1. Terminal or shell intercepting keys before dockerman receives them
-2. tmux prefix key conflicting with dockerman keys
-3. Terminal not configured to pass Alt keys as Meta/Escape
+2. tmux or screen prefix key that is the same as a dockerman key
+3. Terminal not configured to send Alt keys (only the `Alt+<key>` options in Diagnostics use them)
 
 **Diagnostic Checks:**
 1. Test keys in a plain terminal (no tmux/screen) — if they work, the issue is tmux/screen config
-2. Check tmux prefix — default `Ctrl+b` conflicts with dockerman `Ctrl+K` if rebound
+2. Check the tmux prefix — if you changed it to `Ctrl+K`, dockerman cannot receive that key
 3. Check terminal Alt key behavior — should send Escape prefix
 
 **Resolution:**
@@ -389,7 +385,9 @@ pip install podman-compose
 
 ### Compose stacks not showing
 
-**Verified Cause:** Containers missing required Compose labels.
+**Verified Causes:**
+1. Containers do not have Compose labels
+2. The stack has no containers, and its compose file is outside the search directories
 
 **Diagnostic Checks:**
 1. Run `docker inspect <container> | grep -E "com.docker.compose|io.podman.compose"` — should show labels
@@ -402,7 +400,7 @@ pip install podman-compose
 
 **Resolution:**
 - Recreate stack with `docker compose up -d` or `podman compose up -d`
-- Ensure compose file uses standard project/service naming
+- For a stack without containers, add its parent directory to [`DOCKERMAN_COMPOSE_PATHS`](./CONFIGURATION.md#compose-file-search)
 
 **Verification:**
 - Start dockerman — Compose section should list the stack
@@ -412,22 +410,18 @@ pip install podman-compose
 
 ## Buildx Cache Prune Errors (Podman)
 
-**Error:** `buildx cache prune: not supported` or similar
+**Error:** `Build cache (buildx) is not available on podman`, or `build cache prune is not available on podman (Docker only)`
 
 **Verified Cause:** Buildx cache prune is a Docker-only feature; Podman does not implement it.
 
-**Diagnostic Checks:**
-1. Run `podman buildx prune --help` — shows "not supported" or similar
-2. Run `docker buildx prune --help` — shows available options
-
 **Resolution:**
-This is expected behavior. The UI shows a clear error message. Use Docker for buildx cache management, or manually clean Podman build cache:
+This is expected behavior. Clean the Podman build cache in a shell:
 ```bash
 podman builder prune -a
 ```
 
 **Verification:**
-- In dockerman Diagnostics → Actions hub — Buildx prune shows error for Podman
+- In dockerman, the Diagnostics → Actions hub does not list the build cache actions with Podman
 - Run `podman builder prune -a` — should clean build cache without error
 
 ---
@@ -436,36 +430,23 @@ podman builder prune -a
 
 ### High CPU / memory usage
 
-**Verified Causes:**
-1. High container stats refresh rate (2s default)
-2. Multiple resource-intensive tabs open (Logs, Top, Files)
-3. Resource history accumulating samples (60 per container)
+Dockerman refreshes the visible section on timers:
 
-**Diagnostic Checks:**
-1. Run `top` or `htop` — identify dockerman process CPU/memory
-2. Check current section and open tabs in dockerman
-3. Monitor with `go tool pprof` if built with `-race` or profiling enabled
+| Interval | Data |
+|----------|------|
+| 3 seconds | Host statistics, and statistics or processes of the selected container |
+| 5 seconds | Statistics of all containers (Containers, System and Diagnostics sections) |
+| 10 seconds | Lists and disk usage |
+
+These timers do not fetch data while a modal is open.
 
 **Resolution:**
-
-1. **Reduce visible sections**
-   - Stay on one section at a time
-   - Close unused tabs (Logs, Top, Files) — press `?` to see tab keys
-
-2. **Limit container count**
-   - Use filters (`/` key) to reduce visible items
-   - Sort by status to group stopped containers
-   - Prune unused resources regularly via Diagnostics → Actions hub
-
-3. **Resource history** (not currently configurable)
-   - History keeps 60 samples per container
-   - Only active when container tab is visible
-   - Switching away from Containers tab pauses history collection
+- Stay in a section that you do not need to refresh, such as Images or Networks, when dockerman is idle
+- In Logs, press `F` to reduce the number of lines, or press `p` to pause
+- Remove unused resources in Diagnostics → Actions hub
 
 **Verification:**
-- CPU usage in `top` should decrease
-- List rendering should feel responsive
-- Switching sections should be instant
+- Run `top` in a different terminal — the CPU use of `dockerman` should decrease
 
 ### Large number of containers/images
 
@@ -474,11 +455,10 @@ podman builder prune -a
 **Diagnostic Checks:**
 1. Run `docker ps -a | wc -l` — count containers
 2. Run `docker images | wc -l` — count images
-3. Start dockerman with `time dockerman` — measure startup
 
 **Resolution:**
 - Use filters (`/` key) to reduce visible items
-- Sort by status to group stopped containers
+- Press `S` until the list sorts by state, to group stopped containers
 - Prune unused resources regularly via Diagnostics → Actions hub
 
 **Verification:**
@@ -494,12 +474,14 @@ podman builder prune -a
 **Verified Causes:**
 1. Invalid JSON in `prefs.json`
 2. File permissions prevent read/write
-3. JSON field names changed (should not happen due to `TestPrefsWireKeysAreStable`)
+3. You edited the file while dockerman was running. Dockerman replaces the file when it quits
+4. A `sort` or `thresholds` object has missing fields. Dockerman reads them as 0 or `false`
+
+Dockerman always starts in Containers. This is expected behavior.
 
 **Diagnostic Checks:**
 1. Run `jq . ~/.config/dockerman/prefs.json` — should parse without error
-2. Run `ls -la ~/.config/dockerman/prefs.json` — should be `-rw-------` owned by you
-3. Run `go test ./internal/domain/... -run TestPrefsWireKeysAreStable` — should pass
+2. Run `ls -la ~/.config/dockerman/prefs.json` — your user should own the file and have write access
 
 **Resolution:**
 
@@ -509,7 +491,6 @@ jq . ~/.config/dockerman/prefs.json
 
 # Check permissions
 ls -la ~/.config/dockerman/prefs.json
-# Should be 600, owned by you
 
 # Fix permissions if needed
 chmod 600 ~/.config/dockerman/prefs.json
@@ -522,7 +503,7 @@ mv ~/.config/dockerman/prefs.json ~/.config/dockerman/prefs.json.bak
 
 **Verification:**
 - Start dockerman — should load without config error
-- Modify a threshold in Diagnostics → Alerts — should save
+- Change a threshold (press `7`, then `A`) — should save
 - Restart dockerman — settings should persist
 
 ### Thresholds not triggering alerts
@@ -534,18 +515,17 @@ mv ~/.config/dockerman/prefs.json ~/.config/dockerman/prefs.json.bak
 
 **Diagnostic Checks:**
 1. Open System section — should show CPU, memory, disk stats
-2. Open Diagnostics → Alerts tab — verify threshold values
+2. Press `7`, then `A` — verify threshold values
 3. Check `docker system df` — should return disk usage
 
 **Resolution:**
 1. Verify Docker daemon stats endpoint accessible
 2. Verify container/resource stats being collected (check System section)
-3. Verify thresholds set correctly in Diagnostics → Alerts tab
+3. Correct the threshold values in the same form
 
 **Verification:**
-- Exceed a threshold (e.g., create large container) — should show alert badge in System and Diagnostics
-- Alert toast should appear
-- Footer should show alert indicator
+- Set a threshold below the current value — an `ALERT` banner should appear above the footer within about 10 seconds
+- Set the threshold back to its correct value
 
 ---
 
@@ -570,24 +550,17 @@ go build -o dockerman ./cmd/dockerman
 - Binary `dockerman` created in current directory
 - Run `./dockerman` — should start application
 
-### "go.mod file not found" in Docker build
+### `docker run` does not start the built image
 
-**Verified Cause:** Docker build context not set to project root.
-
-**Diagnostic Checks:**
-1. Check `Dockerfile` — first `COPY` should be `go.mod` and `go.sum`
-2. Build context should be project root directory
+**Verified Cause:** The `Dockerfile` exports binaries. It does not create an image with a start command.
 
 **Resolution:**
 ```bash
-# Ensure you're in the right directory
-docker build -t dockerman .
-# Dockerfile expects to be run from project root
+./build.sh
 ```
 
 **Verification:**
-- Docker image builds successfully
-- Run `docker run --rm dockerman --version` — should show version
+- The binary is in `dist/`, for example `dist/dockerman-linux-amd64`
 
 ### Race detector build fails
 
@@ -616,6 +589,9 @@ CGO_ENABLED=1 go build -race -o dockerman ./cmd/dockerman
 
 ### Debug information to collect
 
+Dockerman does not have a `--version` option. The header shows the version.
+Check the output for private data, such as host names, before you publish it.
+
 When reporting issues, include:
 
 ```bash
@@ -626,9 +602,6 @@ podman version  # if using Podman
 uname -a
 echo $TERM
 echo $COLORTERM
-
-# Dockerman logs
-dockerman 2>&1 | tee dockerman.log
 
 # Config
 cat ~/.config/dockerman/prefs.json
@@ -653,4 +626,4 @@ cat ~/.config/dockerman/prefs.json
 | Compose not found | `docker compose version` or install `podman-compose` |
 | Build fails | `go mod download && go build ./cmd/dockerman` |
 | Config reset | Check `jq . ~/.config/dockerman/prefs.json` |
-| High CPU | Stay on one section, close Logs/Top tabs |
+| High CPU | Pause Logs (`p`), or go to a section with fewer refreshes |

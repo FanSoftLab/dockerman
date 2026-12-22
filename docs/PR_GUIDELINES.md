@@ -46,14 +46,13 @@ test: add integration tests for volume backup
 
 ## Review Process
 
-1. Author ensures checklist passes
+1. Author ensures checklist passes, and runs `make check` and `make test-race`. The repository has no CI
 2. Reviewer checks:
    - Code correctness and style
    - Test coverage
    - Documentation updates
    - CHANGELOG entry
-3. CI runs automatically (tests, vet, lint, race detector, govulncheck)
-4. Approve and merge
+3. Approve and merge
 
 ## Breaking Changes
 
@@ -87,7 +86,6 @@ When adding features, update:
 
 - All code examples must work with current release (v1.2.0+)
 - Verify `go build` commands before merging
-- Verify `docker run` commands before merging
 - Test configuration examples against `prefs.json` schema
 - Update version references when releasing
 
@@ -105,6 +103,6 @@ When adding features, update:
 
 ## Related
 
-- [Development Setup](../DEVELOPMENT_SETUP.md) — Getting started
-- [Architecture](../ARCHITECTURE.md) — System design
-- [Code Style](../CODE_STYLE.md) — Formatting and linting
+- [Development Setup](./DEVELOPMENT_SETUP.md) — Getting started
+- [Architecture](./ARCHITECTURE.md) — System design
+- [Code Style](./CODE_STYLE.md) — Formatting and linting
