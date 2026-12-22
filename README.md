@@ -108,3 +108,5 @@ See [CONTRIBUTING.md](./CONTRIBUTING.md) for the development setup and the pull 
 ## License
 
 MIT License. See [LICENSE](./LICENSE).
+
+The binaries contain third-party software. See [THIRD_PARTY_LICENSES](./THIRD_PARTY_LICENSES).

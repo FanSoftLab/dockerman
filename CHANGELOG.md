@@ -10,6 +10,7 @@ refactors live in commit history.
 - **Sort with the mouse**: Click a column header to sort by it. Click it again to reverse the direction. The selected item stays selected.
 - **Networks**: `d` removes the selected network after confirmation. Before this, the key did nothing.
 - **Refresh**: `Ctrl+R` refreshes every section. Before this, it worked only on the Files tabs.
+- **Third-party licenses**: `THIRD_PARTY_LICENSES` contains the license texts of all components in the binary. `build.sh` copies it and `LICENSE` to `dist/`.
 
 ### Changed
 - **Cleanup policies**: A scheduled policy now runs only if it is also enabled. If you use a scheduled policy, check that it is enabled.

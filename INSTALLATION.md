@@ -36,6 +36,8 @@ go build -ldflags "-X dockerman/internal/domain.AppVersion=$(cat VERSION)" -o do
 
 The file name contains the platform, for example `dist/dockerman-linux-amd64`.
 
+The script also copies `LICENSE` and `THIRD_PARTY_LICENSES` to `dist/`. If you distribute the binary, include both files.
+
 The `Dockerfile` only exports binaries. It does not make an image that you can start with `docker run`.
 
 ## Select a Daemon

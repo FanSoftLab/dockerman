@@ -132,7 +132,9 @@ if [[ -d "$OUT_DIR/build/bin" ]]; then
     mkdir -p dist
     cp -r "$OUT_DIR/build/bin"/* dist/
     chown -R "${TARGET_UID}:${TARGET_GID}" dist/
-    chmod +x dist/*
+    chmod +x dist/"$APP_NAME"-*
+    # The licenses require these texts to accompany the binaries.
+    cp LICENSE THIRD_PARTY_LICENSES dist/
     echo "──────────────────────────────────────────────────"
     echo "Build complete: $(pwd)/dist/"
     ls -la dist/

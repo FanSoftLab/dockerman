@@ -1,7 +1,7 @@
 # Dockerman Makefile
 # Common development tasks
 
-.PHONY: help build test test-race test-cover lint fmt vet clean install check
+.PHONY: help build test test-race test-cover lint fmt vet clean install check licenses
 
 # Default target
 help:
@@ -20,6 +20,7 @@ help:
 	@echo "  check       - Run all checks (fmt, vet, lint, test)"
 	@echo "  deps        - Download and verify dependencies"
 	@echo "  bench       - Run benchmarks"
+	@echo "  licenses    - Regenerate THIRD_PARTY_LICENSES"
 
 # Build the binary
 build:
@@ -92,6 +93,10 @@ deps:
 	go mod download
 	go mod verify
 	go mod tidy
+
+# Regenerate the license texts of the modules in the binary
+licenses:
+	./scripts/third-party-licenses.sh
 
 # Run all checks
 check: fmt vet lint test

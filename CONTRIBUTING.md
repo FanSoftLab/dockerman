@@ -41,6 +41,7 @@ go build -o dockerman ./cmd/dockerman
 6. **Tests updated**: Add/update tests for new functionality
 7. **Documentation updated**: See relevant docs in `docs/`
 8. **CHANGELOG.md updated**: Add entry under Unreleased
+9. **Licenses updated**: If `go.mod` or the Go version changed, run `make licenses`
 
 ## Commit Messages
 
