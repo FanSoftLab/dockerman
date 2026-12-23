@@ -1,0 +1,61 @@
+# yaml-language-server: $schema=https://goreleaser.com/static/schema.json
+# Release, with GITHUB_TOKEN set:
+#   git tag -a vX.Y.Z -m vX.Y.Z && git push origin vX.Y.Z && goreleaser release --clean
+# Dry run, publishes nothing: goreleaser release --snapshot --clean
+version: 2
+
+project_name: dockerman
+
+# dist/ belongs to build.sh; --clean must not delete it.
+dist: .goreleaser/dist
+
+before:
+  hooks:
+    # Stop when THIRD_PARTY_LICENSES does not match the dependencies.
+    - ./scripts/third-party-licenses.sh
+    - git diff --exit-code --stat THIRD_PARTY_LICENSES
+
+builds:
+  - main: ./cmd/dockerman
+    env:
+      - CGO_ENABLED=0
+    goos: [linux, darwin]
+    goarch: [amd64, arm64]
+    flags:
+      - -trimpath
+    ldflags:
+      - -s -w
+      - -X dockerman/internal/domain.AppVersion={{ .Version }}
+      - -X dockerman/internal/domain.BuildTime={{ .Date }}
+      - -X dockerman/internal/domain.BuildCommit={{ .ShortCommit }}
+
+# Plain binaries, named as build.sh names them.
+archives:
+  - formats: [binary]
+    name_template: "{{ .ProjectName }}-{{ .Os }}-{{ .Arch }}"
+
+release:
+  github:
+    owner: FanSoftLab
+    name: dockerman
+  name_template: "v{{ .Version }}"
+  extra_files:
+    - glob: LICENSE
+    - glob: THIRD_PARTY_LICENSES
+
+# extra_files as in release: the sums cover every release file.
+checksum:
+  name_template: checksums.txt
+  algorithm: sha256
+  extra_files:
+    - glob: LICENSE
+    - glob: THIRD_PARTY_LICENSES
+
+changelog:
+  sort: asc
+  use: github
+  filters:
+    exclude:
+      - "^docs:"
+      - "^test:"
+      - "^chore:"

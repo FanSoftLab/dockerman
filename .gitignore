@@ -23,3 +23,4 @@ dist/*
 ui.test
 *.test
 .testcache/*
+.goreleaser/
