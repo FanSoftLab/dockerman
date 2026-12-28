@@ -258,12 +258,15 @@ func (d *DockerService) FileDiffCmd(localPath, containerPath, containerID string
 	return func() tea.Msg {
 		msg := FileDiffMsg{LocalPath: localPath, ContainerPath: containerPath, ContainerID: containerID}
 
-		local, err := readLocalFileContent(localPath)
+		local, cut, err := readLocalFileContent(localPath)
 		if err != nil {
 			msg.Err = fmt.Errorf("local %s: %w", localPath, err)
 			return msg
 		}
 		msg.Local = local
+		if cut {
+			msg.Local += TruncationNote
+		}
 
 		if err := d.ensureClient(); err != nil {
 			msg.Err = err
@@ -271,12 +274,15 @@ func (d *DockerService) FileDiffCmd(localPath, containerPath, containerID string
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
-		remote, err := d.readContainerFileContent(ctx, containerID, containerPath)
+		remote, cut, err := d.readContainerFileContent(ctx, containerID, containerPath)
 		if err != nil {
 			msg.Err = fmt.Errorf("container %s: %w", containerPath, err)
 			return msg
 		}
 		msg.Container = remote
+		if cut {
+			msg.Container += TruncationNote
+		}
 		return msg
 	}
 }

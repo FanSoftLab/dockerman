@@ -52,7 +52,7 @@ See [FEATURES.md](./FEATURES.md) for the full list.
 
 ## Quick Start
 
-You need Go 1.27 or later, and a running Docker or Podman daemon.
+You need Go 1.27 or later (the build uses Go 1.27.5, which `go` downloads if necessary), and a running Docker or Podman daemon.
 
 ```bash
 git clone https://github.com/FanSoftLab/dockerman
@@ -82,7 +82,7 @@ See [KEYBOARD.md](./KEYBOARD.md) for all keys.
 
 ## Before You Use It
 
-- Start, stop, restart and compose **Up** run immediately. Removal and prune actions ask for confirmation, except [cleanup policies](./CONFIGURATION.md#cleanup-policies) that you enable and schedule.
+- Start, stop, restart and compose **Up** run immediately. Removal and prune actions ask for confirmation, except [cleanup policies](./CONFIGURATION.md#cleanup-policies) that you enable and schedule. The Disk Cleanup form runs when you press `Enter`; it asks again only if it deletes volumes.
 - CPU and memory limits that you set in Dockerman are temporary. When you quit, Dockerman removes them from the containers that you changed.
 - Access to the Docker socket gives full control of the daemon. See [SECURITY.md](./SECURITY.md).
 

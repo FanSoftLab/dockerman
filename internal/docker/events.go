@@ -44,7 +44,7 @@ func (d *DockerService) StreamEventsCmd(stopCh <-chan struct{}, gen int, f Event
 			defer close(ch)
 			defer cancel()
 
-			msgs, errs := d.cli.Events(ctx, f)
+			msgs, errs := d.api().Events(ctx, f)
 			for {
 				select {
 				case <-stopCh:
@@ -134,7 +134,3 @@ type EventsFilterOpts struct {
 	Service   string
 	Type      string
 }
-
-// eventBufferCap bounds the in-memory event list so a busy daemon cannot grow
-// the model without limit. It matches the channel capacity.
-const eventBufferCap = 500

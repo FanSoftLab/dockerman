@@ -303,10 +303,10 @@ func TestNetConn_ParsingEdgeCases(t *testing.T) {
 
 	t.Run("parseHexAddr edge cases", func(t *testing.T) {
 		tests := []struct {
-			input    string
-			ip       string
-			port     int
-			valid    bool
+			input string
+			ip    string
+			port  int
+			valid bool
 		}{
 			{"00000000:4EA0", "0.0.0.0", 20128, true},
 			{"0100007F:1538", "127.0.0.1", 5432, true},

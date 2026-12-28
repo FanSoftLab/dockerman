@@ -5,6 +5,7 @@
 package ui
 
 import (
+	"context"
 	"fmt"
 	"path/filepath"
 
@@ -45,44 +46,48 @@ func (m *Model) composeKeys(key string) (tea.Cmd, bool) {
 		switch key {
 		case "b":
 			if svcName := selectedSvcName(); svcName != "" {
-				return tea.Batch(m.startOp(fmt.Sprintf("Building service '%s'", svcName)), m.dockerService.ComposeServiceBuildCmd(st.Name, st.ConfigPath, svcName)), true
+				return m.startTask(opLifecycle, fmt.Sprintf("Building service '%s'", svcName), func(ctx context.Context) tea.Cmd {
+					return m.dockerService.ComposeServiceBuildCmd(ctx, st.Name, st.ConfigPath, svcName)
+				}), true
 			}
 		case "B":
 			if svcName := selectedSvcName(); svcName != "" {
-				return tea.Batch(m.startOp(fmt.Sprintf("Rebuilding service '%s'", svcName)), m.dockerService.ComposeServiceRebuildCmd(st.Name, st.ConfigPath, svcName)), true
+				return m.startTask(opLifecycle, fmt.Sprintf("Rebuilding service '%s'", svcName), func(ctx context.Context) tea.Cmd {
+					return m.dockerService.ComposeServiceRebuildCmd(ctx, st.Name, st.ConfigPath, svcName)
+				}), true
 			}
 		case "t":
 			// Stop selected service (Services) or container (Containers)
 			if m.composeTab == domain.ComposeTabServices {
 				if svcName := selectedSvcName(); svcName != "" {
-					return tea.Batch(m.startOp(fmt.Sprintf("Stopping service '%s'", svcName)), m.dockerService.ComposeServiceStopCmd(st.Name, st.ConfigPath, svcName)), true
+					return m.startOp(opLifecycle, fmt.Sprintf("Stopping service '%s'", svcName), m.dockerService.ComposeServiceStopCmd(st.Name, st.ConfigPath, svcName)), true
 				}
 			}
 			if m.composeTab == domain.ComposeTabContainers && m.composeContainerSelIdx >= 0 && m.composeContainerSelIdx < len(st.Containers) {
 				c := st.Containers[m.composeContainerSelIdx]
-				return tea.Batch(m.startOp(fmt.Sprintf("Stopping container '%s'", c.Name)), m.dockerService.StopContainerCmd(c.ID)), true
+				return m.startOp(opLifecycle, fmt.Sprintf("Stopping container '%s'", c.Name), m.dockerService.StopContainerCmd(c.ID)), true
 			}
 		case "u":
 			// Start selected service or container
 			if m.composeTab == domain.ComposeTabServices {
 				if svcName := selectedSvcName(); svcName != "" {
-					return tea.Batch(m.startOp(fmt.Sprintf("Starting service '%s'", svcName)), m.dockerService.ComposeServiceStartCmd(st.Name, st.ConfigPath, svcName)), true
+					return m.startOp(opLifecycle, fmt.Sprintf("Starting service '%s'", svcName), m.dockerService.ComposeServiceStartCmd(st.Name, st.ConfigPath, svcName)), true
 				}
 			}
 			if m.composeTab == domain.ComposeTabContainers && m.composeContainerSelIdx >= 0 && m.composeContainerSelIdx < len(st.Containers) {
 				c := st.Containers[m.composeContainerSelIdx]
-				return tea.Batch(m.startOp(fmt.Sprintf("Starting container '%s'", c.Name)), m.dockerService.StartContainerCmd(c.ID)), true
+				return m.startOp(opLifecycle, fmt.Sprintf("Starting container '%s'", c.Name), m.dockerService.StartContainerCmd(c.ID)), true
 			}
 		case "r":
 			// Restart selected service or container
 			if m.composeTab == domain.ComposeTabServices {
 				if svcName := selectedSvcName(); svcName != "" {
-					return tea.Batch(m.startOp(fmt.Sprintf("Restarting service '%s'", svcName)), m.dockerService.ComposeServiceRestartCmd(st.Name, st.ConfigPath, svcName)), true
+					return m.startOp(opLifecycle, fmt.Sprintf("Restarting service '%s'", svcName), m.dockerService.ComposeServiceRestartCmd(st.Name, st.ConfigPath, svcName)), true
 				}
 			}
 			if m.composeTab == domain.ComposeTabContainers && m.composeContainerSelIdx >= 0 && m.composeContainerSelIdx < len(st.Containers) {
 				c := st.Containers[m.composeContainerSelIdx]
-				return tea.Batch(m.startOp(fmt.Sprintf("Restarting container '%s'", c.Name)), m.dockerService.RestartContainerCmd(c.ID)), true
+				return m.startOp(opLifecycle, fmt.Sprintf("Restarting container '%s'", c.Name), m.dockerService.RestartContainerCmd(c.ID)), true
 			}
 		case "R":
 			// Force-rebuild selected service / container's service
@@ -91,18 +96,20 @@ func (m *Model) composeKeys(key string) (tea.Cmd, bool) {
 				if m.composeTab == domain.ComposeTabContainers && m.composeContainerSelIdx >= 0 && m.composeContainerSelIdx < len(st.Containers) {
 					label = st.Containers[m.composeContainerSelIdx].Name
 				}
-				return tea.Batch(m.startOp(fmt.Sprintf("Rebuilding '%s' (service '%s')", label, svcName)), m.dockerService.ComposeServiceRebuildCmd(st.Name, st.ConfigPath, svcName)), true
+				return m.startTask(opLifecycle, fmt.Sprintf("Rebuilding '%s' (service '%s')", label, svcName), func(ctx context.Context) tea.Cmd {
+					return m.dockerService.ComposeServiceRebuildCmd(ctx, st.Name, st.ConfigPath, svcName)
+				}), true
 			}
 		case "s":
 			// Stop on Services/Containers (mirrors common TUI shortcut); Scale stays on other tabs.
 			if m.composeTab == domain.ComposeTabServices {
 				if svcName := selectedSvcName(); svcName != "" {
-					return tea.Batch(m.startOp(fmt.Sprintf("Stopping service '%s'", svcName)), m.dockerService.ComposeServiceStopCmd(st.Name, st.ConfigPath, svcName)), true
+					return m.startOp(opLifecycle, fmt.Sprintf("Stopping service '%s'", svcName), m.dockerService.ComposeServiceStopCmd(st.Name, st.ConfigPath, svcName)), true
 				}
 			}
 			if m.composeTab == domain.ComposeTabContainers && m.composeContainerSelIdx >= 0 && m.composeContainerSelIdx < len(st.Containers) {
 				c := st.Containers[m.composeContainerSelIdx]
-				return tea.Batch(m.startOp(fmt.Sprintf("Stopping container '%s'", c.Name)), m.dockerService.StopContainerCmd(c.ID)), true
+				return m.startOp(opLifecycle, fmt.Sprintf("Stopping container '%s'", c.Name), m.dockerService.StopContainerCmd(c.ID)), true
 			}
 		}
 	}
@@ -167,7 +174,10 @@ func (m *Model) composeKeys(key string) (tea.Cmd, bool) {
 			"Old containers are replaced by ones based on the new images.",
 			"Named volumes and their data.")
 	case "W":
-		return confirm("Compose Watch", "Start `compose watch` and capture its first output.",
+		if op := m.watchOf(st.Name); op != nil {
+			return m.cancelOp(op), true
+		}
+		return confirm("Compose Watch", "Run `compose watch` until you stop it with W. It starts the services first.",
 			domain.ActionComposeWatch, domain.RiskSafe,
 			"Nothing — watch only rebuilds/syncs on file changes.",
 			"Everything.")
@@ -232,24 +242,22 @@ func (m *Model) containerKeys(key string) (tea.Cmd, bool) {
 		m.activeModal = domain.ModalCommitContainer
 		return nil, true
 	case "y":
-		return tea.Batch(
-			m.startOp("Cloning container "+c.Name),
+		return m.startOp(opLifecycle, "Cloning container "+c.Name,
 			m.dockerService.ContainerCloneCmd(c.ID),
 		), true
 	case "T":
 		// Connectivity test using this container as the probe source; the
 		// network is taken from the container's first attachment.
-		return tea.Batch(
-			m.startOp("Testing connectivity from "+c.Name),
+		return m.startOp(opPlain, "Testing connectivity from "+c.Name,
 			m.dockerService.NetworkConnectivityCmd(m.primaryNetworkFor(c), c.Name),
 		), true
 	case "D":
 		// View Dockerfile of container's image
-		m.pendingViewOp = "dockerfile"
-		return tea.Batch(
-			m.startOp("Fetching Dockerfile for "+c.Name),
-			m.dockerService.GetContainerDockerfileCmd(c.ID),
-		), true
+		return m.submitOp(&operation{
+			label: "Fetching Dockerfile for " + c.Name,
+			steps: []tea.Cmd{m.dockerService.GetContainerDockerfileCmd(c.ID)},
+			view:  "Dockerfile",
+		}), true
 	}
 	return nil, false
 }
@@ -368,11 +376,11 @@ func (m *Model) imageKeys(key string) (tea.Cmd, bool) {
 		// The old unconditional tab-switch made the Dockerfile viewer
 		// unreachable from the keyboard.
 		if (m.imageTab == domain.ImageTabDetails || m.imageTab == domain.ImageTabHistory) && img != nil {
-			m.pendingViewOp = "dockerfile"
-			return tea.Batch(
-				m.startOp("Fetching Dockerfile for "+img.Tag),
-				m.dockerService.GetImageDockerfileCmd(img.ID),
-			), true
+			return m.submitOp(&operation{
+				label: "Fetching Dockerfile for " + img.Tag,
+				steps: []tea.Cmd{m.dockerService.GetImageDockerfileCmd(img.ID)},
+				view:  "Dockerfile",
+			}), true
 		}
 		if m.imageTab != domain.ImageTabDetails {
 			m.imageTab = domain.ImageTabDetails
@@ -408,10 +416,9 @@ func (m *Model) imageKeys(key string) (tea.Cmd, bool) {
 	case "v":
 		// Dedicated vulnerability scan (Enter is reserved for Run). Runs
 		// trivy/grype when one of them is installed.
-		return tea.Batch(
-			m.startOp("Scanning "+img.Tag+" for vulnerabilities"),
-			m.dockerService.RunVulnScanCmd(img.Tag),
-		), true
+		return m.startTask(opPlain, "Scanning "+img.Tag+" for vulnerabilities", func(ctx context.Context) tea.Cmd {
+			return m.dockerService.RunVulnScanCmd(ctx, img.Tag)
+		}), true
 	}
 	// (The "D" key is fully handled by the earlier tab-switch case, which
 	// doubles as the Dockerfile viewer on Details/History.)
@@ -424,8 +431,7 @@ func (m *Model) networkKeys(key string) (tea.Cmd, bool) {
 	}
 	net := m.networks[m.selectedIdx]
 	// The source container is auto-selected from the network's members.
-	return tea.Batch(
-		m.startOp("Testing connectivity on "+net.Name),
+	return m.startOp(opPlain, "Testing connectivity on "+net.Name,
 		m.dockerService.NetworkConnectivityCmd(net.Name, ""),
 	), true
 }
@@ -472,10 +478,9 @@ func (m *Model) volumeKeys(key string) (tea.Cmd, bool) {
 		return nil, true
 	case "X":
 		path := filepath.Join(userHomeDir(), vol.Name+"-export.tar.gz")
-		return tea.Batch(
-			m.startOp("Exporting volume "+vol.Name),
-			m.dockerService.VolumeExportCmd(vol.Name, path),
-		), true
+		return m.startTask(opLifecycle, "Exporting volume "+vol.Name, func(ctx context.Context) tea.Cmd {
+			return m.dockerService.VolumeExportCmd(ctx, vol.Name, path)
+		}), true
 	}
 	return nil, false
 }

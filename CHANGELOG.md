@@ -6,6 +6,49 @@ refactors live in commit history.
 
 ## [Unreleased]
 
+### Added
+- **Task queue**: Tasks that conflict now run one after another. For example, a volume cleanup waits until the build cache cleanup ends. Before, the daemon could reject the second cleanup. The footer shows the current task and the number of other tasks.
+- **Stop a task**: `Ctrl+X` shows all tasks, and `x` stops the selected one. Tasks that could lose data, such as a volume restore, cannot stop midway.
+- **Quit**: Dockerman asks before it quits while tasks run or wait. It then stops the running commands.
+
+### Changed
+- **File editor**: Tabs show as `⇥` and stay tabs in the saved file. The `Tab` key types one. The editor refuses a file that it cannot keep exact: larger than 1 MiB, binary, too many lines, or mixed line endings.
+- **Disk Cleanup**: The volumes scope now also deletes named volumes that no container uses. Before, Docker 23 and later deleted only anonymous volumes. The scope is off by default.
+- **Disk Cleanup**: Dockerman asks before a cleanup that deletes volumes, also with Compose down.
+- **Remove Stopped**: Paused and restarting containers stay. Before, this action deleted them.
+- **Compose watch**: It runs until you press `W` again. Before, it stopped after 20 seconds. `Ctrl+X` shows its output.
+- **Backup and export**: A failed or stopped backup, export or volume file copy keeps the earlier file and leaves no partial file.
+- **Contexts**: You can switch the Docker context only when no task runs.
+- **Time limits**: Pull, prune, build, backup and copy can take up to 30 minutes.
+- **Go**: Builds use Go 1.27.5, which contains security fixes.
+
+### Fixed
+- Toast notifications now close automatically. Before, a toast stayed on the screen until you clicked it.
+- The progress indicator stays on until every task ends. Before, the first result turned it off, and results of other tasks counted as cleanup steps.
+- Disk Cleanup, cleanup policies, and copy or delete of many files run step by step. The last message shows how many steps failed.
+- Disk Cleanup applies the label and age filters to containers, networks and volumes where Docker supports them.
+- One slow reply from the daemon no longer replaces the screen with an error that only a restart removes.
+- Recreate keeps the old container until the new one starts, and restores it after a failure. It also keeps anonymous volumes.
+- Update All Images, image update, Restart All and orphan volume cleanup report failures. Before, some failures showed as success.
+- Rename, delete and kill inside a container report failures.
+- The editor no longer cuts a file at 1 MiB on save, writes an empty file after a read error, or changes line endings. A save goes to the container where you opened the file, and keeps its owner and permissions.
+- File lists show exact names, also with double spaces or ` -> ` in them.
+- The editor closes with a message when a container file cannot be read, and never shows the content of a file that you opened before.
+- The environment editor saves under the name of the container where you opened it, also if the selection moves.
+- When you quit, CPU and memory limits are reset on the Docker context where you set them.
+- Compose watch reports an error if it cannot start.
+- A volume that you cannot read shows the size `n/a`, not `0 B`.
+- Compose logs show an error if the command fails without output.
+- The Dockerfile view no longer opens with the result of another task.
+- The save dialog writes to the directory that you enter. Before, a relative file name gave a wrong path. Dockerfile and Compose views now save their own text, not container logs.
+- After a context switch, `docker` commands, Events and container logs use the new context.
+- CPU and memory limits that are too large, or not a number, now give an error on every platform.
+
+### Security
+- A download from a container cannot write outside the destination directory through symbolic links or `../` paths.
+- Text from containers cannot send control sequences to your terminal, for example to change the clipboard. Colors still work.
+- Updated `go.opentelemetry.io/otel` to 1.47.0.
+
 ### Removed
 - The Windows option in `build.sh` and the Windows instructions. Dockerman supports Linux and macOS; the Windows build did not compile.
 

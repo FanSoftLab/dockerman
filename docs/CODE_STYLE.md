@@ -13,12 +13,14 @@ gofumpt -w .
 ## Linting
 
 ```bash
-# Install golangci-lint
-go install github.com/golangci/golangci-lint/cmd/golangci-lint@latest
+# Install golangci-lint v2
+go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@latest
 
 # Run linter
 golangci-lint run
 ```
+
+`.golangci.yml` enables only linters that find bugs. To ignore a finding, add `//nolint:<linter> // <reason>`.
 
 ## Key Style Guidelines
 

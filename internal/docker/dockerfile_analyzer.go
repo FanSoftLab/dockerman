@@ -81,12 +81,11 @@ func AnalyzeDockerfile(content string) []DockerfileWarning {
 	hasFrom := false
 	hasUser := false
 	runCount := 0
-	fromTag := ""
 	for _, in := range insts {
 		switch in.Command {
 		case "FROM":
 			hasFrom = true
-			fromTag = parseFromTag(in.Args)
+			fromTag := parseFromTag(in.Args)
 			if fromTag == "latest" {
 				warnings = append(warnings, DockerfileWarning{
 					Line: in.LineNo, Severity: "warn",

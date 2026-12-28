@@ -276,6 +276,9 @@ const (
 	saveKindLogs   = ""
 	saveKindEnv    = "env"
 	saveKindReport = "report"
+
+	saveKindDockerfile = "dockerfile"
+	saveKindCompose    = "compose"
 )
 
 func sanitizeImageRepo(name string) string {

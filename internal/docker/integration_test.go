@@ -43,7 +43,7 @@ func TestDockerService_ContainerLifecycle(t *testing.T) {
 	} else {
 		// Consume the reader to wait for pull to complete
 		_, _ = io.Copy(io.Discard, reader)
-		reader.Close()
+		_ = reader.Close()
 	}
 
 	// Create container
@@ -132,7 +132,7 @@ func TestDockerService_ImageOperations(t *testing.T) {
 	reader, err := cli.cli.ImagePull(ctx, testImage, ImagePullOptions{})
 	require.NoError(t, err)
 	_, _ = io.Copy(io.Discard, reader)
-	reader.Close()
+	_ = reader.Close()
 
 	// List images
 	images, err := cli.cli.ImageList(ctx, ImageListOptions{All: true})
@@ -215,7 +215,7 @@ func TestDockerService_VolumeBackupRestore(t *testing.T) {
 
 	// Backup volume
 	backupPath := filepath.Join(os.TempDir(), volumeName+".tar.gz")
-	msg := cli.VolumeBackupCmd(volumeName, backupPath)()
+	msg := cli.VolumeBackupCmd(context.Background(), volumeName, backupPath)()
 	backupResult, ok := msg.(VolumeBackupMsg)
 	require.True(t, ok)
 	require.NoError(t, backupResult.Err)
@@ -288,7 +288,7 @@ services:
 	ctx := context.Background()
 
 	// Compose up
-	msg := cli.ComposeUpCmd(projectName, composePath)()
+	msg := cli.ComposeUpCmd(context.Background(), projectName, composePath)()
 	result, ok := msg.(ActionResultMsg)
 	require.True(t, ok, "expected ActionResultMsg")
 	require.NoError(t, result.Err, "compose up failed: %v", result.Err)
@@ -359,13 +359,13 @@ services:
 	ctx := context.Background()
 
 	// Compose build
-	msg := cli.ComposeBuildCmd(projectName, composePath)()
+	msg := cli.ComposeBuildCmd(context.Background(), projectName, composePath)()
 	result, ok := msg.(ActionResultMsg)
 	require.True(t, ok)
 	require.NoError(t, result.Err)
 
 	// Compose up
-	msg = cli.ComposeUpCmd(projectName, composePath)()
+	msg = cli.ComposeUpCmd(context.Background(), projectName, composePath)()
 	result, ok = msg.(ActionResultMsg)
 	require.True(t, ok)
 	require.NoError(t, result.Err)
@@ -436,7 +436,7 @@ services:
 	}
 
 	// Test service rebuild
-	msg = cli.ComposeServiceRebuildCmd(projectName, composePath, "app")()
+	msg = cli.ComposeServiceRebuildCmd(context.Background(), projectName, composePath, "app")()
 	result, ok = msg.(ActionResultMsg)
 	require.True(t, ok)
 	require.NoError(t, result.Err)
@@ -489,7 +489,7 @@ volumes:
 	ctx := context.Background()
 
 	// Compose up
-	msg := cli.ComposeUpCmd(projectName, composePath)()
+	msg := cli.ComposeUpCmd(context.Background(), projectName, composePath)()
 	result, ok := msg.(ActionResultMsg)
 	require.True(t, ok)
 	require.NoError(t, result.Err)
@@ -525,7 +525,7 @@ volumes:
 
 	// Backup volume
 	backupPath := filepath.Join(os.TempDir(), volumeName+"-backup.tar.gz")
-	msg = cli.VolumeBackupCmd(volumeName, backupPath)()
+	msg = cli.VolumeBackupCmd(context.Background(), volumeName, backupPath)()
 	backupResult, ok := msg.(VolumeBackupMsg)
 	require.True(t, ok)
 	require.NoError(t, backupResult.Err)

@@ -32,11 +32,13 @@ func main() {
 
 	if _, err := p.Run(); err != nil {
 		fmt.Printf("Error running dockerman application: %v\n", err)
+		model.StopTasks()
 		model.SavePrefs()
 		model.ResetContainerLimits()
 		os.Exit(1)
 	}
 
+	model.StopTasks()
 	model.SavePrefs()
 	model.ResetContainerLimits()
 }

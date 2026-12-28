@@ -7,7 +7,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/docker/docker/api/types"
 	"github.com/docker/docker/api/types/container"
 	"github.com/stretchr/testify/mock"
 
@@ -44,8 +43,8 @@ func drainChunks(t *testing.T, ch <-chan LogChunkMsg, wait time.Duration) ([]str
 	}
 }
 
-func ttyJSON(tty bool) types.ContainerJSON {
-	return types.ContainerJSON{Config: &container.Config{Tty: tty}}
+func ttyJSON(tty bool) container.InspectResponse {
+	return container.InspectResponse{Config: &container.Config{Tty: tty}}
 }
 
 // A TTY container streams raw bytes; the frame demuxer must be bypassed or
@@ -121,7 +120,7 @@ func TestContainerIsTTYInspectErrorAssumesMultiplexed(t *testing.T) {
 	if err != nil {
 		t.Fatalf("service construction failed: %v", err)
 	}
-	mc.On("ContainerInspect", mock.Anything, "gone").Return(types.ContainerJSON{}, context.DeadlineExceeded).Once()
+	mc.On("ContainerInspect", mock.Anything, "gone").Return(container.InspectResponse{}, context.DeadlineExceeded).Once()
 	if d.containerIsTTY(context.Background(), "gone") {
 		t.Error("inspect failure must default to non-TTY")
 	}

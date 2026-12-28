@@ -128,7 +128,7 @@ func (m *ModalView) renderDiffSideBySide(rows []docker.DiffLine, termWidth int) 
 		case docker.DiffDelete:
 			marker, style = "-", m.styles.StatusStopped
 		}
-		left, right := "", ""
+		var left, right string
 		if l.LeftNum > 0 {
 			left = fmt.Sprintf("%4d %s", l.LeftNum, pad(truncateString(l.Left, col), col))
 		} else {

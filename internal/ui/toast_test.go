@@ -4,6 +4,7 @@ import (
 	"testing"
 	"time"
 
+	"dockerman/internal/docker"
 	"dockerman/internal/domain"
 )
 
@@ -94,5 +95,25 @@ func TestToastLevelString(t *testing.T) {
 		if lvl.String() != want {
 			t.Fatalf("ToastLevel(%d).String() = %q, want %q", lvl, lvl.String(), want)
 		}
+	}
+}
+
+// The tick must survive an empty queue, or toasts raised later never expire.
+func TestToastTickSurvivesEmptyQueue(t *testing.T) {
+	m := newTestModel()
+	m.dockerService = &docker.DockerService{}
+	_, cmd := m.Update(toastTickMsg(time.Now()))
+	if cmd == nil {
+		t.Fatal("toast tick stopped on an empty queue")
+	}
+	msg, ok := cmd().(toastTickMsg)
+	if !ok {
+		t.Fatal("toast tick did not schedule another toastTickMsg")
+	}
+
+	m.notify(domain.ToastInfo, "late")
+	m.Update(toastTickMsg(time.Time(msg).Add(toastDefaultTTL + time.Second)))
+	if len(m.queue) != 0 {
+		t.Fatalf("expired toast still visible: %v", m.queue)
 	}
 }

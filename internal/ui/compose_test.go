@@ -4,9 +4,9 @@ import (
 	"strings"
 	"testing"
 
-	tea "github.com/charmbracelet/bubbletea"
-	"dockerman/internal/domain"
 	"dockerman/internal/docker"
+	"dockerman/internal/domain"
+	tea "github.com/charmbracelet/bubbletea"
 )
 
 // TestComposeSectionKeys tests the compose section key bindings
@@ -15,9 +15,9 @@ func TestComposeSectionKeys(t *testing.T) {
 	m.currentSection = domain.SectionCompose
 	m.compose = []domain.ComposeStackItem{
 		{
-			Name:            "stack1", 
-			TotalContainers: 3, 
-			RunningCount: 3, 
+			Name:            "stack1",
+			TotalContainers: 3,
+			RunningCount:    3,
 			Health:          "healthy",
 			Services: []domain.ComposeService{
 				{Name: "web", State: "running", Ports: "80:80"},
@@ -34,43 +34,42 @@ func TestComposeSectionKeys(t *testing.T) {
 	m.composeTab = domain.ComposeTabServices
 
 	// Test composeKeys function exists and handles keys
-	cmd, handled := m.composeKeys("t") // stop service
+	_, handled := m.composeKeys("t") // stop service
 	if !handled {
 		t.Errorf("[t] should be handled, got handled=%v", handled)
 	}
-	cmd, handled = m.composeKeys("u") // start service
+	_, handled = m.composeKeys("u") // start service
 	if !handled {
 		t.Errorf("[u] should be handled, got handled=%v", handled)
 	}
-	cmd, handled = m.composeKeys("r") // restart service
+	_, handled = m.composeKeys("r") // restart service
 	if !handled {
 		t.Errorf("[r] should be handled, got handled=%v", handled)
 	}
-	cmd, handled = m.composeKeys("R") // rebuild service
+	_, handled = m.composeKeys("R") // rebuild service
 	if !handled {
 		t.Errorf("[R] should be handled, got handled=%v", handled)
 	}
-	cmd, handled = m.composeKeys("b") // build service
+	_, handled = m.composeKeys("b") // build service
 	if !handled {
 		t.Errorf("[b] should be handled, got handled=%v", handled)
 	}
-	cmd, handled = m.composeKeys("B") // rebuild service
+	_, handled = m.composeKeys("B") // rebuild service
 	if !handled {
 		t.Errorf("[B] should be handled, got handled=%v", handled)
 	}
-	cmd, handled = m.composeKeys("s") // stop service
+	_, handled = m.composeKeys("s") // stop service
 	if !handled {
 		t.Errorf("[s] should be handled, got handled=%v", handled)
 	}
-	cmd, handled = m.composeKeys("C") // config view
+	_, handled = m.composeKeys("C") // config view
 	if !handled {
 		t.Errorf("[C] should be handled, got handled=%v", handled)
 	}
-	cmd, handled = m.composeKeys("i") // config view
+	_, handled = m.composeKeys("i") // config view
 	if !handled {
 		t.Errorf("[i] should be handled, got handled=%v", handled)
 	}
-	_ = cmd
 }
 
 // TestComposeListMove tests the compose sub-list navigation
@@ -187,7 +186,7 @@ func TestComposeKeyBindings(t *testing.T) {
 // TestComposeHasSubList tests composeHasSubList function
 func TestComposeHasSubList(t *testing.T) {
 	m := newTestModel()
-	
+
 	// Empty compose
 	m.currentSection = domain.SectionCompose
 	m.compose = nil
@@ -245,13 +244,4 @@ func TestComposeHealthDetail(t *testing.T) {
 	if docker.ComposeHealth(stack) != "no containers" {
 		t.Errorf("docker.ComposeHealth(nil) = %q, want no containers", docker.ComposeHealth(stack))
 	}
-}
-
-func containsString(s, substr string) bool {
-	for i := 0; i <= len(s)-len(substr); i++ {
-		if s[i:i+len(substr)] == substr {
-			return true
-		}
-	}
-	return false
 }

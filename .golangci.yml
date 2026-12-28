@@ -1,176 +1,50 @@
+version: "2"
+
 run:
-  go: "1.26"
-  modules-download-mode: readonly
-  timeout: 5m
-  issues-exit-code: 1
-  tests: true
   build-tags:
     - integration
+  modules-download-mode: readonly
+  timeout: 5m
 
+# Only linters that find bugs. Style rules live in docs/CODE_STYLE.md.
 linters:
+  default: none
   enable:
-    - errcheck
-    - gosimple
-    - govet
-    - ineffassign
-    - staticcheck
-    - typecheck
-    - unused
-    - asciicheck
-    - bidichk
     - bodyclose
     - copyloopvar
-    - decorder
-    - dogsled
-    - dupl
     - durationcheck
+    - errcheck
     - errorlint
-    - exhaustruct
     - fatcontext
-    - gochecknoglobals
-    - gochecknoinits
-    - goconst
-    - gocritic
-    - gocyclo
-    - gofmt
-    - goimports
-    - gomnd
-    - goprintffuncname
     - gosec
-    - gosmopolitan
-    - grouper
-    - importas
-    - interfacer
+    - govet
+    - ineffassign
     - makezero
-    - misspell
-    - nakedret
-    - nestif
     - nilerr
-    - nilnil
-    - noctx
-    - nolintlint
-    - paralleltest
-    - prealloc
-    - predeclared
-    - promlinter
-    - protogetter
-    - reassign
-    - recvcheck
-    - rowserrcheck
-    - sqlclosecheck
-    - stdversion
-    - stringintconv
-    - stylecheck
-    - tenv
-    - testifylint
-    - testpackage
-    - thelper
-    - tparallel
+    - staticcheck
     - unconvert
-    - unparam
-    - usestdlibvars
+    - unused
     - wastedassign
-    - whitespace
-    - zerologlint
-
-  disable:
-    - wsl
-    - depguard
-    - funlen
-    - gocognit
-    - lll
-    - mnd
-    - nlreturn
-
   settings:
-    errcheck:
-      check-type-assertions: true
-      check-blank: true
-    gocritic:
-      enabled-tags:
-        - diagnostic
-        - experimental
-        - opinionated
-        - performance
-        - style
-      disabled-checks:
-        - dupImport
-        - ifElseChain
-        - rangeValCopy
-        - rangeValAddress
-        - whyNoLint
-        - wrapperFunc
-    gocyclo:
-      min-complexity: 20
-    goconst:
-      min-len: 3
-      min-occurrences: 3
-    gomnd:
-      checks: argument,case,condition,operation,return,assign
-      ignored-numbers: "0,1,2,10,100,1000"
+    staticcheck:
+      checks:
+        - "SA*"
+        - "S1*"
     gosec:
       excludes:
-        - G104
-        - G115
-    misspell:
-      locale: US
-    nakedret:
-      max-func-lines: 30
-    nestif:
-      min-complexity: 5
-    nolintlint:
-      allow-leading-space: true
-      allow-unused: false
-      require-explanation: true
-      require-specific: true
-    prealloc:
-      simple: true
-      range-loops: true
-    stylecheck:
-      checks:
-        - all
-      dot-import-whitelist: []
-      initialisms: [API, CLI, CPU, DNS, Docker, HTTP, HTTPS, ID, IP, JSON, TUI, UI, URL, YAML]
-    testifylint:
-      enable:
-        - require-error
-        - error-is
-        - assert-nil
-    unparam:
-      check-exported: false
-    whitespace:
-      multi-if: true
-      multi-func: true
+        - G104 # errcheck covers unhandled errors
+        - G115 # sizes and counters from the Engine API fit in int64
+        - G204 # running docker and podman with an argument list is the purpose
+        - G304 # opening files that the user selects is the purpose
+        - G122 # uploads walk directories of the same user
+        - G301 # new directories are not secret; secret files get mode 0600
+  exclusions:
+    rules:
+      # Tests use fixed paths, stub scripts and loose file modes.
+      - path: _test\.go
+        linters:
+          - gosec
 
 issues:
-  exclude-rules:
-    - path: _test\.go
-      linters:
-        - gochecknoglobals
-        - gochecknoinits
-        - funlen
-        - gocognit
-        - lll
-    - path: internal/testutil/
-      linters:
-        - gochecknoglobals
-        - gochecknoinits
-    - linters:
-        - gosec
-      text: "G104"
-    - linters:
-        - errcheck
-      text: "Error return value of .* is not checked"
-    - linters:
-        - govet
-      text: "shadowed variable"
-
   max-issues-per-linter: 0
   max-same-issues: 0
-
-output:
-  format: colored-line-number
-  print-issued-lines: true
-  print-linter-name: true
-  uniq-by-line: true
-  sort-results: true

@@ -184,7 +184,7 @@ func (d *DockerService) FetchAllContainersLogsCmd(f domain.LogFilterState) tea.C
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
 
-		containers, err := d.cli.ContainerList(ctx, container.ListOptions{})
+		containers, err := d.api().ContainerList(ctx, container.ListOptions{})
 		if err != nil {
 			return AllContainerLogsMsg{Err: fmt.Errorf("failed to list containers for logs: %w", err)}
 		}
@@ -200,7 +200,7 @@ func (d *DockerService) FetchAllContainersLogsCmd(f domain.LogFilterState) tea.C
 			if len(c.Names) > 0 {
 				name = strings.TrimPrefix(c.Names[0], "/")
 			}
-			reader, rerr := d.cli.ContainerLogs(ctx, c.ID, opts)
+			reader, rerr := d.api().ContainerLogs(ctx, c.ID, opts)
 			if rerr != nil {
 				all = append(all, fmt.Sprintf("[%s] <logs unavailable: %v>", name, rerr))
 				continue

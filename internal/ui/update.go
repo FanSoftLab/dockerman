@@ -4,6 +4,7 @@
 package ui
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -135,7 +136,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		// These runs have no confirm, so a policy needs both flags.
 		for _, p := range m.cleanupPolicies {
 			if p.RunsOnSchedule() {
-				cmds = append(cmds, m.runCleanupPolicyCmd(p.ID)...)
+				cmds = append(cmds, m.runCleanupPolicyCmd(p.ID))
 			}
 		}
 
@@ -201,13 +202,17 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			cmds = append(cmds, cmd)
 		}
 
+	case editorFileMsg:
+		m.loadEditor(msg)
+
+	case opResultMsg:
+		return m, tea.Batch(m.handleOpResult(msg)...)
+
 	case toastTickMsg:
-		// Drop expired toasts. Re-schedule the next prune tick whenever any
-		// toast remains so the queue keeps draining after the TTL elapses.
+		// Always re-schedule, even with an empty queue: notify() returns no
+		// command, so a stopped tick would leave later toasts up forever.
 		m.pruneExpiredToasts(time.Time(msg))
-		if len(m.queue) > 0 {
-			cmds = append(cmds, m.everyToastTick())
-		}
+		cmds = append(cmds, m.everyToastTick())
 
 	case docker.ContainerEnvLoadedMsg,
 		docker.ContainersLoadedMsg,
@@ -301,6 +306,10 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			if m.activeModal == domain.ModalNone {
 				m.togglePalette()
 			}
+			return m, nil
+		}
+		if msg.String() == "ctrl+x" && m.activeModal == domain.ModalNone {
+			m.openTasks()
 			return m, nil
 		}
 		if msg.String() == "?" {
@@ -576,7 +585,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				// Warn when the split cannot render usefully: the workspace
 				// reverts to the plain list (see splitDetailActive) rather
 				// than clipping every column.
-				if m.splitDetail == false && m.termWidth-(m.termWidth/3)-2 < splitMinWorkspaceWidth {
+				if !m.splitDetail && m.termWidth-(m.termWidth/3)-2 < splitMinWorkspaceWidth {
 					m.notifyWarn(fmt.Sprintf("Workspace too narrow for split: need %d columns. Resize terminal and press z again.", splitMinWorkspaceWidth))
 					return m, nil
 				}
@@ -601,7 +610,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 
 		case "q", "ctrl+c":
-			return m, tea.Quit
+			return m, m.requestQuit()
 
 		case "esc":
 			// Nothing else used Esc: step back from the workspace to the
@@ -1214,8 +1223,9 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		case "u":
 			if m.currentSection == domain.SectionCompose && len(m.compose) > m.selectedIdx {
 				st := m.compose[m.selectedIdx]
-				cmds = append(cmds, m.startOp(fmt.Sprintf("Starting compose stack '%s'", st.Name)))
-				cmds = append(cmds, m.dockerService.ComposeUpCmd(st.Name, st.ConfigPath))
+				cmds = append(cmds, m.startTask(opLifecycle, fmt.Sprintf("Starting compose stack '%s'", st.Name), func(ctx context.Context) tea.Cmd {
+					return m.dockerService.ComposeUpCmd(ctx, st.Name, st.ConfigPath)
+				}))
 			}
 
 		case "v":
@@ -1460,12 +1470,10 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 						if !isTextFile(f.Name) {
 							m.statusNotification = "Editing not supported for binary file: " + f.Name
 						} else {
-							m.editFileForm = domain.EditFileForm{
+							cmds = append(cmds, m.openEditor(domain.EditFileForm{
 								FilePath:    filepath.Join(m.localPath, f.Name),
 								IsContainer: false,
-							}
-							m.activeModal = domain.ModalEditFile
-							cmds = append(cmds, m.dockerService.ReadFileContentCmd(m.editFileForm.FilePath, false, ""))
+							}))
 						}
 					}
 				} else if m.currentFocus == domain.FocusFilePaneContainer && len(m.containerFiles) > m.selectedContIdx && len(m.containers) > m.selectedIdx {
@@ -1475,12 +1483,11 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 							m.statusNotification = "Viewing/editing not supported for binary file: " + f.Name
 						} else {
 							c := m.containers[m.selectedIdx]
-							m.editFileForm = domain.EditFileForm{
+							cmds = append(cmds, m.openEditor(domain.EditFileForm{
 								FilePath:    filepath.Join(m.containerPath, f.Name),
 								IsContainer: true,
-							}
-							m.activeModal = domain.ModalEditFile
-							cmds = append(cmds, m.dockerService.ReadFileContentCmd(m.editFileForm.FilePath, true, c.ID))
+								ContainerID: c.ID,
+							}))
 						}
 					}
 				}
@@ -1538,8 +1545,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.activeModal = domain.ModalSaveLog
 			} else if m.currentSection == domain.SectionContainers && len(m.containers) > m.selectedIdx {
 				c := m.containers[m.selectedIdx]
-				cmds = append(cmds, m.startOp(fmt.Sprintf("Starting container '%s'", c.Name)))
-				cmds = append(cmds, m.dockerService.StartContainerCmd(c.ID))
+				cmds = append(cmds, m.startOp(opLifecycle, fmt.Sprintf("Starting container '%s'", c.Name), m.dockerService.StartContainerCmd(c.ID)))
 			} else if m.currentSection == domain.SectionCompose && len(m.compose) > m.selectedIdx {
 				st := m.compose[m.selectedIdx]
 				m.scaleComposeForm = domain.ScaleComposeForm{
@@ -1553,40 +1559,38 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				img := m.images[m.selectedIdx]
 				safe := strings.NewReplacer("/", "_", ":", "_", " ", "_").Replace(img.Tag)
 				fileName := normalizeUserPath(filepath.Join(".", safe+".tar"))
-				cmds = append(cmds, m.startOp(fmt.Sprintf("Saving image '%s' to %s", img.Tag, fileName)))
-				cmds = append(cmds, m.dockerService.SaveImageCmd(img.ID, fileName))
+				cmds = append(cmds, m.startTask(opPlain, fmt.Sprintf("Saving image '%s' to %s", img.Tag, fileName), func(ctx context.Context) tea.Cmd {
+					return m.dockerService.SaveImageCmd(ctx, img.ID, fileName)
+				}))
 			}
 
 		case "t":
 			if m.currentSection == domain.SectionContainers && len(m.containers) > m.selectedIdx {
 				c := m.containers[m.selectedIdx]
-				cmds = append(cmds, m.startOp(fmt.Sprintf("Stopping container '%s'", c.Name)))
-				cmds = append(cmds, m.dockerService.StopContainerCmd(c.ID))
+				cmds = append(cmds, m.startOp(opLifecycle, fmt.Sprintf("Stopping container '%s'", c.Name), m.dockerService.StopContainerCmd(c.ID)))
 			} else if m.currentSection == domain.SectionCompose && m.composeTab == domain.ComposeTabContainers {
 				st := m.selectedCompose()
 				if st != nil && m.composeContainerSelIdx >= 0 && m.composeContainerSelIdx < len(st.Containers) {
 					c := st.Containers[m.composeContainerSelIdx]
-					cmds = append(cmds, m.startOp(fmt.Sprintf("Stopping container '%s'", c.Name)))
-					cmds = append(cmds, m.dockerService.StopContainerCmd(c.ID))
+					cmds = append(cmds, m.startOp(opLifecycle, fmt.Sprintf("Stopping container '%s'", c.Name), m.dockerService.StopContainerCmd(c.ID)))
 				}
 			}
 
 		case "R":
 			if m.currentSection == domain.SectionContainers && len(m.containers) > m.selectedIdx {
 				c := m.containers[m.selectedIdx]
-				cmds = append(cmds, m.startOp(fmt.Sprintf("Restarting container '%s'", c.Name)))
-				cmds = append(cmds, m.dockerService.RestartContainerCmd(c.ID))
+				cmds = append(cmds, m.startOp(opLifecycle, fmt.Sprintf("Restarting container '%s'", c.Name), m.dockerService.RestartContainerCmd(c.ID)))
 			} else if m.currentSection == domain.SectionCompose && m.composeTab == domain.ComposeTabContainers {
 				st := m.selectedCompose()
 				if st != nil && m.composeContainerSelIdx >= 0 && m.composeContainerSelIdx < len(st.Containers) {
 					c := st.Containers[m.composeContainerSelIdx]
-					cmds = append(cmds, m.startOp(fmt.Sprintf("Restarting container '%s'", c.Name)))
-					cmds = append(cmds, m.dockerService.RestartContainerCmd(c.ID))
+					cmds = append(cmds, m.startOp(opLifecycle, fmt.Sprintf("Restarting container '%s'", c.Name), m.dockerService.RestartContainerCmd(c.ID)))
 				}
 			} else if m.currentSection == domain.SectionCompose && len(m.compose) > m.selectedIdx {
 				st := m.compose[m.selectedIdx]
-				cmds = append(cmds, m.startOp(fmt.Sprintf("Restarting compose stack '%s'", st.Name)))
-				cmds = append(cmds, m.dockerService.ComposeRestartCmd(st.Name, st.ConfigPath))
+				cmds = append(cmds, m.startTask(opLifecycle, fmt.Sprintf("Restarting compose stack '%s'", st.Name), func(ctx context.Context) tea.Cmd {
+					return m.dockerService.ComposeRestartCmd(ctx, st.Name, st.ConfigPath)
+				}))
 			}
 
 		case "p":
@@ -1660,8 +1664,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			// Reverse the sort direction of the current list.
 			if m.currentSection == domain.SectionDiagnostics {
 				// Diagnostics has no sortable list; [r] generates the report.
-				cmds = append(cmds, m.startOp("Generating diagnostic report"))
-				cmds = append(cmds, m.generateDiagnosticReportCmd())
+				cmds = append(cmds, m.startOp(opPlain, "Generating diagnostic report", m.generateDiagnosticReportCmd()))
 			} else if m.sortStateFor(m.currentSection) != nil {
 				m.toggleSortDir(m.currentSection)
 				m.clampSelection(m.getCurrentSectionListLength())

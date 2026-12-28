@@ -5,8 +5,9 @@ import "dockerman/internal/domain"
 import (
 	"context"
 	"fmt"
-	"github.com/docker/docker/api/types"
+	"github.com/docker/docker/api/types/container"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -46,9 +47,9 @@ func composeScanRoots() []string {
 // buildComposeStacks combines label-based grouping of the running containers
 // with filesystem detection of compose files, so services are listed even when
 // the whole stack is stopped.
-func (d *DockerService) buildComposeStacks(containers []types.Container) []domain.ComposeStackItem {
+func (d *DockerService) buildComposeStacks(containers []container.Summary) []domain.ComposeStackItem {
 	// Label-based grouping (running/stopped containers with compose labels).
-	byProject := map[string][]types.Container{}
+	byProject := map[string][]container.Summary{}
 	runtime := map[string]map[string]serviceRuntime{} // project -> service -> runtime
 	for _, c := range containers {
 		proj := composeProjectFromLabels(c.Labels)
@@ -160,7 +161,7 @@ func (d *DockerService) buildComposeStacks(containers []types.Container) []domai
 
 // composeContainerItems converts the raw containers of a stack into the
 // domain.ContainerItem shape the rest of the UI uses.
-func composeContainerItems(list []types.Container) []domain.ContainerItem {
+func composeContainerItems(list []container.Summary) []domain.ContainerItem {
 	items := make([]domain.ContainerItem, 0, len(list))
 	for _, c := range list {
 		name := "unnamed"
@@ -194,7 +195,7 @@ func composeContainerItems(list []types.Container) []domain.ContainerItem {
 //
 //	com.docker.compose.project.config_files  (may be comma-separated)
 //	com.docker.compose.project.working_dir    (used when config_files is relative)
-func configPathFromLabels(list []types.Container) string {
+func configPathFromLabels(list []container.Summary) string {
 	for _, c := range list {
 		cfg := composeConfigFilesLabel(c.Labels)
 		if cfg == "" {
@@ -241,7 +242,7 @@ func configPathFromLabels(list []types.Container) string {
 
 // earliestContainerCreated returns the earliest Created timestamp among the
 // given containers, formatted for display, or "" if none have a valid time.
-func earliestContainerCreated(list []types.Container) string {
+func earliestContainerCreated(list []container.Summary) string {
 	var earliest int64
 	for _, c := range list {
 		if c.Created <= 0 {
@@ -313,7 +314,7 @@ func HealthFromStatus(status string) string {
 }
 
 // formatContainerPorts renders a compact "host->container/proto" port summary.
-func FormatContainerPorts(ports []types.Port) string {
+func FormatContainerPorts(ports []container.Port) string {
 	var parts []string
 	seen := map[string]bool{}
 	for _, p := range ports {
@@ -475,8 +476,8 @@ const composeFileCacheTTL = 60 * time.Second
 
 // composeCacheEntry is one memoized detectComposeFiles result.
 type composeCacheEntry struct {
-	info    map[string]composeFileInfo
-	at      time.Time
+	info       map[string]composeFileInfo
+	at         time.Time
 	fileMtimes map[string]time.Time
 }
 
@@ -526,103 +527,108 @@ func expandHome(p string) string {
 
 func (d *DockerService) ComposeRecreateCmd(project, configPath string) tea.Cmd {
 	return func() tea.Msg {
-		ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), longOpTimeout)
 		defer cancel()
 		if out, err := runCompose(ctx, project, configPath, "down"); err != nil {
-			return ActionResultMsg{Err: fmt.Errorf("compose down: %v: %s", err, out)}
+			return ActionResultMsg{Err: fmt.Errorf("compose down: %w: %s", err, out)}
 		}
 		if out, err := runCompose(ctx, project, configPath, "up", "-d"); err != nil {
-			return ActionResultMsg{Err: fmt.Errorf("compose up: %v: %s", err, out)}
+			return ActionResultMsg{Err: fmt.Errorf("compose up: %w: %s", err, out)}
 		}
 		return ActionResultMsg{Message: fmt.Sprintf("Recreated compose stack '%s'", project)}
 	}
 }
 
-func (d *DockerService) ComposePullCmd(project, configPath string) tea.Cmd {
+func (d *DockerService) ComposePullCmd(ctx context.Context, project, configPath string) tea.Cmd {
 	return func() tea.Msg {
-		ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
+		ctx, cancel := context.WithTimeout(ctx, longOpTimeout)
 		defer cancel()
 		out, err := runCompose(ctx, project, configPath, "pull")
 		if err != nil {
-			return ActionResultMsg{Err: fmt.Errorf("compose pull: %v: %s", err, out)}
+			return ActionResultMsg{Err: fmt.Errorf("compose pull: %w: %s", err, out)}
 		}
 		return ActionResultMsg{Message: fmt.Sprintf("Pulled images for '%s'", project)}
 	}
 }
 
-func (d *DockerService) ComposeBuildCmd(project, configPath string) tea.Cmd {
+func (d *DockerService) ComposeBuildCmd(ctx context.Context, project, configPath string) tea.Cmd {
 	return func() tea.Msg {
-		ctx, cancel := context.WithTimeout(context.Background(), 180*time.Second)
+		ctx, cancel := context.WithTimeout(ctx, longOpTimeout)
 		defer cancel()
 		out, err := runCompose(ctx, project, configPath, "build")
 		if err != nil {
-			return ActionResultMsg{Err: fmt.Errorf("compose build: %v: %s", err, out)}
+			return ActionResultMsg{Err: fmt.Errorf("compose build: %w: %s", err, out)}
 		}
 		return ActionResultMsg{Message: fmt.Sprintf("Built compose stack '%s'", project)}
 	}
 }
 
-func (d *DockerService) ComposeWatchCmd(project, configPath string) tea.Cmd {
+// ComposeWatchCmd runs compose watch until ctx ends. Its output goes to tail.
+func (d *DockerService) ComposeWatchCmd(ctx context.Context, project, configPath string, tail *OutputTail) tea.Cmd {
 	return func() tea.Msg {
-		// Watch is long-running; we capture the first ~20s of output so the user
-		// gets immediate feedback. A true streaming UI is a follow-up.
-		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-		defer cancel()
-		out, _ := runCompose(ctx, project, configPath, "watch")
-		return ActionResultMsg{Message: fmt.Sprintf("compose watch started for '%s' (captured %d bytes)", project, len(out))}
+		cmd := composeCommand(ctx, project, configPath, "watch")
+		cmd.Stdout, cmd.Stderr = tail, tail
+		err := cmd.Run()
+		switch {
+		case ctx.Err() != nil:
+			return ActionResultMsg{Message: "Compose watch stopped for " + project}
+		case err != nil:
+			return ActionResultMsg{Err: fmt.Errorf("compose watch: %w: %s", err, strings.Join(tail.Lines(10), "\n"))}
+		}
+		return ActionResultMsg{Message: "Compose watch ended by itself for " + project}
 	}
 }
 
-func (d *DockerService) ComposeUpdateCmd(project, configPath string) tea.Cmd {
+func (d *DockerService) ComposeUpdateCmd(ctx context.Context, project, configPath string) tea.Cmd {
 	return func() tea.Msg {
-		ctx, cancel := context.WithTimeout(context.Background(), 150*time.Second)
+		ctx, cancel := context.WithTimeout(ctx, longOpTimeout)
 		defer cancel()
 		if out, err := runCompose(ctx, project, configPath, "pull"); err != nil {
-			return ActionResultMsg{Err: fmt.Errorf("compose pull: %v: %s", err, out)}
+			return ActionResultMsg{Err: fmt.Errorf("compose pull: %w: %s", err, out)}
 		}
 		if out, err := runCompose(ctx, project, configPath, "up", "-d"); err != nil {
-			return ActionResultMsg{Err: fmt.Errorf("compose up: %v: %s", err, out)}
+			return ActionResultMsg{Err: fmt.Errorf("compose up: %w: %s", err, out)}
 		}
 		return ActionResultMsg{Message: fmt.Sprintf("Updated compose stack '%s'", project)}
 	}
 }
 
 // ComposeServiceBuildCmd builds a specific service in a compose stack.
-func (d *DockerService) ComposeServiceBuildCmd(project, configPath, serviceName string) tea.Cmd {
+func (d *DockerService) ComposeServiceBuildCmd(ctx context.Context, project, configPath, serviceName string) tea.Cmd {
 	return func() tea.Msg {
-		ctx, cancel := context.WithTimeout(context.Background(), 180*time.Second)
+		ctx, cancel := context.WithTimeout(ctx, longOpTimeout)
 		defer cancel()
 		out, err := runCompose(ctx, project, configPath, "build", serviceName)
 		if err != nil {
-			return ActionResultMsg{Err: fmt.Errorf("compose build %s: %v: %s", serviceName, err, out)}
+			return ActionResultMsg{Err: fmt.Errorf("compose build %s: %w: %s", serviceName, err, out)}
 		}
 		return ActionResultMsg{Message: fmt.Sprintf("Built service '%s' in stack '%s'", serviceName, project)}
 	}
 }
 
 // ComposeServiceRebuildCmd rebuilds a specific service (force recreate).
-func (d *DockerService) ComposeServiceRebuildCmd(project, configPath, serviceName string) tea.Cmd {
+func (d *DockerService) ComposeServiceRebuildCmd(ctx context.Context, project, configPath, serviceName string) tea.Cmd {
 	return func() tea.Msg {
-		ctx, cancel := context.WithTimeout(context.Background(), 180*time.Second)
+		ctx, cancel := context.WithTimeout(ctx, longOpTimeout)
 		defer cancel()
 		// --build to rebuild images, --force-recreate to recreate containers, --no-deps to only affect this service
 		out, err := runCompose(ctx, project, configPath, "up", "-d", "--build", "--force-recreate", "--no-deps", serviceName)
 		if err != nil {
-			return ActionResultMsg{Err: fmt.Errorf("compose rebuild %s: %v: %s", serviceName, err, out)}
+			return ActionResultMsg{Err: fmt.Errorf("compose rebuild %s: %w: %s", serviceName, err, out)}
 		}
 		return ActionResultMsg{Message: fmt.Sprintf("Rebuilt service '%s' in stack '%s'", serviceName, project)}
 	}
 }
 
 // ComposeContainerRebuildCmd rebuilds the service that owns a specific container.
-func (d *DockerService) ComposeContainerRebuildCmd(project, configPath, serviceName string) tea.Cmd {
+func (d *DockerService) ComposeContainerRebuildCmd(ctx context.Context, project, configPath, serviceName string) tea.Cmd {
 	return func() tea.Msg {
-		ctx, cancel := context.WithTimeout(context.Background(), 180*time.Second)
+		ctx, cancel := context.WithTimeout(ctx, longOpTimeout)
 		defer cancel()
 		// --build to rebuild images, --force-recreate to recreate containers, --no-deps to only affect this service
 		out, err := runCompose(ctx, project, configPath, "up", "-d", "--build", "--force-recreate", "--no-deps", serviceName)
 		if err != nil {
-			return ActionResultMsg{Err: fmt.Errorf("compose rebuild %s: %v: %s", serviceName, err, out)}
+			return ActionResultMsg{Err: fmt.Errorf("compose rebuild %s: %w: %s", serviceName, err, out)}
 		}
 		return ActionResultMsg{Message: fmt.Sprintf("Rebuilt service '%s' in stack '%s'", serviceName, project)}
 	}
@@ -631,11 +637,11 @@ func (d *DockerService) ComposeContainerRebuildCmd(project, configPath, serviceN
 // ComposeServiceStopCmd stops a single service in a compose stack.
 func (d *DockerService) ComposeServiceStopCmd(project, configPath, serviceName string) tea.Cmd {
 	return func() tea.Msg {
-		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), longOpTimeout)
 		defer cancel()
 		out, err := runCompose(ctx, project, configPath, "stop", serviceName)
 		if err != nil {
-			return ActionResultMsg{Err: fmt.Errorf("compose stop %s: %v: %s", serviceName, err, out)}
+			return ActionResultMsg{Err: fmt.Errorf("compose stop %s: %w: %s", serviceName, err, out)}
 		}
 		return ActionResultMsg{Message: fmt.Sprintf("Stopped service '%s' in stack '%s'", serviceName, project)}
 	}
@@ -644,14 +650,14 @@ func (d *DockerService) ComposeServiceStopCmd(project, configPath, serviceName s
 // ComposeServiceStartCmd starts a single service (compose start SERVICE).
 func (d *DockerService) ComposeServiceStartCmd(project, configPath, serviceName string) tea.Cmd {
 	return func() tea.Msg {
-		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), longOpTimeout)
 		defer cancel()
 		out, err := runCompose(ctx, project, configPath, "start", serviceName)
 		if err != nil {
 			// Fallback: service may never have been created — try up -d --no-deps.
 			out2, err2 := runCompose(ctx, project, configPath, "up", "-d", "--no-deps", serviceName)
 			if err2 != nil {
-				return ActionResultMsg{Err: fmt.Errorf("compose start %s: %v: %s; up: %v: %s", serviceName, err, out, err2, out2)}
+				return ActionResultMsg{Err: fmt.Errorf("compose start %s: %w: %s; up: %w: %s", serviceName, err, out, err2, out2)}
 			}
 			return ActionResultMsg{Message: fmt.Sprintf("Started service '%s' in stack '%s'", serviceName, project)}
 		}
@@ -662,11 +668,11 @@ func (d *DockerService) ComposeServiceStartCmd(project, configPath, serviceName 
 // ComposeServiceRestartCmd restarts a single service in a compose stack.
 func (d *DockerService) ComposeServiceRestartCmd(project, configPath, serviceName string) tea.Cmd {
 	return func() tea.Msg {
-		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), longOpTimeout)
 		defer cancel()
 		out, err := runCompose(ctx, project, configPath, "restart", serviceName)
 		if err != nil {
-			return ActionResultMsg{Err: fmt.Errorf("compose restart %s: %v: %s", serviceName, err, out)}
+			return ActionResultMsg{Err: fmt.Errorf("compose restart %s: %w: %s", serviceName, err, out)}
 		}
 		return ActionResultMsg{Message: fmt.Sprintf("Restarted service '%s' in stack '%s'", serviceName, project)}
 	}
@@ -691,6 +697,11 @@ func (d *DockerService) GetComposeConfigFileCmd(configPath string) tea.Cmd {
 // it is passed with -f so stacks that are not currently running (detected on the
 // filesystem) can still be operated on.
 func runCompose(ctx context.Context, project, configPath string, args ...string) (string, error) {
+	out, err := composeCommand(ctx, project, configPath, args...).CombinedOutput()
+	return string(out), err
+}
+
+func composeCommand(ctx context.Context, project, configPath string, args ...string) *exec.Cmd {
 	full := ComposeArgs("-p", project)
 	if configPath != "" {
 		full = append(full, "-f", configPath)
@@ -700,6 +711,5 @@ func runCompose(ctx context.Context, project, configPath string, args ...string)
 	if configPath != "" {
 		cmd.Dir = filepath.Dir(configPath)
 	}
-	out, err := cmd.CombinedOutput()
-	return string(out), err
+	return cmd
 }

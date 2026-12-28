@@ -37,8 +37,8 @@ type MockDockerClient struct {
 	SystemInfo system.Info
 
 	// Containers
-	Containers       map[string]*types.Container
-	ContainerDetails map[string]*types.ContainerJSON
+	Containers       map[string]*container.Summary
+	ContainerDetails map[string]*container.InspectResponse
 
 	// Images
 	Images []image.Summary
@@ -63,13 +63,13 @@ type MockDockerClient struct {
 	containerLogsData map[string]io.ReadCloser
 
 	// Container top
-	containerTopData map[string]container.ContainerTopOKBody
+	containerTopData map[string]container.TopResponse
 
 	// Container inspect
-	containerInspectData map[string]*types.ContainerJSON
+	containerInspectData map[string]*container.InspectResponse
 
 	// Container exec
-	ExecIDs     map[string]types.IDResponse
+	ExecIDs     map[string]container.ExecCreateResponse
 	ExecOutputs map[string]*bufio.Reader
 
 	// Call tracking for assertions
@@ -79,13 +79,13 @@ type MockDockerClient struct {
 // NewMockDockerClient creates a new mock Docker client with default test data.
 func NewMockDockerClient() *MockDockerClient {
 	m := &MockDockerClient{
-		Containers:           make(map[string]*types.Container),
-		ContainerDetails:     make(map[string]*types.ContainerJSON),
+		Containers:           make(map[string]*container.Summary),
+		ContainerDetails:     make(map[string]*container.InspectResponse),
 		ContainerStats:       make(map[string]*container.StatsResponseReader),
 		containerLogsData:    make(map[string]io.ReadCloser),
-		containerTopData:     make(map[string]container.ContainerTopOKBody),
-		containerInspectData: make(map[string]*types.ContainerJSON),
-		ExecIDs:              make(map[string]types.IDResponse),
+		containerTopData:     make(map[string]container.TopResponse),
+		containerInspectData: make(map[string]*container.InspectResponse),
+		ExecIDs:              make(map[string]container.ExecCreateResponse),
 		ExecOutputs:          make(map[string]*bufio.Reader),
 		Calls:                make([]string, 0),
 		EventCh:              make(chan events.Message, 100),
@@ -130,16 +130,16 @@ func (m *MockDockerClient) populateDefaults() {
 	nowUnix := now.Unix()
 	nowRFC3339 := now.Format(time.RFC3339)
 
-	m.Containers["abc123def456"] = &types.Container{
+	m.Containers["abc123def456"] = &container.Summary{
 		ID:     "abc123def4567890abc123def4567890abc123def4567890abc123def4567890",
 		Names:  []string{"/test-container-1"},
 		Image:  "nginx:latest",
 		Status: "running",
 		State:  "running",
-		Ports: []types.Port{
+		Ports: []container.Port{
 			{PrivatePort: 80, PublicPort: 8080, Type: "tcp"},
 		},
-		NetworkSettings: &types.SummaryNetworkSettings{
+		NetworkSettings: &container.NetworkSettingsSummary{
 			Networks: map[string]*network.EndpointSettings{
 				"bridge": {
 					IPAddress: "172.17.0.2",
@@ -151,16 +151,16 @@ func (m *MockDockerClient) populateDefaults() {
 		Labels:  map[string]string{"com.docker.compose.project": "test-project"},
 	}
 
-	m.Containers["def4567890abc"] = &types.Container{
+	m.Containers["def4567890abc"] = &container.Summary{
 		ID:     "def4567890abc123def4567890abc123def4567890abc123def4567890abc123",
 		Names:  []string{"/test-container-2"},
 		Image:  "redis:alpine",
 		Status: "running",
 		State:  "running",
-		Ports: []types.Port{
+		Ports: []container.Port{
 			{PrivatePort: 6379, PublicPort: 6379, Type: "tcp"},
 		},
-		NetworkSettings: &types.SummaryNetworkSettings{
+		NetworkSettings: &container.NetworkSettingsSummary{
 			Networks: map[string]*network.EndpointSettings{
 				"bridge": {
 					IPAddress: "172.17.0.3",
@@ -262,12 +262,12 @@ func (m *MockDockerClient) DiskUsage(ctx context.Context, options types.DiskUsag
 
 // --- ContainerClient ---
 
-func (m *MockDockerClient) ContainerList(ctx context.Context, options container.ListOptions) ([]types.Container, error) {
+func (m *MockDockerClient) ContainerList(ctx context.Context, options container.ListOptions) ([]container.Summary, error) {
 	m.recordCall("ContainerList")
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 
-	var result []types.Container
+	var result []container.Summary
 	for _, c := range m.Containers {
 		if options.All || c.State == "running" {
 			result = append(result, *c)
@@ -299,7 +299,7 @@ func (m *MockDockerClient) ContainerStatsOneShot(ctx context.Context, containerI
 	return container.StatsResponseReader{}, nil
 }
 
-func (m *MockDockerClient) ContainerTop(ctx context.Context, containerID string, args []string) (container.ContainerTopOKBody, error) {
+func (m *MockDockerClient) ContainerTop(ctx context.Context, containerID string, args []string) (container.TopResponse, error) {
 	m.recordCall("ContainerTop")
 	m.mu.RLock()
 	defer m.mu.RUnlock()
@@ -307,7 +307,7 @@ func (m *MockDockerClient) ContainerTop(ctx context.Context, containerID string,
 	if top, ok := m.containerTopData[containerID]; ok {
 		return top, nil
 	}
-	return container.ContainerTopOKBody{
+	return container.TopResponse{
 		Titles: []string{"PID", "USER", "%CPU", "%MEM", "COMMAND"},
 		Processes: [][]string{
 			{"1", "root", "0.5", "1.2", "nginx: master process"},
@@ -316,13 +316,13 @@ func (m *MockDockerClient) ContainerTop(ctx context.Context, containerID string,
 	}, nil
 }
 
-func (m *MockDockerClient) ContainerExecCreate(ctx context.Context, containerID string, config docker.ExecConfig) (types.IDResponse, error) {
+func (m *MockDockerClient) ContainerExecCreate(ctx context.Context, containerID string, config docker.ExecConfig) (container.ExecCreateResponse, error) {
 	m.recordCall("ContainerExecCreate")
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 
 	execID := fmt.Sprintf("exec-%s-%d", containerID[:8], time.Now().UnixNano())
-	resp := types.IDResponse{ID: execID}
+	resp := container.ExecCreateResponse{ID: execID}
 	m.ExecIDs[execID] = resp
 	return resp, nil
 }
@@ -342,13 +342,13 @@ func (m *MockDockerClient) ContainerExecAttach(ctx context.Context, execID strin
 	}
 	// Create a pipe and return a bufio.Reader
 	pr, pw := io.Pipe()
-	go func() { pw.Close() }()
+	go func() { _ = pw.Close() }()
 	return types.HijackedResponse{Conn: nil, Reader: bufio.NewReader(pr)}, nil
 }
 
-func (m *MockDockerClient) ContainerUpdate(ctx context.Context, containerID string, config container.UpdateConfig) (container.ContainerUpdateOKBody, error) {
+func (m *MockDockerClient) ContainerUpdate(ctx context.Context, containerID string, config container.UpdateConfig) (container.UpdateResponse, error) {
 	m.recordCall("ContainerUpdate")
-	return container.ContainerUpdateOKBody{Warnings: nil}, nil
+	return container.UpdateResponse{Warnings: nil}, nil
 }
 
 func (m *MockDockerClient) ContainerRemove(ctx context.Context, containerID string, options container.RemoveOptions) error {
@@ -373,7 +373,7 @@ func (m *MockDockerClient) ContainerCreate(ctx context.Context, config *containe
 	id := fmt.Sprintf("new-container-%d", time.Now().UnixNano())
 	resp := container.CreateResponse{ID: id, Warnings: nil}
 
-	newContainer := &types.Container{
+	newContainer := &container.Summary{
 		ID:      id,
 		Names:   []string{"/" + containerName},
 		Image:   config.Image,
@@ -422,7 +422,7 @@ func (m *MockDockerClient) ContainerRestart(ctx context.Context, containerID str
 	return nil
 }
 
-func (m *MockDockerClient) ContainerInspect(ctx context.Context, containerID string) (types.ContainerJSON, error) {
+func (m *MockDockerClient) ContainerInspect(ctx context.Context, containerID string) (container.InspectResponse, error) {
 	m.recordCall("ContainerInspect")
 	m.mu.RLock()
 	defer m.mu.RUnlock()
@@ -433,7 +433,7 @@ func (m *MockDockerClient) ContainerInspect(ctx context.Context, containerID str
 
 	// Return default container inspect
 	if c, ok := m.Containers[containerID]; ok {
-		return types.ContainerJSON{
+		return container.InspectResponse{
 			ContainerJSONBase: &container.ContainerJSONBase{
 				ID:              c.ID,
 				Created:         time.Unix(c.Created, 0).Format(time.RFC3339),
@@ -462,7 +462,7 @@ func (m *MockDockerClient) ContainerInspect(ctx context.Context, containerID str
 		}, nil
 	}
 
-	return types.ContainerJSON{}, fmt.Errorf("container not found: %s", containerID)
+	return container.InspectResponse{}, fmt.Errorf("container not found: %s", containerID)
 }
 
 func (m *MockDockerClient) ContainerPause(ctx context.Context, containerID string) error {
@@ -500,9 +500,9 @@ func (m *MockDockerClient) ContainerRename(ctx context.Context, containerID, new
 	return nil
 }
 
-func (m *MockDockerClient) ContainerCommit(ctx context.Context, containerID string, options container.CommitOptions) (types.IDResponse, error) {
+func (m *MockDockerClient) ContainerCommit(ctx context.Context, containerID string, options container.CommitOptions) (container.CommitResponse, error) {
 	m.recordCall("ContainerCommit")
-	return types.IDResponse{ID: "sha256:committed-image-id"}, nil
+	return container.CommitResponse{ID: "sha256:committed-image-id"}, nil
 }
 
 func (m *MockDockerClient) ContainerExport(ctx context.Context, containerID string) (io.ReadCloser, error) {
@@ -554,14 +554,14 @@ func (m *MockDockerClient) ImagePull(ctx context.Context, imageID string, option
 	return io.NopCloser(new(bytes.Buffer)), nil
 }
 
-func (m *MockDockerClient) ImageInspectWithRaw(ctx context.Context, imageID string) (types.ImageInspect, []byte, error) {
+func (m *MockDockerClient) ImageInspectWithRaw(ctx context.Context, imageID string) (image.InspectResponse, []byte, error) {
 	m.recordCall("ImageInspectWithRaw")
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 
 	for _, img := range m.Images {
 		if img.ID == imageID || img.ID == "sha256:"+imageID {
-			return types.ImageInspect{
+			return image.InspectResponse{
 				ID:       img.ID,
 				RepoTags: img.RepoTags,
 				Size:     img.Size,
@@ -569,7 +569,7 @@ func (m *MockDockerClient) ImageInspectWithRaw(ctx context.Context, imageID stri
 			}, nil, nil
 		}
 	}
-	return types.ImageInspect{}, nil, fmt.Errorf("image not found: %s", imageID)
+	return image.InspectResponse{}, nil, fmt.Errorf("image not found: %s", imageID)
 }
 
 func (m *MockDockerClient) ImageHistory(ctx context.Context, imageID string, ops ...client.ImageHistoryOption) ([]image.HistoryResponseItem, error) {
@@ -610,7 +610,7 @@ func (m *MockDockerClient) NetworkCreate(ctx context.Context, name string, optio
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
-id := fmt.Sprintf("network-%s-%d", name, time.Now().UnixNano())
+	id := fmt.Sprintf("network-%s-%d", name, time.Now().UnixNano())
 	newNet := network.Summary{
 		Name:    name,
 		ID:      id,

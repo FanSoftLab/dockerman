@@ -45,7 +45,6 @@ func (m *Model) commandRegistry() []UICommand {
 
 	// Section navigation (mirrors the 1..8 shortcuts).
 	for i, nav := range domain.SectionNavOrder() {
-		nav := nav
 		cmds = append(cmds, UICommand{
 			ID:       fmt.Sprintf("nav.%s", nav.Sec),
 			Title:    fmt.Sprintf("Go to %s", nav.Label),
@@ -217,9 +216,16 @@ func (m *Model) commandRegistry() []UICommand {
 			},
 		},
 		UICommand{
+			ID: "ui.tasks", Title: "Show and stop tasks", Category: "UI", KeyHint: "ctrl+x",
+			Run: func(m *Model) (tea.Model, tea.Cmd) {
+				m.openTasks()
+				return m, nil
+			},
+		},
+		UICommand{
 			ID: "ui.quit", Title: "Quit dockerman", Category: "UI", KeyHint: "q",
 			Run: func(m *Model) (tea.Model, tea.Cmd) {
-				return m, tea.Quit
+				return m, m.requestQuit()
 			},
 		},
 	)

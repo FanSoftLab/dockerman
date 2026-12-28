@@ -41,8 +41,6 @@ func sanitizeDockerLogs(data []byte) string {
 	return normalizeLogNewlines(result.String())
 }
 
-var logTimeRe = regexp.MustCompile(`^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d+Z?)\s*(.*)$`)
-
 func calculateCPUPercentUnix(v *StatsJSON) float64 {
 	var (
 		cpuPercent  = 0.0
@@ -129,11 +127,7 @@ func ParseMemoryBytes(input string, totalRAM uint64) (int64, error) {
 		if err != nil {
 			return 0, err
 		}
-		result := int64((pct / 100.0) * float64(totalRAM))
-		if result < 0 || result > math.MaxInt64 {
-			return 0, fmt.Errorf("memory value %d overflows int64", result)
-		}
-		return result, nil
+		return limitToInt64("memory", (pct/100.0)*float64(totalRAM))
 	}
 
 	bytes, err := units.RAMInBytes(input)
@@ -158,22 +152,24 @@ func ParseNanoCPUs(input string) (int64, error) {
 		if err != nil {
 			return 0, err
 		}
-		result := int64((pct / 100.0) * 1e9)
-		if result < 0 || result > math.MaxInt64 {
-			return 0, fmt.Errorf("CPU value %d overflows int64", result)
-		}
-		return result, nil
+		return limitToInt64("CPU", (pct/100.0)*1e9)
 	}
 
 	cores, err := strconv.ParseFloat(input, 64)
 	if err != nil {
 		return 0, err
 	}
-	result := int64(cores * 1e9)
-	if result < 0 || result > math.MaxInt64 {
-		return 0, fmt.Errorf("CPU value %d overflows int64", result)
+	return limitToInt64("CPU", cores*1e9)
+}
+
+// limitToInt64 checks the range before the conversion: converting an
+// out-of-range float gives a different result on each CPU architecture. The
+// negated form also rejects NaN.
+func limitToInt64(what string, v float64) (int64, error) {
+	if !(v >= 0 && v < math.MaxInt64) {
+		return 0, fmt.Errorf("%s value %g is out of range", what, v)
 	}
-	return result, nil
+	return int64(v), nil
 }
 
 // parseVolumeMounts parses a VolumeMount spec of the form
@@ -217,7 +213,7 @@ func parseVolumeMounts(spec string) []string {
 	return binds
 }
 
-func (d *DockerService) BuildxPruneReserveCmd(reserved string) tea.Cmd {
+func (d *DockerService) BuildxPruneReserveCmd(ctx context.Context, reserved string) tea.Cmd {
 	return func() tea.Msg {
 		if IsPodman() {
 			return ActionResultMsg{Err: fmt.Errorf("build cache prune is not available on %s (Docker only)", DetectRuntime())}
@@ -225,7 +221,7 @@ func (d *DockerService) BuildxPruneReserveCmd(reserved string) tea.Cmd {
 		if strings.TrimSpace(reserved) == "" {
 			reserved = "5g"
 		}
-		ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
+		ctx, cancel := context.WithTimeout(ctx, longOpTimeout)
 		defer cancel()
 
 		// builder --keep-storage is the portable equivalent of reserved space.
@@ -234,7 +230,7 @@ func (d *DockerService) BuildxPruneReserveCmd(reserved string) tea.Cmd {
 			// Fallback to buildx reserved-space on the selected builder.
 			out2, err2 := CommandContext(ctx, "buildx", "prune", "-f", "--reserved-space", reserved).CombinedOutput()
 			if err2 != nil {
-				return ActionResultMsg{Err: fmt.Errorf("build cache prune (reserved %s): builder: %v (%s); buildx: %v (%s)",
+				return ActionResultMsg{Err: fmt.Errorf("build cache prune (reserved %s): builder: %w (%s); buildx: %w (%s)",
 					reserved, err, strings.TrimSpace(string(out)), err2, strings.TrimSpace(string(out2)))}
 			}
 			out = out2
@@ -247,12 +243,12 @@ func (d *DockerService) BuildxPruneReserveCmd(reserved string) tea.Cmd {
 	}
 }
 
-func (d *DockerService) BuildxPruneUntilCmd(until string) tea.Cmd {
+func (d *DockerService) BuildxPruneUntilCmd(ctx context.Context, until string) tea.Cmd {
 	return func() tea.Msg {
 		if IsPodman() {
 			return ActionResultMsg{Err: fmt.Errorf("build cache prune is not available on %s (Docker only)", DetectRuntime())}
 		}
-		ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
+		ctx, cancel := context.WithTimeout(ctx, longOpTimeout)
 		defer cancel()
 
 		args := []string{"builder", "prune", "-f"}
@@ -268,7 +264,7 @@ func (d *DockerService) BuildxPruneUntilCmd(until string) tea.Cmd {
 			}
 			out2, err2 := CommandContext(ctx, bArgs...).CombinedOutput()
 			if err2 != nil {
-				return ActionResultMsg{Err: fmt.Errorf("build cache prune: builder: %v (%s); buildx: %v (%s)",
+				return ActionResultMsg{Err: fmt.Errorf("build cache prune: builder: %w (%s); buildx: %w (%s)",
 					err, strings.TrimSpace(string(out)), err2, strings.TrimSpace(string(out2)))}
 			}
 			out = out2
@@ -285,9 +281,22 @@ func (d *DockerService) BuildxPruneUntilCmd(until string) tea.Cmd {
 	}
 }
 
-func (d *DockerService) SystemPruneUntilCmd(until string) tea.Cmd {
+// pruneFilterArgs builds the --filter flags. Every prune gets each filter it
+// supports: a dropped filter would delete more than the user asked for.
+func pruneFilterArgs(until, label string) []string {
+	var args []string
+	if until = strings.TrimSpace(until); until != "" {
+		args = append(args, "--filter", "until="+until)
+	}
+	if label = strings.TrimSpace(label); label != "" {
+		args = append(args, "--filter", "label="+label)
+	}
+	return args
+}
+
+func (d *DockerService) SystemPruneUntilCmd(ctx context.Context, until, label string) tea.Cmd {
 	return func() tea.Msg {
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+		ctx, cancel := context.WithTimeout(ctx, longOpTimeout)
 		defer cancel()
 
 		// -a removes unused (not just dangling) images so the action matches its
@@ -295,13 +304,11 @@ func (d *DockerService) SystemPruneUntilCmd(until string) tea.Cmd {
 		// untouched — never pass --volumes here.
 		args := []string{"system", "prune", "-a", "-f"}
 		until = strings.TrimSpace(until)
-		if until != "" {
-			args = append(args, "--filter", "until="+until)
-		}
+		args = append(args, pruneFilterArgs(until, label)...)
 		cmd := CommandContext(ctx, args...)
 		out, err := cmd.CombinedOutput()
 		if err != nil {
-			return ActionResultMsg{Err: fmt.Errorf("system prune: %v: %s", err, string(out))}
+			return ActionResultMsg{Err: fmt.Errorf("system prune: %w: %s", err, string(out))}
 		}
 		reclaimed := extractReclaimedSpace(string(out))
 		scope := "all unused (no volumes)"
@@ -315,20 +322,18 @@ func (d *DockerService) SystemPruneUntilCmd(until string) tea.Cmd {
 	}
 }
 
-func (d *DockerService) ContainersPruneUntilCmd(until string) tea.Cmd {
+func (d *DockerService) ContainersPruneUntilCmd(ctx context.Context, until, label string) tea.Cmd {
 	return func() tea.Msg {
-		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+		ctx, cancel := context.WithTimeout(ctx, longOpTimeout)
 		defer cancel()
 
 		args := []string{"container", "prune", "-f"}
 		until = strings.TrimSpace(until)
-		if until != "" {
-			args = append(args, "--filter", "until="+until)
-		}
+		args = append(args, pruneFilterArgs(until, label)...)
 		cmd := CommandContext(ctx, args...)
 		out, err := cmd.CombinedOutput()
 		if err != nil {
-			return ActionResultMsg{Err: fmt.Errorf("container prune: %v: %s", err, string(out))}
+			return ActionResultMsg{Err: fmt.Errorf("container prune: %w: %s", err, string(out))}
 		}
 		reclaimed := extractReclaimedSpace(string(out))
 		scope := "all stopped"
@@ -344,9 +349,9 @@ func (d *DockerService) ContainersPruneUntilCmd(until string) tea.Cmd {
 
 // ImagesPruneCmd removes unused images. danglingOnly=true keeps only dangling
 // (default docker image prune). until and label are optional filters.
-func (d *DockerService) ImagesPruneCmd(until, label string, danglingOnly bool) tea.Cmd {
+func (d *DockerService) ImagesPruneCmd(ctx context.Context, until, label string, danglingOnly bool) tea.Cmd {
 	return func() tea.Msg {
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+		ctx, cancel := context.WithTimeout(ctx, longOpTimeout)
 		defer cancel()
 
 		args := []string{"image", "prune", "-f"}
@@ -364,7 +369,7 @@ func (d *DockerService) ImagesPruneCmd(until, label string, danglingOnly bool) t
 		cmd := CommandContext(ctx, args...)
 		out, err := cmd.CombinedOutput()
 		if err != nil {
-			return ActionResultMsg{Err: fmt.Errorf("image prune: %v: %s", err, string(out))}
+			return ActionResultMsg{Err: fmt.Errorf("image prune: %w: %s", err, string(out))}
 		}
 		reclaimed := extractReclaimedSpace(string(out))
 		kind := "all unused"
@@ -379,28 +384,33 @@ func (d *DockerService) ImagesPruneCmd(until, label string, danglingOnly bool) t
 }
 
 // NetworksPruneCmd removes unused networks.
-func (d *DockerService) NetworksPruneCmd() tea.Cmd {
+func (d *DockerService) NetworksPruneCmd(ctx context.Context, until, label string) tea.Cmd {
 	return func() tea.Msg {
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		ctx, cancel := context.WithTimeout(ctx, longOpTimeout)
 		defer cancel()
-		cmd := CommandContext(ctx, "network", "prune", "-f")
+		cmd := CommandContext(ctx, append([]string{"network", "prune", "-f"}, pruneFilterArgs(until, label)...)...)
 		out, err := cmd.CombinedOutput()
 		if err != nil {
-			return ActionResultMsg{Err: fmt.Errorf("network prune: %v: %s", err, string(out))}
+			return ActionResultMsg{Err: fmt.Errorf("network prune: %w: %s", err, string(out))}
 		}
 		return ActionResultMsg{Message: "Unused networks pruned"}
 	}
 }
 
-// VolumesPruneCmd removes unused (orphan) volumes.
-func (d *DockerService) VolumesPruneCmd() tea.Cmd {
+// VolumesPruneCmd removes unused volumes, named ones too. Since Docker 23 that
+// needs --all. Older engines and Podman do not know the flag and remove named
+// volumes without it.
+func (d *DockerService) VolumesPruneCmd(ctx context.Context, label string) tea.Cmd {
 	return func() tea.Msg {
-		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+		ctx, cancel := context.WithTimeout(ctx, longOpTimeout)
 		defer cancel()
-		cmd := CommandContext(ctx, "volume", "prune", "-f")
-		out, err := cmd.CombinedOutput()
+		filter := pruneFilterArgs("", label)
+		out, err := CommandContext(ctx, append([]string{"volume", "prune", "-f", "--all"}, filter...)...).CombinedOutput()
+		if err != nil && lacksAllFlag(string(out)) {
+			out, err = CommandContext(ctx, append([]string{"volume", "prune", "-f"}, filter...)...).CombinedOutput()
+		}
 		if err != nil {
-			return ActionResultMsg{Err: fmt.Errorf("volume prune: %v: %s", err, string(out))}
+			return ActionResultMsg{Err: fmt.Errorf("volume prune: %w: %s", err, string(out))}
 		}
 		reclaimed := extractReclaimedSpace(string(out))
 		if reclaimed != "" {
@@ -410,20 +420,27 @@ func (d *DockerService) VolumesPruneCmd() tea.Cmd {
 	}
 }
 
+// lacksAllFlag recognizes a CLI without --all, and a new CLI that talks to an
+// old daemon.
+func lacksAllFlag(out string) bool {
+	return strings.Contains(out, "unknown flag: --all") ||
+		(strings.Contains(out, "--all") && strings.Contains(out, "requires API version"))
+}
+
 func (d *DockerService) ComposeDownPruneCmd(project, until string) tea.Cmd {
 	return func() tea.Msg {
 		if strings.TrimSpace(project) == "" {
 			return ActionResultMsg{Err: fmt.Errorf("compose down requires a project name")}
 		}
-		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), longOpTimeout)
 		defer cancel()
 
 		// NOTE: `docker compose down` does NOT support `--filter`. We apply
 		// remove-orphans + volumes + local-image removal to the whole project.
-		cmd := CommandContext(ctx, append(ComposeArgs("--project-name", project, "down", "--remove-orphans", "-v", "--rmi", "local"))...)
+		cmd := CommandContext(ctx, ComposeArgs("--project-name", project, "down", "--remove-orphans", "-v", "--rmi", "local")...)
 		out, err := cmd.CombinedOutput()
 		if err != nil {
-			return ActionResultMsg{Err: fmt.Errorf("compose down (%s): %v: %s", project, err, string(out))}
+			return ActionResultMsg{Err: fmt.Errorf("compose down (%s): %w: %s", project, err, string(out))}
 		}
 		return ActionResultMsg{Message: fmt.Sprintf("Compose project '%s' brought down", project)}
 	}

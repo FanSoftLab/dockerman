@@ -80,13 +80,10 @@ func (m *Model) notify(level domain.ToastLevel, msg string) {
 	m.statusNotification = msg
 }
 
-// notifyInfo/Warn/Error/Success are concise aliases used across the key paths.
+// notifyInfo/Warn/Error are concise aliases used across the key paths.
 func (m *Model) notifyInfo(msg string)  { m.notify(domain.ToastInfo, msg) }
 func (m *Model) notifyWarn(msg string)  { m.notify(domain.ToastWarn, msg) }
 func (m *Model) notifyError(msg string) { m.notify(domain.ToastError, msg) }
-func (m *Model) notifySuccess(msg string) {
-	m.notify(domain.ToastSuccess, msg)
-}
 
 // dismissToast removes the toast at index i from the visible queue (e.g. when
 // the user presses a key to clear it). Out-of-range indices are ignored.
@@ -95,11 +92,6 @@ func (m *Model) dismissToast(i int) {
 		return
 	}
 	m.queue = append(m.queue[:i], m.queue[i+1:]...)
-}
-
-// clearToasts empties the visible queue without touching history.
-func (m *Model) clearToasts() {
-	m.queue = nil
 }
 
 // pruneExpiredToasts drops any toast whose TTL has elapsed. Called from the

@@ -170,9 +170,9 @@ func AveragesFor(samples []ResourceSample, now time.Time) []ResourceAverages {
 
 // AveragesCache holds cached aggregate computations.
 type AveragesCache struct {
-	key   uint64
-	at    time.Time
-	avgs  []ResourceAverages
+	key  uint64
+	at   time.Time
+	avgs []ResourceAverages
 }
 
 // AveragesForCached computes the 1m/5m/15m aggregates with caching.

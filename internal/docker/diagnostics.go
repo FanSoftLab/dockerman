@@ -38,7 +38,7 @@ func (d *DockerService) ContainerDetailCmd(id string) tea.Cmd {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
 
-		insp, err := d.cli.ContainerInspect(ctx, id)
+		insp, err := d.api().ContainerInspect(ctx, id)
 		if err != nil {
 			return ContainerDetailMsg{Err: fmt.Errorf("failed to inspect container %s: %w", id, err)}
 		}
@@ -203,7 +203,7 @@ func (d *DockerService) GenerateDiagnosticReportCmd(recentEvents []domain.Docker
 
 		report := domain.DiagnosticReport{GeneratedAt: time.Now()}
 
-		if info, err := d.cli.Info(ctx); err == nil {
+		if info, err := d.api().Info(ctx); err == nil {
 			report.Version = info.ServerVersion
 			report.Daemon = domain.SystemStats{
 				HostName:      info.Name,
@@ -219,7 +219,7 @@ func (d *DockerService) GenerateDiagnosticReportCmd(recentEvents []domain.Docker
 		report.Daemon.CPUUsagePct = usage.CPU
 		report.Daemon.RAMUsagePct = usage.Mem
 
-		if du, err := d.cli.DiskUsage(ctx, types.DiskUsageOptions{}); err == nil {
+		if du, err := d.api().DiskUsage(ctx, types.DiskUsageOptions{}); err == nil {
 			var imgSize, contSize, volSize int64
 			for _, img := range du.Images {
 				imgSize += img.Size
@@ -247,7 +247,7 @@ func (d *DockerService) GenerateDiagnosticReportCmd(recentEvents []domain.Docker
 			report.Disk.BuildCacheReclaimable = df["Build Cache"].Reclaimable
 		}
 
-		containers, _ := d.cli.ContainerList(ctx, container.ListOptions{All: true})
+		containers, _ := d.api().ContainerList(ctx, container.ListOptions{All: true})
 		report.Counts.Containers = len(containers)
 		running := 0
 		for _, c := range containers {
@@ -255,14 +255,14 @@ func (d *DockerService) GenerateDiagnosticReportCmd(recentEvents []domain.Docker
 				running++
 			}
 		}
-		images, _ := d.cli.ImageList(ctx, ImageListOptions{All: true})
+		images, _ := d.api().ImageList(ctx, ImageListOptions{All: true})
 		report.Counts.Images = len(images)
-		nets, _ := d.cli.NetworkList(ctx, NetworkListOptions{})
+		nets, _ := d.api().NetworkList(ctx, NetworkListOptions{})
 		report.Counts.Networks = len(nets)
 
 		var volItems []domain.VolumeItem
 		orphanVols := 0
-		if vols, err := d.cli.VolumeList(ctx, volume.ListOptions{}); err == nil {
+		if vols, err := d.api().VolumeList(ctx, volume.ListOptions{}); err == nil {
 			report.Counts.Volumes = len(vols.Volumes)
 			volItems = BuildVolumeItems(vols.Volumes, containers)
 			for _, v := range volItems {
@@ -409,7 +409,7 @@ func parseDockerSystemDF() map[string]DFEntry {
 // systemDFCacheTTL bounds how long the CLI `system df` breakdown is reused.
 // Prune/cleanup flows fetch with force (see FetchDiskUsageCmdForce) so a fresh
 // cleanup is never masked by the cache.
-const systemDFCacheTTL = 15 * time.Second
+const systemDFCacheTTL = 30 * time.Second
 
 // cachedSystemDF returns the `docker system df` breakdown, re-running the CLI
 // subprocess at most once per TTL. FetchDiskUsageCmd fires on the 10s list
@@ -435,6 +435,26 @@ func (d *DockerService) InvalidateSystemDFCache() {
 	d.dfCache = nil
 	d.dfCacheT = time.Time{}
 	d.dfMu.Unlock()
+
+	d.duMu.Lock()
+	d.duCache = nil
+	d.duMu.Unlock()
+}
+
+// cachedDiskUsage is cachedSystemDF for the Engine API. The lock is held
+// during the request so that overlapping refreshes share one measurement.
+func (d *DockerService) cachedDiskUsage(ctx context.Context) (types.DiskUsage, error) {
+	d.duMu.Lock()
+	defer d.duMu.Unlock()
+	if d.duCache != nil && time.Since(d.duCacheT) < systemDFCacheTTL {
+		return *d.duCache, nil
+	}
+	du, err := d.api().DiskUsage(ctx, types.DiskUsageOptions{})
+	if err != nil {
+		return du, err
+	}
+	d.duCache, d.duCacheT = &du, time.Now()
+	return du, nil
 }
 
 // parseSystemDFTable parses the default human-readable `docker system df`

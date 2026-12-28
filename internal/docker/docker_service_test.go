@@ -61,14 +61,14 @@ func (m *MockDockerClient) ContainerStatsOneShot(ctx context.Context, containerI
 	return args.Get(0).(container.StatsResponseReader), args.Error(1)
 }
 
-func (m *MockDockerClient) ContainerTop(ctx context.Context, containerID string, args []string) (container.ContainerTopOKBody, error) {
+func (m *MockDockerClient) ContainerTop(ctx context.Context, containerID string, args []string) (container.TopResponse, error) {
 	ma := m.Called(ctx, containerID, args)
-	return ma.Get(0).(container.ContainerTopOKBody), ma.Error(1)
+	return ma.Get(0).(container.TopResponse), ma.Error(1)
 }
 
-func (m *MockDockerClient) ContainerExecCreate(ctx context.Context, containerID string, config ExecConfig) (types.IDResponse, error) {
+func (m *MockDockerClient) ContainerExecCreate(ctx context.Context, containerID string, config ExecConfig) (container.ExecCreateResponse, error) {
 	args := m.Called(ctx, containerID, config)
-	return args.Get(0).(types.IDResponse), args.Error(1)
+	return args.Get(0).(container.ExecCreateResponse), args.Error(1)
 }
 
 func (m *MockDockerClient) ContainerExecStart(ctx context.Context, execID string, check ExecStartCheck) error {
@@ -81,9 +81,9 @@ func (m *MockDockerClient) ContainerExecAttach(ctx context.Context, execID strin
 	return args.Get(0).(types.HijackedResponse), args.Error(1)
 }
 
-func (m *MockDockerClient) ContainerUpdate(ctx context.Context, containerID string, config container.UpdateConfig) (container.ContainerUpdateOKBody, error) {
+func (m *MockDockerClient) ContainerUpdate(ctx context.Context, containerID string, config container.UpdateConfig) (container.UpdateResponse, error) {
 	args := m.Called(ctx, containerID, config)
-	return args.Get(0).(container.ContainerUpdateOKBody), args.Error(1)
+	return args.Get(0).(container.UpdateResponse), args.Error(1)
 }
 
 func (m *MockDockerClient) ContainerRemove(ctx context.Context, containerID string, options container.RemoveOptions) error {
@@ -171,14 +171,14 @@ func (m *MockDockerClient) CopyToContainer(ctx context.Context, containerID, pat
 	return args.Error(1)
 }
 
-func (m *MockDockerClient) ContainerInspect(ctx context.Context, containerID string) (types.ContainerJSON, error) {
+func (m *MockDockerClient) ContainerInspect(ctx context.Context, containerID string) (container.InspectResponse, error) {
 	args := m.Called(ctx, containerID)
-	return args.Get(0).(types.ContainerJSON), args.Error(1)
+	return args.Get(0).(container.InspectResponse), args.Error(1)
 }
 
-func (m *MockDockerClient) ImageInspectWithRaw(ctx context.Context, imageID string) (types.ImageInspect, []byte, error) {
+func (m *MockDockerClient) ImageInspectWithRaw(ctx context.Context, imageID string) (image.InspectResponse, []byte, error) {
 	args := m.Called(ctx, imageID)
-	return args.Get(0).(types.ImageInspect), args.Get(1).([]byte), args.Error(2)
+	return args.Get(0).(image.InspectResponse), args.Get(1).([]byte), args.Error(2)
 }
 
 func (m *MockDockerClient) NetworkInspect(ctx context.Context, networkID string, options NetworkInspectOptions) (network.Inspect, error) {
@@ -200,8 +200,8 @@ func (m *MockDockerClient) ContainerRename(ctx context.Context, containerID, new
 	return nil
 }
 
-func (m *MockDockerClient) ContainerCommit(ctx context.Context, containerID string, options container.CommitOptions) (types.IDResponse, error) {
-	return types.IDResponse{}, nil
+func (m *MockDockerClient) ContainerCommit(ctx context.Context, containerID string, options container.CommitOptions) (container.CommitResponse, error) {
+	return container.CommitResponse{}, nil
 }
 
 func (m *MockDockerClient) ContainerExport(ctx context.Context, containerID string) (io.ReadCloser, error) {
@@ -254,21 +254,21 @@ func TestDockerService_FetchSystemStatsCmd(t *testing.T) {
 
 func TestDockerService_FetchContainersCmd(t *testing.T) {
 	mockClient := new(MockDockerClient)
-	mockClient.On("ContainerList", mock.Anything, mock.Anything).Return([]types.Container{
+	mockClient.On("ContainerList", mock.Anything, mock.Anything).Return([]container.Summary{
 		{
 			ID:     "test-container-id",
 			Names:  []string{"/test-container"},
 			Image:  "test-image",
 			Status: "running",
 			State:  "running",
-			NetworkSettings: &types.SummaryNetworkSettings{
+			NetworkSettings: &container.NetworkSettingsSummary{
 				Networks: map[string]*network.EndpointSettings{
 					"bridge": {
 						IPAddress: "172.17.0.2",
 					},
 				},
 			},
-			Ports: []types.Port{
+			Ports: []container.Port{
 				{PublicPort: 8080, PrivatePort: 80},
 			},
 		},

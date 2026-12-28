@@ -41,7 +41,6 @@ type NavigationState struct {
 // currently focused container, plus the per-container history ring.
 type ContainerState struct {
 	containers           []domain.ContainerItem
-	containerIndex       map[string]int
 	containerDetail      domain.ContainerDetail
 	containerDetailID    string
 	activeStats          domain.ContainerRealtimeStats
@@ -142,12 +141,6 @@ type ComposeState struct {
 	composeLogText          []string // per view line: text after the time
 	composeLogHasTime       bool     // some line carries a timestamp gutter
 	composeLogRows          logRowsCache
-	composeLogInitialLoad   bool
-	composeLogStreamCh      <-chan docker.LogChunkMsg
-	composeLogStreamProject string
-	composeLogGen           int
-	composeLogStopCh        chan struct{}
-	composeLogMu            sync.Mutex
 	composeLogGotoMode      bool
 	composeLogGotoInput     string
 	composeLogSearchMode    bool
@@ -231,9 +224,8 @@ type FileMgrState struct {
 	pendingDeletes     []string
 	pendingDeleteCont  bool
 	// Pending copy operations (for batch overwrite confirmation)
-	pendingCopies       []pendingCopyItem
-	pendingCopyCont     bool // true = container→local, false = local→container
-	pendingCopyApplyAll bool // apply overwrite decision to all conflicts
+	pendingCopies   []pendingCopyItem
+	pendingCopyCont bool // true = container→local, false = local→container
 }
 
 // pendingCopyItem represents a single file/directory to copy with its source/destination paths.
@@ -255,11 +247,21 @@ type ModalState struct {
 	lastModalInit        domain.ModalType
 	modalContainerSelect int
 	formActiveField      int
-	opRunning            bool
-	opLabel              string
-	opTotal              int
-	opDone               int
-	opSpinner            spinner.Model
+	// ops lists running and queued operations, oldest first. The op* fields
+	// below are derived from it for the footer.
+	ops       []*operation
+	opSeq     int
+	tasks     *taskControl
+	taskSel   int
+	editorSeq int // identifies the current opening of the file editor
+	// reloadTabOnList reloads the open container tab with the next list. The
+	// new daemon has other containers, so the list must come first.
+	reloadTabOnList bool
+	opRunning       bool
+	opLabel         string
+	opTotal         int
+	opDone          int
+	opSpinner       spinner.Model
 	// actionBarExpanded shows the full action bar instead of the compact
 	// primary-keys row. Toggled with '.' while the workspace has focus.
 	actionBarExpanded bool
@@ -270,34 +272,32 @@ type ModalState struct {
 	// (see workspaceContextMenuView).
 	contextMenuCache  string
 	contextMenuCacheK contextMenuCacheKey
-	// Pending view operation type for Dockerfile/Compose file
-	pendingViewOp    string // "dockerfile" or "compose"
-	runForm          domain.RunContainerForm
-	createNetForm    domain.CreateNetworkForm
-	createVolForm    domain.CreateVolumeForm
-	limitsForm       domain.LimitsForm
-	saveLogForm      domain.SaveLogForm
-	pullImageForm    domain.PullImageForm
-	scaleComposeForm domain.ScaleComposeForm
-	editFileForm     domain.EditFileForm
-	viewFileModal    domain.ViewFileModal
-	moveFileForm     domain.MoveFileForm
-	editEnvForm      domain.EditEnvForm
-	cleanupForm      domain.CleanupForm
-	renameForm       domain.RenameContainerForm
-	commitForm       domain.CommitContainerForm
-	imageTagForm     domain.ImageTagForm
-	imagePushForm    domain.ImagePushForm
-	imageSearchForm  domain.ImageSearchForm
-	eventsFilterForm domain.EventsFilterForm
-	diffData         docker.FileDiffData
-	diffContent      string
+	runForm           domain.RunContainerForm
+	createNetForm     domain.CreateNetworkForm
+	createVolForm     domain.CreateVolumeForm
+	limitsForm        domain.LimitsForm
+	saveLogForm       domain.SaveLogForm
+	pullImageForm     domain.PullImageForm
+	scaleComposeForm  domain.ScaleComposeForm
+	editFileForm      domain.EditFileForm
+	viewFileModal     domain.ViewFileModal
+	moveFileForm      domain.MoveFileForm
+	editEnvForm       domain.EditEnvForm
+	cleanupForm       domain.CleanupForm
+	renameForm        domain.RenameContainerForm
+	commitForm        domain.CommitContainerForm
+	imageTagForm      domain.ImageTagForm
+	imagePushForm     domain.ImagePushForm
+	imageSearchForm   domain.ImageSearchForm
+	eventsFilterForm  domain.EventsFilterForm
+	diffData          docker.FileDiffData
 }
 
 // SystemState holds host/Docker aggregates, alerts, cleanup policies, system
 // section scroll state and the shared diagnostic report.
 type SystemState struct {
 	systemStats        domain.SystemStats
+	statsMisses        int // failed stats polls in a row
 	counts             domain.SidebarCounts
 	diskUsage          domain.DiskUsageInfo
 	statusNotification string
@@ -339,13 +339,12 @@ type SystemState struct {
 
 // EventsState holds the live Docker events stream and its filter controls.
 type EventsState struct {
-	events           []domain.DockerEvent
-	eventStreamCh    <-chan domain.DockerEvent
-	eventStreamGen   int
-	eventStopCh      chan struct{}
-	eventPaused      bool
-	eventFilterOpts  docker.EventsFilterOpts
-	eventFilterField int
+	events          []domain.DockerEvent
+	eventStreamCh   <-chan domain.DockerEvent
+	eventStreamGen  int
+	eventStopCh     chan struct{}
+	eventPaused     bool
+	eventFilterOpts docker.EventsFilterOpts
 }
 
 // DiagnosticsState holds the container diagnostics action list plus the

@@ -13,6 +13,7 @@ import (
 	"errors"
 	"fmt"
 	"github.com/docker/docker/api/types"
+	"github.com/docker/docker/api/types/build"
 	"io"
 	"os"
 	"path/filepath"
@@ -133,7 +134,9 @@ type FileContentLoadedMsg struct {
 	FilePath    string
 	Content     string
 	IsContainer bool
-	Err         error
+	// Truncated is true when Content holds only the start of the file.
+	Truncated bool
+	Err       error
 }
 
 type InspectLoadedMsg struct {
@@ -164,7 +167,8 @@ func closeWithLogNoErr(c interface{ Close() }) {
 }
 
 type DockerService struct {
-	cli DockerClient
+	cliMu sync.RWMutex
+	cli   DockerClient
 
 	// dfMu/dfCache memoize the CLI `docker system df` breakdown (see
 	// cachedSystemDF). The command sizes every image/volume/container and is
@@ -173,6 +177,10 @@ type DockerService struct {
 	dfMu     sync.RWMutex
 	dfCache  map[string]DFEntry
 	dfCacheT time.Time
+	// duCache memoizes the Engine API variant of the same measurement.
+	duMu     sync.Mutex
+	duCache  *types.DiskUsage
+	duCacheT time.Time
 
 	// volSizeMu/volSizeCache memoize host `du` measurements per volume (see
 	// volumes_ext.go) so the 10s Volumes tick stops re-walking volume trees.
@@ -188,7 +196,7 @@ type DockerService struct {
 }
 
 func (d *DockerService) ensureClient() error {
-	if d.cli == nil {
+	if d.api() == nil {
 		return errors.New("DockerService not initialized: call NewDockerService or DefaultDockerService")
 	}
 	return nil
@@ -234,7 +242,7 @@ func (d *DockerService) FetchSystemStatsCmd() tea.Cmd {
 		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 		defer cancel()
 
-		info, err := d.cli.Info(ctx)
+		info, err := d.api().Info(ctx)
 		if err != nil {
 			return SystemStatsMsg{Err: err}
 		}
@@ -320,16 +328,6 @@ func readProcMemInfo() (totalKB, availKB uint64, err error) {
 	return totalKB, availKB, nil
 }
 
-func countComposeStacks(containers []container.Summary) int {
-	projects := make(map[string]bool)
-	for _, c := range containers {
-		if p, ok := c.Labels["com.docker.compose.project"]; ok && p != "" {
-			projects[p] = true
-		}
-	}
-	return len(projects)
-}
-
 func (d *DockerService) FetchContainersCmd() tea.Cmd {
 	return func() tea.Msg {
 		if err := d.ensureClient(); err != nil {
@@ -338,7 +336,7 @@ func (d *DockerService) FetchContainersCmd() tea.Cmd {
 		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 		defer cancel()
 
-		containers, err := d.cli.ContainerList(ctx, container.ListOptions{All: true})
+		containers, err := d.api().ContainerList(ctx, container.ListOptions{All: true})
 		if err != nil {
 			return ContainersLoadedMsg{Err: fmt.Errorf("failed to list containers: %w. Is Docker daemon running and accessible?", err)}
 		}
@@ -399,7 +397,7 @@ func (d *DockerService) FetchImagesCmd() tea.Cmd {
 		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 		defer cancel()
 
-		imagesList, err := d.cli.ImageList(ctx, ImageListOptions{All: true})
+		imagesList, err := d.api().ImageList(ctx, ImageListOptions{All: true})
 		if err != nil {
 			return ImagesLoadedMsg{Err: fmt.Errorf("failed to list images: %w. Is Docker daemon running and accessible?", err)}
 		}
@@ -436,7 +434,7 @@ func (d *DockerService) FetchNetworksCmd() tea.Cmd {
 		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 		defer cancel()
 
-		nets, err := d.cli.NetworkList(ctx, NetworkListOptions{})
+		nets, err := d.api().NetworkList(ctx, NetworkListOptions{})
 		if err != nil {
 			return NetworksLoadedMsg{Err: fmt.Errorf("failed to list networks: %w. Is Docker daemon running and accessible?", err)}
 		}
@@ -477,7 +475,7 @@ func (d *DockerService) FetchVolumesCmd() tea.Cmd {
 		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 		defer cancel()
 
-		vols, err := d.cli.VolumeList(ctx, volume.ListOptions{})
+		vols, err := d.api().VolumeList(ctx, volume.ListOptions{})
 		if err != nil {
 			return VolumesLoadedMsg{Err: fmt.Errorf("failed to list volumes: %w. Is Docker daemon running and accessible?", err)}
 		}
@@ -485,7 +483,7 @@ func (d *DockerService) FetchVolumesCmd() tea.Cmd {
 		// Cross-reference every volume against the containers' Mounts so orphan
 		// volumes (used by nobody) can be surfaced. A container-list failure is
 		// not fatal: the volumes are still listed, just without usage data.
-		containers, cerr := d.cli.ContainerList(ctx, container.ListOptions{All: true})
+		containers, cerr := d.api().ContainerList(ctx, container.ListOptions{All: true})
 		if cerr != nil {
 			containers = nil
 		}
@@ -504,7 +502,7 @@ func (d *DockerService) FetchComposeStacksCmd() tea.Cmd {
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 		defer cancel()
 
-		containers, err := d.cli.ContainerList(ctx, container.ListOptions{All: true})
+		containers, err := d.api().ContainerList(ctx, container.ListOptions{All: true})
 		if err != nil {
 			return ComposeStacksLoadedMsg{Err: fmt.Errorf("failed to list containers for compose: %w. Is Docker daemon running and accessible?", err)}
 		}
@@ -522,7 +520,7 @@ func (d *DockerService) FetchContainerLogsCmd(id, name string, f domain.LogFilte
 
 		options := LogsOptionsFor(f, false)
 
-		reader, err := d.cli.ContainerLogs(ctx, id, options)
+		reader, err := d.api().ContainerLogs(ctx, id, options)
 		if err != nil {
 			return ContainerLogsLoadedMsg{ContainerID: id, ContainerName: name, Err: err}
 		}
@@ -554,7 +552,7 @@ func (d *DockerService) FetchContainerLogsCmd(id, name string, f domain.LogFilte
 // the log view stays empty. On inspect failure the multiplexed layout is
 // assumed (the common non-TTY case).
 func (d *DockerService) containerIsTTY(ctx context.Context, id string) bool {
-	insp, err := d.cli.ContainerInspect(ctx, id)
+	insp, err := d.api().ContainerInspect(ctx, id)
 	if err != nil || insp.Config == nil {
 		return false
 	}
@@ -577,7 +575,7 @@ func (d *DockerService) StreamContainerLogsCmd(id, name string, stopCh <-chan st
 			defer close(ch)
 			defer cancel()
 
-			reader, err := d.cli.ContainerLogs(ctx, id, LogsOptionsFor(f, true))
+			reader, err := d.api().ContainerLogs(ctx, id, LogsOptionsFor(f, true))
 			if err != nil {
 				ch <- LogChunkMsg{ContainerID: id, Gen: gen, Err: err}
 				return
@@ -761,7 +759,7 @@ func (d *DockerService) FetchContainerEnvCmd(id string) tea.Cmd {
 
 		// Lazily loaded on demand (Env tab / inspect) instead of once per tick,
 		// which previously issued an Inspect call for every container each refresh.
-		insp, err := d.cli.ContainerInspect(ctx, id)
+		insp, err := d.api().ContainerInspect(ctx, id)
 		if err != nil {
 			return ContainerEnvLoadedMsg{ContainerID: id, Err: err}
 		}
@@ -781,7 +779,7 @@ func (d *DockerService) FetchContainerTopCmd(id string) tea.Cmd {
 		// unambiguous across container runtimes. With `-eo
 		// pid,user:12,pcpu,pmem,comm` the order is always:
 		//   0=PID 1=USER 2=%CPU 3=%MEM 4=COMMAND
-		top, err := d.cli.ContainerTop(ctx, id, []string{"-eo", "pid,user:12,pcpu,pmem,comm"})
+		top, err := d.api().ContainerTop(ctx, id, []string{"-eo", "pid,user:12,pcpu,pmem,comm"})
 		if err != nil {
 			return ContainerTopLoadedMsg{Err: err}
 		}
@@ -825,7 +823,7 @@ func (d *DockerService) FetchContainerStatsCmd(id string) tea.Cmd {
 		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 		defer cancel()
 
-		stats, err := d.cli.ContainerStatsOneShot(ctx, id)
+		stats, err := d.api().ContainerStatsOneShot(ctx, id)
 		if err != nil {
 			return ContainerStatsLoadedMsg{ContainerID: id, Err: err}
 		}
@@ -906,7 +904,7 @@ func (d *DockerService) fetchStatsParallel(ctx context.Context, ids []string) ma
 		go func() {
 			defer wg.Done()
 			for id := range jobs {
-				stats, err := d.cli.ContainerStatsOneShot(ctx, id)
+				stats, err := d.api().ContainerStatsOneShot(ctx, id)
 				if err != nil {
 					continue // skip failed containers
 				}
@@ -939,7 +937,7 @@ func (d *DockerService) FetchAllContainerStatsCmd() tea.Cmd {
 		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 		defer cancel()
 
-		containers, err := d.cli.ContainerList(ctx, container.ListOptions{All: true})
+		containers, err := d.api().ContainerList(ctx, container.ListOptions{All: true})
 		if err != nil {
 			return AllContainerStatsLoadedMsg{Err: fmt.Errorf("failed to list containers: %w", err)}
 		}
@@ -1090,12 +1088,12 @@ func (d *DockerService) listContainerDir(ctx context.Context, id, path string) (
 		AttachStdout: true,
 		AttachStderr: true,
 	}
-	execID, err := d.cli.ContainerExecCreate(ctx, id, execConfig)
+	execID, err := d.api().ContainerExecCreate(ctx, id, execConfig)
 	if err != nil {
 		return nil, err
 	}
 
-	resp, err := d.cli.ContainerExecAttach(ctx, execID.ID, ExecStartCheck{})
+	resp, err := d.api().ContainerExecAttach(ctx, execID.ID, ExecStartCheck{})
 	if err != nil {
 		return nil, err
 	}
@@ -1113,8 +1111,8 @@ func (d *DockerService) listContainerDir(ctx context.Context, id, path string) (
 
 // parseLSOutput parses the output of `ls -lap` into domain.FileItem entries. The
 // first column is the permission string ("d" prefix => directory); the size
-// is the 5th column; the name is everything after the 8th column (so it may
-// contain spaces). Symlink targets ("name -> target") are reduced to the
+// is the 5th column; the name is everything after the 8th column (see
+// parseLsLine). Symlink targets ("name -> target") are reduced to the
 // link name.
 func parseLSOutput(raw, path string) ([]domain.FileItem, error) {
 	var items []domain.FileItem
@@ -1136,19 +1134,16 @@ func parseLSOutput(raw, path string) ([]domain.FileItem, error) {
 			continue
 		}
 
-		fields := strings.Fields(line)
-		if len(fields) < 9 {
+		fields, name, ok := parseLsLine(line)
+		if !ok {
 			continue
 		}
-
 		perms := fields[0]
-		name := strings.Join(fields[8:], " ")
-		if idx := strings.Index(name, " -> "); idx >= 0 {
-			name = name[:idx]
-		}
 		// `ls -p` appends "/" to directory names; drop it so the renderer's own
 		// trailing "/" (consistent with the local pane) is the only one shown.
-		name = strings.TrimSuffix(name, "/")
+		if strings.HasPrefix(perms, "d") {
+			name = strings.TrimSuffix(name, "/")
+		}
 		if name == "" || name == "." || name == ".." {
 			continue
 		}
@@ -1189,6 +1184,9 @@ func parseLSOutput(raw, path string) ([]domain.FileItem, error) {
 // large file cannot load it entirely into memory and stall the UI.
 const maxFileRead = 1 << 20
 
+// TruncationNote marks shortened content in read-only views.
+const TruncationNote = "\n\n[… file truncated: only the first 1 MiB is shown …]"
+
 // maxLogRead caps every container-log read so a single large log file cannot
 // monopolize memory. 4 MB is enough for several thousand lines of typical
 // container output.
@@ -1196,26 +1194,28 @@ const maxLogRead = 4 << 20
 
 // readLocalFileContent reads a local file, expanding a leading ~, and caps the
 // read at maxFileRead.
-func readLocalFileContent(path string) (string, error) {
+func readLocalFileContent(path string) (content string, truncated bool, err error) {
 	f, err := os.Open(normalizeUserPath(path))
 	if err != nil {
-		return "", err
+		return "", false, err
 	}
 	defer closeWithLog(f)
-	data, err := io.ReadAll(io.LimitReader(f, maxFileRead))
+	data, err := io.ReadAll(io.LimitReader(f, maxFileRead+1))
 	if err != nil {
-		return "", err
+		return "", false, err
 	}
-	return string(data), nil
+	if len(data) > maxFileRead {
+		return string(data[:maxFileRead]), true, nil
+	}
+	return string(data), false, nil
 }
 
 // readContainerFileContent copies one file out of a container and returns its
-// (capped) contents. A truncation note is appended when the file is larger than
-// maxFileRead.
-func (d *DockerService) readContainerFileContent(ctx context.Context, containerID, path string) (string, error) {
-	reader, _, err := d.cli.CopyFromContainer(ctx, containerID, path)
+// (capped) contents. truncated reports a file larger than maxFileRead.
+func (d *DockerService) readContainerFileContent(ctx context.Context, containerID, path string) (content string, truncated bool, err error) {
+	reader, _, err := d.api().CopyFromContainer(ctx, containerID, path)
 	if err != nil {
-		return "", err
+		return "", false, err
 	}
 	defer closeWithLog(reader)
 
@@ -1223,21 +1223,16 @@ func (d *DockerService) readContainerFileContent(ctx context.Context, containerI
 	for {
 		header, err := tarReader.Next()
 		if err != nil {
-			return "", err
+			return "", false, err
 		}
 		if header.Typeflag != tar.TypeReg {
 			continue
 		}
 		buf := new(bytes.Buffer)
-		n, err := io.Copy(buf, io.LimitReader(tarReader, maxFileRead))
-		if err != nil {
-			return "", err
+		if _, err := io.Copy(buf, io.LimitReader(tarReader, maxFileRead)); err != nil {
+			return "", false, err
 		}
-		content := buf.String()
-		if header.Size > maxFileRead {
-			content += fmt.Sprintf("\n\n[… file truncated: showing first %d of %d bytes …]", n, header.Size)
-		}
-		return content, nil
+		return buf.String(), header.Size > maxFileRead, nil
 	}
 }
 
@@ -1245,21 +1240,21 @@ func (d *DockerService) ReadFileContentCmd(path string, isContainer bool, contai
 	return func() tea.Msg {
 		if !isContainer {
 			full := normalizeUserPath(path)
-			content, err := readLocalFileContent(full)
+			content, truncated, err := readLocalFileContent(full)
 			if err != nil {
 				return FileContentLoadedMsg{Err: err}
 			}
-			return FileContentLoadedMsg{FilePath: full, Content: content, IsContainer: false}
+			return FileContentLoadedMsg{FilePath: full, Content: content, IsContainer: false, Truncated: truncated}
 		}
 
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 
-		content, err := d.readContainerFileContent(ctx, containerID, path)
+		content, truncated, err := d.readContainerFileContent(ctx, containerID, path)
 		if err != nil {
 			return FileContentLoadedMsg{Err: err}
 		}
-		return FileContentLoadedMsg{FilePath: path, Content: content, IsContainer: true}
+		return FileContentLoadedMsg{FilePath: path, Content: content, IsContainer: true, Truncated: truncated}
 	}
 }
 
@@ -1288,6 +1283,12 @@ func (d *DockerService) SaveFileContentCmd(path, content string, isContainer boo
 			Mode: 0644,
 			Size: int64(len(content)),
 		}
+		if old, err := d.containerFileHeader(ctx, containerID, path); err == nil {
+			if old.Typeflag != tar.TypeReg {
+				return ActionResultMsg{Err: fmt.Errorf("%s is a link or a special file; edit its target", path)}
+			}
+			hdr.Mode, hdr.Uid, hdr.Gid = old.Mode, old.Uid, old.Gid
+		}
 		if err := tw.WriteHeader(hdr); err != nil {
 			return ActionResultMsg{Err: err}
 		}
@@ -1297,13 +1298,23 @@ func (d *DockerService) SaveFileContentCmd(path, content string, isContainer boo
 		_ = tw.Close()
 
 		destDir := filepath.Dir(path)
-		err := d.cli.CopyToContainer(ctx, containerID, destDir, &buf, CopyToContainerOptions{})
+		err := d.api().CopyToContainer(ctx, containerID, destDir, &buf, CopyToContainerOptions{})
 		if err != nil {
 			return ActionResultMsg{Err: err}
 		}
 
 		return ActionResultMsg{Message: "Container file updated: " + path}
 	}
+}
+
+// containerFileHeader returns the archive header of a file in a container.
+func (d *DockerService) containerFileHeader(ctx context.Context, containerID, path string) (*tar.Header, error) {
+	reader, _, err := d.api().CopyFromContainer(ctx, containerID, path)
+	if err != nil {
+		return nil, err
+	}
+	defer closeWithLog(reader)
+	return tar.NewReader(reader).Next()
 }
 
 // SaveDockerfileCmd saves Dockerfile content to a user-specified path.
@@ -1334,7 +1345,7 @@ func (d *DockerService) SaveComposeFileCmd(content, destinationPath string) tea.
 
 func (d *DockerService) UploadToContainerCmd(containerID, localPath, targetDir string) tea.Cmd {
 	return func() tea.Msg {
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), longOpTimeout)
 		defer cancel()
 
 		// Expand tilde (~) in localPath and targetDir
@@ -1391,7 +1402,7 @@ func (d *DockerService) UploadToContainerCmd(containerID, localPath, targetDir s
 			}
 		}()
 
-		err = d.cli.CopyToContainer(ctx, containerID, targetDir, pr, CopyToContainerOptions{})
+		err = d.api().CopyToContainer(ctx, containerID, targetDir, pr, CopyToContainerOptions{})
 		if err != nil {
 			return ActionResultMsg{Err: err}
 		}
@@ -1402,57 +1413,33 @@ func (d *DockerService) UploadToContainerCmd(containerID, localPath, targetDir s
 
 func (d *DockerService) DownloadFromContainerCmd(containerID, containerPath, localDir string) tea.Cmd {
 	return func() tea.Msg {
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), longOpTimeout)
 		defer cancel()
 
 		// Expand tilde (~) in localDir
 		localDir = normalizeUserPath(localDir)
 
-		reader, _, err := d.cli.CopyFromContainer(ctx, containerID, containerPath)
+		reader, _, err := d.api().CopyFromContainer(ctx, containerID, containerPath)
 		if err != nil {
 			return ActionResultMsg{Err: err}
 		}
 		defer closeWithLog(reader)
 
-		tarReader := tar.NewReader(reader)
-		var downloadedFiles []string
-		for {
-			header, err := tarReader.Next()
-			if err == io.EOF {
-				break
-			}
-			if err != nil {
-				return ActionResultMsg{Err: err}
-			}
-
-			if header.Typeflag == tar.TypeReg {
-				outPath := filepath.Join(localDir, filepath.Base(header.Name))
-				outFile, err := os.Create(outPath)
-				if err != nil {
-					return ActionResultMsg{Err: err}
-				}
-
-				_, err = io.Copy(outFile, tarReader)
-				_ = outFile.Close()
-				if err != nil {
-					return ActionResultMsg{Err: err}
-				}
-
-				downloadedFiles = append(downloadedFiles, outPath)
-			}
+		n, err := extractTar(reader, localDir)
+		if err != nil {
+			return ActionResultMsg{Err: err}
 		}
-
-		if len(downloadedFiles) == 0 {
-			return ActionResultMsg{Message: "No files downloaded"}
+		if n == 0 {
+			return ActionResultMsg{Err: fmt.Errorf("no file downloaded from %s", containerPath)}
 		}
-		return ActionResultMsg{Message: "Downloaded " + strconv.Itoa(len(downloadedFiles)) + " file(s) to " + localDir}
+		return ActionResultMsg{Message: fmt.Sprintf("Downloaded %s to %s", filepath.Base(containerPath), localDir)}
 	}
 }
 
 // UploadDirectoryToContainerCmd tars a local directory and streams it to a container.
 func (d *DockerService) UploadDirectoryToContainerCmd(containerID, localDir, targetDir string) tea.Cmd {
 	return func() tea.Msg {
-		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), longOpTimeout)
 		defer cancel()
 
 		// Expand tilde (~) in localDir and targetDir
@@ -1521,7 +1508,7 @@ func (d *DockerService) UploadDirectoryToContainerCmd(containerID, localDir, tar
 			}
 		}()
 
-		err = d.cli.CopyToContainer(ctx, containerID, targetDir, pr, CopyToContainerOptions{})
+		err = d.api().CopyToContainer(ctx, containerID, targetDir, pr, CopyToContainerOptions{})
 		if err != nil {
 			return ActionResultMsg{Err: err}
 		}
@@ -1533,64 +1520,21 @@ func (d *DockerService) UploadDirectoryToContainerCmd(containerID, localDir, tar
 // DownloadDirectoryFromContainerCmd tars a container directory and extracts it locally.
 func (d *DockerService) DownloadDirectoryFromContainerCmd(containerID, containerDir, localDir string) tea.Cmd {
 	return func() tea.Msg {
-		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), longOpTimeout)
 		defer cancel()
 
 		// Expand tilde (~) in localDir
 		localDir = normalizeUserPath(localDir)
 
-		reader, _, err := d.cli.CopyFromContainer(ctx, containerID, containerDir)
+		reader, _, err := d.api().CopyFromContainer(ctx, containerID, containerDir)
 		if err != nil {
 			return ActionResultMsg{Err: err}
 		}
 		defer closeWithLog(reader)
 
-		tarReader := tar.NewReader(reader)
-		var extractedCount int
-		for {
-			header, err := tarReader.Next()
-			if err == io.EOF {
-				break
-			}
-			if err != nil {
-				return ActionResultMsg{Err: err}
-			}
-
-			outPath := filepath.Join(localDir, header.Name)
-
-			// Handle symlinks - create symlink
-			if header.Typeflag == tar.TypeSymlink {
-				// Remove existing file/link if any
-				_ = os.Remove(outPath)
-				if err := os.Symlink(header.Linkname, outPath); err != nil {
-					return ActionResultMsg{Err: err}
-				}
-				extractedCount++
-				continue
-			}
-
-			// Create directory if needed
-			if header.Typeflag == tar.TypeDir {
-				if err := os.MkdirAll(outPath, os.FileMode(header.Mode)); err != nil {
-					return ActionResultMsg{Err: err}
-				}
-				extractedCount++
-				continue
-			}
-
-			// Regular file
-			if header.Typeflag == tar.TypeReg {
-				outFile, err := os.OpenFile(outPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, os.FileMode(header.Mode))
-				if err != nil {
-					return ActionResultMsg{Err: err}
-				}
-				if _, err := io.Copy(outFile, tarReader); err != nil {
-					_ = outFile.Close()
-					return ActionResultMsg{Err: err}
-				}
-				_ = outFile.Close()
-				extractedCount++
-			}
+		extractedCount, err := extractTar(reader, localDir)
+		if err != nil {
+			return ActionResultMsg{Err: err}
 		}
 
 		return ActionResultMsg{Message: fmt.Sprintf("Downloaded directory with %d item(s) to %s", extractedCount, localDir)}
@@ -1625,23 +1569,12 @@ func (d *DockerService) DeleteLocalPathCmd(path string) tea.Cmd {
 
 func (d *DockerService) DeleteContainerPathCmd(containerID, path string) tea.Cmd {
 	return func() tea.Msg {
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), longOpTimeout)
 		defer cancel()
 
-		execConfig := ExecConfig{
-			Cmd: []string{"rm", "-rf", path},
-		}
-
-		execID, err := d.cli.ContainerExecCreate(ctx, containerID, execConfig)
-		if err != nil {
+		if err := d.runInContainer(ctx, containerID, "rm", "-rf", "--", path); err != nil {
 			return ActionResultMsg{Err: err}
 		}
-
-		err = d.cli.ContainerExecStart(ctx, execID.ID, ExecStartCheck{})
-		if err != nil {
-			return ActionResultMsg{Err: err}
-		}
-
 		return ActionResultMsg{Message: "Deleted container path: " + path}
 	}
 }
@@ -1651,24 +1584,13 @@ func (d *DockerService) DeleteContainerPathCmd(containerID, path string) tea.Cmd
 // kept in the same directory as the original.
 func (d *DockerService) RenameContainerPathCmd(containerID, oldPath, newName string) tea.Cmd {
 	return func() tea.Msg {
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), longOpTimeout)
 		defer cancel()
 
 		newPath := filepath.Join(filepath.Dir(oldPath), newName)
-		execConfig := ExecConfig{
-			Cmd: []string{"mv", "--", oldPath, newPath},
-		}
-
-		execID, err := d.cli.ContainerExecCreate(ctx, containerID, execConfig)
-		if err != nil {
+		if err := d.runInContainer(ctx, containerID, "mv", "--", oldPath, newPath); err != nil {
 			return ActionResultMsg{Err: err}
 		}
-
-		err = d.cli.ContainerExecStart(ctx, execID.ID, ExecStartCheck{})
-		if err != nil {
-			return ActionResultMsg{Err: err}
-		}
-
 		return ActionResultMsg{Message: "Renamed container path: " + oldPath + " → " + newPath}
 	}
 }
@@ -1678,16 +1600,9 @@ func (d *DockerService) KillContainerProcessCmd(containerID, pid string) tea.Cmd
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 
-		execConfig := ExecConfig{
-			Cmd: []string{"kill", "-9", pid},
-		}
-
-		execID, err := d.cli.ContainerExecCreate(ctx, containerID, execConfig)
-		if err != nil {
+		if err := d.runInContainer(ctx, containerID, "kill", "-9", pid); err != nil {
 			return ActionResultMsg{Err: err}
 		}
-
-		_ = d.cli.ContainerExecStart(ctx, execID.ID, ExecStartCheck{})
 		return ActionResultMsg{Message: "Sent SIGKILL to PID " + pid}
 	}
 }
@@ -1697,7 +1612,7 @@ func (d *DockerService) StartContainerCmd(id string) tea.Cmd {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
 
-		err := d.cli.ContainerStart(ctx, id, container.StartOptions{})
+		err := d.api().ContainerStart(ctx, id, container.StartOptions{})
 		if err != nil {
 			return ActionResultMsg{Err: err}
 		}
@@ -1710,8 +1625,8 @@ func (d *DockerService) StopContainerCmd(id string) tea.Cmd {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
 
-		timeout := 5
-		err := d.cli.ContainerStop(ctx, id, container.StopOptions{Timeout: &timeout})
+		timeout := 5 // must stay below the request timeout above
+		err := d.api().ContainerStop(ctx, id, container.StopOptions{Timeout: &timeout})
 		if err != nil {
 			return ActionResultMsg{Err: err}
 		}
@@ -1725,10 +1640,10 @@ func (d *DockerService) RestartContainerCmd(id string) tea.Cmd {
 		defer cancel()
 
 		timeout := 10
-		if err := d.cli.ContainerStop(ctx, id, container.StopOptions{Timeout: &timeout}); err != nil {
+		if err := d.api().ContainerStop(ctx, id, container.StopOptions{Timeout: &timeout}); err != nil {
 			return ActionResultMsg{Err: err}
 		}
-		if err := d.cli.ContainerStart(ctx, id, container.StartOptions{}); err != nil {
+		if err := d.api().ContainerStart(ctx, id, container.StartOptions{}); err != nil {
 			return ActionResultMsg{Err: err}
 		}
 		return ActionResultMsg{Message: "Container restarted successfully"}
@@ -1740,7 +1655,7 @@ func (d *DockerService) RemoveContainerCmd(id string) tea.Cmd {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
 
-		err := d.cli.ContainerRemove(ctx, id, container.RemoveOptions{Force: true})
+		err := d.api().ContainerRemove(ctx, id, container.RemoveOptions{Force: true})
 		if err != nil {
 			return ActionResultMsg{Err: err}
 		}
@@ -1750,10 +1665,10 @@ func (d *DockerService) RemoveContainerCmd(id string) tea.Cmd {
 
 func (d *DockerService) RemoveImageCmd(id string) tea.Cmd {
 	return func() tea.Msg {
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), longOpTimeout)
 		defer cancel()
 
-		_, err := d.cli.ImageRemove(ctx, id, ImageRemoveOptions{Force: true})
+		_, err := d.api().ImageRemove(ctx, id, ImageRemoveOptions{Force: true})
 		if err != nil {
 			return ActionResultMsg{Err: err}
 		}
@@ -1766,7 +1681,7 @@ func (d *DockerService) RemoveVolumeCmd(name string) tea.Cmd {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
 
-		err := d.cli.VolumeRemove(ctx, name, true)
+		err := d.api().VolumeRemove(ctx, name, true)
 		if err != nil {
 			return ActionResultMsg{Err: err}
 		}
@@ -1779,7 +1694,7 @@ func (d *DockerService) RemoveNetworkCmd(id string) tea.Cmd {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
 
-		if err := d.cli.NetworkRemove(ctx, id); err != nil {
+		if err := d.api().NetworkRemove(ctx, id); err != nil {
 			return ActionResultMsg{Err: err}
 		}
 		return ActionResultMsg{Message: "Network removed"}
@@ -1823,12 +1738,12 @@ func (d *DockerService) RunContainerCmd(form domain.RunContainerForm) tea.Cmd {
 			hostConfig.Binds = binds
 		}
 
-		resp, err := d.cli.ContainerCreate(ctx, config, hostConfig, nil, nil, form.ContainerName)
+		resp, err := d.api().ContainerCreate(ctx, config, hostConfig, nil, nil, form.ContainerName)
 		if err != nil {
 			return ActionResultMsg{Err: err}
 		}
 
-		err = d.cli.ContainerStart(ctx, resp.ID, container.StartOptions{})
+		err = d.api().ContainerStart(ctx, resp.ID, container.StartOptions{})
 		if err != nil {
 			return ActionResultMsg{Err: err}
 		}
@@ -1849,7 +1764,7 @@ func (d *DockerService) CreateNetworkCmd(form domain.CreateNetworkForm) tea.Cmd 
 			}
 		}
 
-		resp, err := d.cli.NetworkCreate(ctx, form.Name, NetworkCreate{
+		resp, err := d.api().NetworkCreate(ctx, form.Name, NetworkCreate{
 			Driver: form.Driver,
 			IPAM:   ipam,
 		})
@@ -1866,7 +1781,7 @@ func (d *DockerService) CreateVolumeCmd(form domain.CreateVolumeForm) tea.Cmd {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
 
-		vol, err := d.cli.VolumeCreate(ctx, volume.CreateOptions{
+		vol, err := d.api().VolumeCreate(ctx, volume.CreateOptions{
 			Name:   form.Name,
 			Driver: form.Driver,
 		})
@@ -1922,14 +1837,15 @@ func (d *DockerService) UpdateContainerLimitsCmd(form domain.LimitsForm, totalRA
 			cfg.RestartPolicy = container.RestartPolicy{Name: container.RestartPolicyMode(policy)}
 		}
 
-		if _, err = d.cli.ContainerUpdate(ctx, form.ContainerID, cfg); err != nil {
+		cli := d.api()
+		if _, err = cli.ContainerUpdate(ctx, form.ContainerID, cfg); err != nil {
 			return ActionResultMsg{Err: err}
 		}
 
-		TrackModifiedContainer(form.ContainerID)
+		TrackModifiedContainer(cli, form.ContainerID)
 		if applyPolicy {
 			// Restart so the new policy takes effect immediately.
-			if rerr := d.cli.ContainerRestart(ctx, form.ContainerID, container.StopOptions{}); rerr != nil {
+			if rerr := d.api().ContainerRestart(ctx, form.ContainerID, container.StopOptions{}); rerr != nil {
 				return ActionResultMsg{Err: fmt.Errorf("limits updated but restart failed: %w", rerr)}
 			}
 			return ActionResultMsg{Message: "Resource limits updated; restarted with policy " + policy}
@@ -1978,15 +1894,15 @@ type pullProgress struct {
 // into "Pulling ref: done/total layers" and pushes non-blocking updates so a
 // slow consumer can never stall the pull itself. Esc-cancellation is not
 // wired (the op spinner has no cancel plumbing yet).
-func (d *DockerService) PullImageCmd(form domain.PullImageForm) tea.Cmd {
+func (d *DockerService) PullImageCmd(ctx context.Context, form domain.PullImageForm) tea.Cmd {
 	progress := make(chan PullProgressMsg, 16)
 	return tea.Batch(
 		ListenPullProgressCmd(progress),
 		func() tea.Msg {
-			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+			ctx, cancel := context.WithTimeout(ctx, longOpTimeout)
 			defer cancel()
 
-			reader, err := d.cli.ImagePull(ctx, form.ImageName, ImagePullOptions{})
+			reader, err := d.api().ImagePull(ctx, form.ImageName, ImagePullOptions{})
 			if err != nil {
 				close(progress)
 				return ActionResultMsg{Err: err}
@@ -2045,20 +1961,22 @@ func (d *DockerService) PullImageCmd(form domain.PullImageForm) tea.Cmd {
 	)
 }
 
-func (d *DockerService) ScaleComposeServiceCmd(form domain.ScaleComposeForm) tea.Cmd {
+func (d *DockerService) ScaleComposeServiceCmd(ctx context.Context, form domain.ScaleComposeForm) tea.Cmd {
 	return func() tea.Msg {
-		cmd := Command(append(ComposeArgs("-p", form.StackName, "up", "-d", "--scale", fmt.Sprintf("%s=%s", form.ServiceName, form.Replicas)))...)
+		ctx, cancel := context.WithTimeout(ctx, longOpTimeout)
+		defer cancel()
+		cmd := CommandContext(ctx, ComposeArgs("-p", form.StackName, "up", "-d", "--scale", fmt.Sprintf("%s=%s", form.ServiceName, form.Replicas))...)
 		output, err := cmd.CombinedOutput()
 		if err != nil {
-			return ActionResultMsg{Err: fmt.Errorf("%v: %s", err, string(output))}
+			return ActionResultMsg{Err: fmt.Errorf("%w: %s", err, string(output))}
 		}
 		return ActionResultMsg{Message: fmt.Sprintf("Scaled %s service %s to %s replicas", form.StackName, form.ServiceName, form.Replicas)}
 	}
 }
 
-func (d *DockerService) SaveContainerLogsToFileCmd(id, targetPath string) tea.Cmd {
+func (d *DockerService) SaveContainerLogsToFileCmd(ctx context.Context, id, targetPath string) tea.Cmd {
 	return func() tea.Msg {
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		ctx, cancel := context.WithTimeout(ctx, longOpTimeout)
 		defer cancel()
 
 		options := container.LogsOptions{
@@ -2067,7 +1985,7 @@ func (d *DockerService) SaveContainerLogsToFileCmd(id, targetPath string) tea.Cm
 			Timestamps: true,
 		}
 
-		reader, err := d.cli.ContainerLogs(ctx, id, options)
+		reader, err := d.api().ContainerLogs(ctx, id, options)
 		if err != nil {
 			return ActionResultMsg{Err: err}
 		}
@@ -2101,9 +2019,9 @@ func (d *DockerService) SaveContainerLogsToFileCmd(id, targetPath string) tea.Cm
 	}
 }
 
-func (d *DockerService) SaveImageCmd(imageID, fileName string) tea.Cmd {
+func (d *DockerService) SaveImageCmd(ctx context.Context, imageID, fileName string) tea.Cmd {
 	return func() tea.Msg {
-		ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
+		ctx, cancel := context.WithTimeout(ctx, longOpTimeout)
 		defer cancel()
 
 		dir := filepath.Dir(fileName)
@@ -2114,15 +2032,15 @@ func (d *DockerService) SaveImageCmd(imageID, fileName string) tea.Cmd {
 		cmd := CommandContext(ctx, "save", "-o", fileName, imageID)
 		out, err := cmd.CombinedOutput()
 		if err != nil {
-			return ActionResultMsg{Err: fmt.Errorf("save image: %v: %s", err, string(out))}
+			return ActionResultMsg{Err: fmt.Errorf("save image: %w: %s", err, string(out))}
 		}
 		return ActionResultMsg{Message: "Saved image to " + fileName}
 	}
 }
 
-func (d *DockerService) ComposeUpCmd(project, configPath string) tea.Cmd {
+func (d *DockerService) ComposeUpCmd(ctx context.Context, project, configPath string) tea.Cmd {
 	return func() tea.Msg {
-		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+		ctx, cancel := context.WithTimeout(ctx, longOpTimeout)
 		defer cancel()
 		out, err := runCompose(ctx, project, configPath, "up", "-d")
 		if err != nil {
@@ -2134,7 +2052,7 @@ func (d *DockerService) ComposeUpCmd(project, configPath string) tea.Cmd {
 
 func (d *DockerService) ComposeDownCmd(project, configPath string) tea.Cmd {
 	return func() tea.Msg {
-		ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), longOpTimeout)
 		defer cancel()
 		// Prefer a gentle stop of services first, then down to remove containers.
 		// Some stacks hang on plain `down` when containers ignore SIGTERM quickly.
@@ -2150,9 +2068,9 @@ func (d *DockerService) ComposeDownCmd(project, configPath string) tea.Cmd {
 	}
 }
 
-func (d *DockerService) ComposeRestartCmd(project, configPath string) tea.Cmd {
+func (d *DockerService) ComposeRestartCmd(ctx context.Context, project, configPath string) tea.Cmd {
 	return func() tea.Msg {
-		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+		ctx, cancel := context.WithTimeout(ctx, longOpTimeout)
 		defer cancel()
 		out, err := runCompose(ctx, project, configPath, "restart")
 		if err != nil {
@@ -2167,10 +2085,11 @@ func (d *DockerService) ComposeLogsCmd(project, configPath string) tea.Cmd {
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
 		out, err := runCompose(ctx, project, configPath, "logs", "--tail=300")
-		if err != nil {
-			return InspectLoadedMsg{Title: "Compose Logs: " + project, Content: normalizeLogNewlines(string(out)), Kind: "compose-logs"}
+		// On failure the output usually holds the reason, so show it.
+		if err != nil && strings.TrimSpace(out) == "" {
+			return InspectLoadedMsg{Err: fmt.Errorf("compose logs: %w", err)}
 		}
-		return InspectLoadedMsg{Title: "Compose Logs: " + project, Content: normalizeLogNewlines(string(out)), Kind: "compose-logs"}
+		return InspectLoadedMsg{Title: "Compose Logs: " + project, Content: normalizeLogNewlines(out), Kind: "compose-logs"}
 	}
 }
 
@@ -2240,7 +2159,10 @@ func (d *DockerService) fetchDiskUsage(force bool) tea.Cmd {
 		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 		defer cancel()
 
-		du, err := d.cli.DiskUsage(ctx, types.DiskUsageOptions{})
+		if force {
+			d.InvalidateSystemDFCache()
+		}
+		du, err := d.cachedDiskUsage(ctx)
 		if err != nil {
 			return DiskUsageMsg{Err: fmt.Errorf("failed to get disk usage: %w. Is Docker daemon running and accessible?", err)}
 		}
@@ -2276,9 +2198,6 @@ func (d *DockerService) fetchDiskUsage(force bool) tea.Cmd {
 		// subprocess is TTL-cached (see cachedSystemDF) so tick cadences do
 		// not re-exec it every time; the force variant drops the cache first
 		// (prune/cleanup flows) so freed space is never masked by it.
-		if force {
-			d.InvalidateSystemDFCache()
-		}
 		df := d.cachedSystemDF()
 		imagesReclaim := df["Images"].Reclaimable
 		containersReclaim := df["Containers"].Reclaimable
@@ -2341,17 +2260,18 @@ func getHostDiskUsage(path string) (total, used, free int64) {
 			return 0, 0, 0
 		}
 	}
-	total = int64(stat.Blocks) * int64(stat.Bsize)
-	free = int64(stat.Bavail) * int64(stat.Bsize)
-	used = total - int64(stat.Bfree)*int64(stat.Bsize)
+	blockSize := int64(stat.Bsize) //nolint:unconvert // uint32 on macOS
+	total = int64(stat.Blocks) * blockSize
+	free = int64(stat.Bavail) * blockSize
+	used = total - int64(stat.Bfree)*blockSize
 	return total, used, free
 }
 
-func (d *DockerService) PruneSystemCmd() tea.Cmd {
+func (d *DockerService) PruneSystemCmd(ctx context.Context) tea.Cmd {
 	// Use the same CLI path as SystemPruneUntilCmd. The SDK ImagesPrune with
 	// empty filters often reclaims nothing (dangling-only semantics vary by
 	// engine version), which made [p] Prune Docker look broken.
-	return d.SystemPruneUntilCmd("")
+	return d.SystemPruneUntilCmd(ctx, "", "")
 }
 
 // formatBytes renders a byte count as a short human-readable size.
@@ -2370,7 +2290,7 @@ func formatBytes(b int64) string {
 
 // buildCachePruner is satisfied by *client.Client without widening DockerClient.
 type buildCachePruner interface {
-	BuildCachePrune(ctx context.Context, opts types.BuildCachePruneOptions) (*types.BuildCachePruneReport, error)
+	BuildCachePrune(ctx context.Context, opts build.CachePruneOptions) (*build.CachePruneReport, error)
 }
 
 // pruneBuildCacheAPI uses the Engine API when available (same daemon as the
@@ -2379,11 +2299,11 @@ func (d *DockerService) pruneBuildCacheAPI(ctx context.Context, all bool) (space
 	if err := d.ensureClient(); err != nil {
 		return 0, false
 	}
-	p, yes := d.cli.(buildCachePruner)
+	p, yes := d.api().(buildCachePruner)
 	if !yes {
 		return 0, false
 	}
-	report, err := p.BuildCachePrune(ctx, types.BuildCachePruneOptions{All: all})
+	report, err := p.BuildCachePrune(ctx, build.CachePruneOptions{All: all})
 	if err != nil || report == nil {
 		return 0, false
 	}
@@ -2393,12 +2313,12 @@ func (d *DockerService) pruneBuildCacheAPI(ctx context.Context, all bool) (space
 // PruneBuildxSourceCacheCmd removes dangling/unused build cache.
 // Prefer Engine API (same socket as UI stats), then builder/buildx CLI with
 // DOCKER_HOST injected so they target the same daemon.
-func (d *DockerService) PruneBuildxSourceCacheCmd() tea.Cmd {
+func (d *DockerService) PruneBuildxSourceCacheCmd(ctx context.Context) tea.Cmd {
 	return func() tea.Msg {
 		if IsPodman() {
 			return ActionResultMsg{Err: fmt.Errorf("build cache prune is not available on %s (Docker only)", DetectRuntime())}
 		}
-		ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
+		ctx, cancel := context.WithTimeout(ctx, longOpTimeout)
 		defer cancel()
 
 		if reclaimed, ok := d.pruneBuildCacheAPI(ctx, false); ok {
@@ -2412,7 +2332,7 @@ func (d *DockerService) PruneBuildxSourceCacheCmd() tea.Cmd {
 		if err != nil {
 			out2, err2 := CommandContext(ctx, "buildx", "prune", "-f").CombinedOutput()
 			if err2 != nil {
-				return ActionResultMsg{Err: fmt.Errorf("build cache prune: API unavailable; builder: %v (%s); buildx: %v (%s)",
+				return ActionResultMsg{Err: fmt.Errorf("build cache prune: API unavailable; builder: %w (%s); buildx: %w (%s)",
 					err, strings.TrimSpace(string(out)), err2, strings.TrimSpace(string(out2)))}
 			}
 			out = out2
@@ -2427,12 +2347,12 @@ func (d *DockerService) PruneBuildxSourceCacheCmd() tea.Cmd {
 // PruneBuildxAllCmd removes ALL unused build cache (All: true on the API /
 // builder prune -a). Also runs buildx prune -a for the selected builder's
 // internal/frontend records.
-func (d *DockerService) PruneBuildxAllCmd() tea.Cmd {
+func (d *DockerService) PruneBuildxAllCmd(ctx context.Context) tea.Cmd {
 	return func() tea.Msg {
 		if IsPodman() {
 			return ActionResultMsg{Err: fmt.Errorf("build cache prune is not available on %s (Docker only)", DetectRuntime())}
 		}
-		ctx, cancel := context.WithTimeout(context.Background(), 180*time.Second)
+		ctx, cancel := context.WithTimeout(ctx, longOpTimeout)
 		defer cancel()
 
 		var parts []string
@@ -2468,13 +2388,6 @@ func (d *DockerService) PruneBuildxAllCmd() tea.Cmd {
 	}
 }
 
-// isBuildxAvailable checks if the docker buildx plugin is installed and available.
-func isBuildxAvailable() bool {
-	cmd := Command("buildx", "version")
-	err := cmd.Run()
-	return err == nil
-}
-
 func (d *DockerService) InspectObjectCmd(title, objType, id string) tea.Cmd {
 	return func() tea.Msg {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -2485,13 +2398,13 @@ func (d *DockerService) InspectObjectCmd(title, objType, id string) tea.Cmd {
 
 		switch objType {
 		case "container":
-			raw, err = d.cli.ContainerInspect(ctx, id)
+			raw, err = d.api().ContainerInspect(ctx, id)
 		case "image":
-			raw, _, err = d.cli.ImageInspectWithRaw(ctx, id)
+			raw, _, err = d.api().ImageInspectWithRaw(ctx, id)
 		case "network":
-			raw, err = d.cli.NetworkInspect(ctx, id, NetworkInspectOptions{})
+			raw, err = d.api().NetworkInspect(ctx, id, NetworkInspectOptions{})
 		case "volume":
-			raw, err = d.cli.VolumeInspect(ctx, id)
+			raw, err = d.api().VolumeInspect(ctx, id)
 		}
 
 		if err != nil {

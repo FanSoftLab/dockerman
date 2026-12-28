@@ -6,9 +6,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io/fs"
 	"github.com/docker/docker/api/types/container"
 	"io"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -141,7 +141,6 @@ func BuildVolumeItems(vols []*volume.Volume, containers []container.Summary) []d
 // re-uses them instead of re-walking every mountpoint; mutating commands
 // drop the entry via InvalidateVolumeSize.
 func (d *DockerService) measureVolumeSizes(items []domain.VolumeItem) {
-	const maxParallel = 4
 	now := time.Now()
 	// Consult the cache under one pass so a refresh burst re-measures only
 	// what actually expired.
@@ -192,8 +191,10 @@ func duVolume(mountpoint string) int64 {
 	var totalSize int64
 	err := filepath.WalkDir(mountpoint, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
-			// Skip unreadable directories/files but continue walking
-			return nil
+			if path == mountpoint {
+				return err // nothing was measured, so 0 would be wrong
+			}
+			return nil //nolint:nilerr // skip what is unreadable, measure the rest
 		}
 		select {
 		case <-ctx.Done():
@@ -284,7 +285,7 @@ func (d *DockerService) VolumeBrowseCmd(volumeName, sub string) tea.Cmd {
 		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 		defer cancel()
 
-		v, err := d.cli.VolumeInspect(ctx, volumeName)
+		v, err := d.api().VolumeInspect(ctx, volumeName)
 		if err != nil {
 			return VolumeBrowseMsg{VolumeName: volumeName, Sub: sub,
 				Err: fmt.Errorf("cannot inspect volume %s: %w", volumeName, err)}
@@ -314,7 +315,7 @@ func (d *DockerService) VolumeBrowseCmd(volumeName, sub string) tea.Cmd {
 				hint = "the volume reports no mountpoint"
 			}
 			return VolumeBrowseMsg{VolumeName: volumeName, MountPoint: mount, Sub: sub,
-				Err: fmt.Errorf("%s, and the %s helper container failed: %v: %s",
+				Err: fmt.Errorf("%s, and the %s helper container failed: %w: %s",
 					hint, volumeHelperImage, herr, strings.TrimSpace(firstLine(out)))}
 		}
 		files := ParseLsLongOutput(out, sub != "")
@@ -427,19 +428,14 @@ func ParseLsLongOutput(out string, withParent bool) []domain.FileItem {
 		if strings.TrimSpace(line) == "" || strings.HasPrefix(line, "total ") {
 			continue
 		}
-		fields := strings.Fields(line)
-		if len(fields) < 9 {
+		fields, name, ok := parseLsLine(line)
+		if !ok {
 			continue
 		}
 		mode := fields[0]
 		// A permission string is "drwxr-xr-x" (optionally with an ACL marker).
 		if len(mode) < 10 || !strings.ContainsAny(mode[:1], "-dlbcps") {
 			continue
-		}
-		name := strings.Join(fields[8:], " ")
-		// Symlinks are reported as "link -> target"; keep the link name only.
-		if target, _, found := strings.Cut(name, " -> "); found {
-			name = target
 		}
 		if name == "." || name == ".." {
 			continue // ".." is added explicitly above, "." is noise
@@ -510,7 +506,7 @@ func truncateBody(s string) string {
 // VolumeCopyFileCmd copies a file out of a volume to a host directory. The
 // helper path streams the file through the container's stdout so nothing is
 // written as root into the user's directory.
-func (d *DockerService) VolumeCopyFileCmd(volumeName, mountPoint, sub, destDir string, viaHelper bool) tea.Cmd {
+func (d *DockerService) VolumeCopyFileCmd(ctx context.Context, volumeName, mountPoint, sub, destDir string, viaHelper bool) tea.Cmd {
 	return func() tea.Msg {
 		if destDir == "" {
 			destDir = userHomeDir()
@@ -532,29 +528,26 @@ func (d *DockerService) VolumeCopyFileCmd(volumeName, mountPoint, sub, destDir s
 				return ActionResultMsg{Err: fmt.Errorf("cannot read %s: %w", src, err)}
 			}
 			defer closeWithLog(in)
-			out, err := os.Create(dest)
+			err = writeWhole(dest, 0o644, func(w io.Writer) error {
+				_, err := io.Copy(w, contextReader{ctx, in})
+				return err
+			})
 			if err != nil {
 				return ActionResultMsg{Err: fmt.Errorf("cannot write %s: %w", dest, err)}
-			}
-			defer closeWithLog(out)
-			if _, err := io.Copy(out, in); err != nil {
-				return ActionResultMsg{Err: err}
 			}
 			return ActionResultMsg{Message: "Copied " + name + " to " + dest}
 		}
 
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+		ctx, cancel := context.WithTimeout(ctx, longOpTimeout)
 		defer cancel()
-		f, err := os.Create(dest)
+		err := writeWhole(dest, 0o644, func(w io.Writer) error {
+			cmd := CommandContext(ctx, "run", "--rm",
+				"-v", volumeName+":/data:ro", volumeHelperImage,
+				"cat", VolumeSubPath("/data", sub))
+			cmd.Stdout = w
+			return cmd.Run()
+		})
 		if err != nil {
-			return ActionResultMsg{Err: fmt.Errorf("cannot write %s: %w", dest, err)}
-		}
-		defer closeWithLog(f)
-		cmd := CommandContext(ctx, "run", "--rm",
-			"-v", volumeName+":/data:ro", volumeHelperImage,
-			"cat", VolumeSubPath("/data", sub))
-		cmd.Stdout = f
-		if err := cmd.Run(); err != nil {
 			return ActionResultMsg{Err: fmt.Errorf("helper container could not copy %s: %w", name, err)}
 		}
 		return ActionResultMsg{Message: "Copied " + name + " to " + dest + " (via helper container)"}
@@ -574,9 +567,9 @@ func volumeTarHelper(ctx context.Context, volumeName, hostDir, script string) (s
 
 // VolumeBackupCmd backs up a volume into a tar.gz on the host via a transient
 // helper container.
-func (d *DockerService) VolumeBackupCmd(volumeName, hostDest string) tea.Cmd {
+func (d *DockerService) VolumeBackupCmd(ctx context.Context, volumeName, hostDest string) tea.Cmd {
 	return func() tea.Msg {
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+		ctx, cancel := context.WithTimeout(ctx, longOpTimeout)
 		defer cancel()
 		if hostDest == "" {
 			hostDest = filepath.Join(userHomeDir(), volumeName+".tar.gz")
@@ -587,8 +580,7 @@ func (d *DockerService) VolumeBackupCmd(volumeName, hostDest string) tea.Cmd {
 		if err := os.MkdirAll(hostDir, 0755); err != nil {
 			return VolumeBackupMsg{Err: fmt.Errorf("cannot create %s: %w", hostDir, err)}
 		}
-		out, err := volumeTarHelper(ctx, volumeName, hostDir,
-			fmt.Sprintf("tar czf /backup/%s -C /data .", ShellQuote(base)))
+		out, err := archiveVolume(ctx, volumeName, hostDir, base)
 		if err != nil {
 			return VolumeBackupMsg{Output: out, Err: fmt.Errorf("volume backup failed: %w: %s", err, strings.TrimSpace(out))}
 		}
@@ -600,7 +592,7 @@ func (d *DockerService) VolumeBackupCmd(volumeName, hostDest string) tea.Cmd {
 // helper container. The volume contents are replaced.
 func (d *DockerService) VolumeRestoreCmd(volumeName, hostSrc string) tea.Cmd {
 	return func() tea.Msg {
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+		ctx, cancel := context.WithTimeout(context.Background(), longOpTimeout)
 		defer cancel()
 		if hostSrc == "" {
 			hostSrc = filepath.Join(userHomeDir(), volumeName+".tar.gz")
@@ -632,9 +624,9 @@ func (d *DockerService) VolumeRestoreCmd(volumeName, hostSrc string) tea.Cmd {
 
 // VolumeExportCmd exports a volume to an explicit tar.gz path on the host using
 // the same helper-container approach as backup.
-func (d *DockerService) VolumeExportCmd(volumeName, filePath string) tea.Cmd {
+func (d *DockerService) VolumeExportCmd(ctx context.Context, volumeName, filePath string) tea.Cmd {
 	return func() tea.Msg {
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+		ctx, cancel := context.WithTimeout(ctx, longOpTimeout)
 		defer cancel()
 		if filePath == "" {
 			filePath = filepath.Join(userHomeDir(), volumeName+"-export.tar.gz")
@@ -645,8 +637,7 @@ func (d *DockerService) VolumeExportCmd(volumeName, filePath string) tea.Cmd {
 		if err := os.MkdirAll(hostDir, 0755); err != nil {
 			return VolumeExportMsg{FilePath: filePath, Err: fmt.Errorf("cannot create %s: %w", hostDir, err)}
 		}
-		out, err := volumeTarHelper(ctx, volumeName, hostDir,
-			fmt.Sprintf("tar czf /backup/%s -C /data .", ShellQuote(base)))
+		out, err := archiveVolume(ctx, volumeName, hostDir, base)
 		if err != nil {
 			return VolumeExportMsg{FilePath: filePath, Err: fmt.Errorf("volume export failed: %w: %s", err, strings.TrimSpace(out))}
 		}
@@ -666,7 +657,7 @@ func (d *DockerService) RemoveVolumesCmd(names []string) tea.Cmd {
 		removed := 0
 		var failures []string
 		for _, n := range names {
-			if err := d.cli.VolumeRemove(ctx, n, false); err != nil {
+			if err := d.api().VolumeRemove(ctx, n, false); err != nil {
 				failures = append(failures, fmt.Sprintf("%s (%v)", n, err))
 				continue
 			}

@@ -125,7 +125,7 @@ An image must pass both image limits before Dockerman removes it. The limits app
 |-------|-----------------|
 | `system` | Stopped containers, unused networks, and unused images that the limits do not protect |
 | `images` | Unused images that the limits do not protect |
-| `volumes` | All orphan volumes, including their data |
+| `volumes` | All orphan volumes, also named ones, including their data |
 | `buildx` | Unused build cache. With `buildCacheMaxAge`, only dangling cache older than that age |
 
 > **Warning**: A policy with both `enabled` and `scheduled` set to `true` runs without confirmation.

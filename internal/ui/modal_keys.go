@@ -4,8 +4,8 @@
 package ui
 
 import (
+	"context"
 	"fmt"
-	"path/filepath"
 	"strings"
 
 	"github.com/charmbracelet/bubbles/textarea"
@@ -61,6 +61,10 @@ func (m *Model) handleTextAreaModalKeys(msg tea.KeyMsg) tea.Cmd {
 	case "ctrl+enter":
 		// Optional alternate save binding for muscle memory.
 		return m.submitTextArea()
+	}
+	if key == "tab" && m.activeModal == domain.ModalEditFile {
+		m.modalTextArea.InsertString(editorTab)
+		return nil
 	}
 	// All other keys (including Enter) go to the textarea so newlines,
 	// movement, delete, etc. work as expected.
@@ -131,6 +135,9 @@ func (m *Model) handleModalKeys(msg tea.KeyMsg) tea.Cmd {
 
 	switch m.activeModal {
 	case domain.ModalConfirm:
+		if key == "ctrl+c" && m.confirmData.Action == domain.ActionQuit {
+			return tea.Quit
+		}
 		switch key {
 		case "left", "h", "right", "l", "tab", "shift+tab":
 			if m.confirmData.ActiveButton == 0 {
@@ -208,7 +215,7 @@ func (m *Model) handleModalKeys(msg tea.KeyMsg) tea.Cmd {
 			if m.formActiveField < textN {
 				m.syncInputsToForm()
 			}
-			return m.executeCleanup()
+			return m.submitCleanup()
 		case "esc":
 			m.activeModal = domain.ModalNone
 			m.modalInputs = nil
@@ -398,12 +405,18 @@ func (m *Model) handleModalKeys(msg tea.KeyMsg) tea.Cmd {
 			return m.dockerService.ListDockerContextsCmd()
 		case "enter":
 			if m.contextSel >= 0 && m.contextSel < len(m.contexts) {
+				if len(m.ops) > 0 {
+					return m.setStatus("Wait until the current tasks end, or stop them with Ctrl+X, then switch the context")
+				}
+				name := m.contexts[m.contextSel].Name
 				m.activeModal = domain.ModalNone
-				m.statusNotification = "Switching to context " + m.contexts[m.contextSel].Name
-				return m.dockerService.ConnectContextCmd(m.contexts[m.contextSel].Name)
+				return m.startOp(opExclusive, "Switching to context "+name, m.dockerService.ConnectContextCmd(name))
 			}
 		}
 		return nil
+
+	case domain.ModalTasks:
+		return m.handleTasksKey(key)
 
 	case domain.ModalCleanupPolicy:
 		switch key {
@@ -482,17 +495,18 @@ func (m *Model) handleModalKeys(msg tea.KeyMsg) tea.Cmd {
 				ref := m.imageSearchResults[m.imageSearchSel].Name
 				m.closeFormModal()
 				m.imageSearchResults = nil
-				return tea.Batch(
-					m.startOp("Pulling "+ref),
-					m.dockerService.PullImageCmd(domain.PullImageForm{ImageName: ref}),
-				)
+				return m.startTask(opPlain, "Pulling "+ref, func(ctx context.Context) tea.Cmd {
+					return m.dockerService.PullImageCmd(ctx, domain.PullImageForm{ImageName: ref})
+				})
 			}
 			term := strings.TrimSpace(m.imageSearchForm.Term)
 			if term == "" {
 				return nil
 			}
 			m.imageSearchSel = 0
-			return tea.Batch(m.startOp("Searching Docker Hub for "+term), m.dockerService.ImageSearchCmd(term))
+			return m.startTask(opPlain, "Searching Docker Hub for "+term, func(ctx context.Context) tea.Cmd {
+				return m.dockerService.ImageSearchCmd(ctx, term)
+			})
 		default:
 			if len(m.modalInputs) > 0 {
 				var cmd tea.Cmd
@@ -501,281 +515,6 @@ func (m *Model) handleModalKeys(msg tea.KeyMsg) tea.Cmd {
 				return cmd
 			}
 			return nil
-		}
-
-	case domain.ModalEditEnv:
-		switch key {
-		case "enter":
-			// Persist the edited environment variables to a <container>.env file
-			// on disk (the in-memory copy is overwritten by the next refresh).
-			m.activeModal = domain.ModalNone
-			if len(m.containers) > m.selectedIdx {
-				c := m.containers[m.selectedIdx]
-				fileName := fmt.Sprintf("%s.env", c.Name)
-				if err := writePrivateFile(fileName, []byte(strings.TrimSpace(m.editEnvForm.EnvContent))); err != nil {
-					return func() tea.Msg {
-						return docker.ActionResultMsg{Err: fmt.Errorf("failed to save env: %w", err)}
-					}
-				}
-				return func() tea.Msg {
-					return docker.ActionResultMsg{Message: "Environment saved to " + fileName}
-				}
-			}
-			return func() tea.Msg {
-				return docker.ActionResultMsg{Message: "No container selected; environment not saved"}
-			}
-		case "ctrl+enter":
-			// Insert newline at cursor position
-			content := []rune(m.editEnvForm.EnvContent)
-			if m.editEnvForm.CursorPos > len(content) {
-				m.editEnvForm.CursorPos = len(content)
-			}
-			before := string(content[:m.editEnvForm.CursorPos])
-			after := string(content[m.editEnvForm.CursorPos:])
-			m.editEnvForm.EnvContent = before + "\n" + after
-			m.editEnvForm.CursorPos++
-		case "backspace":
-			// Delete character before cursor
-			if m.editEnvForm.CursorPos > 0 {
-				content := []rune(m.editEnvForm.EnvContent)
-				if m.editEnvForm.CursorPos > len(content) {
-					m.editEnvForm.CursorPos = len(content)
-				}
-				before := string(content[:m.editEnvForm.CursorPos-1])
-				after := string(content[m.editEnvForm.CursorPos:])
-				m.editEnvForm.EnvContent = before + after
-				m.editEnvForm.CursorPos--
-			}
-		case "delete":
-			// Delete character at cursor
-			content := []rune(m.editEnvForm.EnvContent)
-			if m.editEnvForm.CursorPos < len(content) {
-				before := string(content[:m.editEnvForm.CursorPos])
-				after := string(content[m.editEnvForm.CursorPos+1:])
-				m.editEnvForm.EnvContent = before + after
-			}
-		case "left":
-			// Move cursor left
-			if m.editEnvForm.CursorPos > 0 {
-				m.editEnvForm.CursorPos--
-			}
-		case "right":
-			// Move cursor right
-			content := []rune(m.editEnvForm.EnvContent)
-			if m.editEnvForm.CursorPos < len(content) {
-				m.editEnvForm.CursorPos++
-			}
-		case "up":
-			// Move cursor up one line
-			m.editEnvForm.CursorPos = m.getCursorPosUp(m.editEnvForm.EnvContent, m.editEnvForm.CursorPos)
-		case "down":
-			// Move cursor down one line
-			m.editEnvForm.CursorPos = m.getCursorPosDown(m.editEnvForm.EnvContent, m.editEnvForm.CursorPos)
-		case "home":
-			// Move cursor to beginning of line
-			content := []rune(m.editEnvForm.EnvContent)
-			if m.editEnvForm.CursorPos > len(content) {
-				m.editEnvForm.CursorPos = len(content)
-			}
-			// Find beginning of current line
-			lineStart := m.getLineStart(m.editEnvForm.EnvContent, m.editEnvForm.CursorPos)
-			m.editEnvForm.CursorPos = lineStart
-		case "end":
-			// Move cursor to end of line
-			content := []rune(m.editEnvForm.EnvContent)
-			if m.editEnvForm.CursorPos > len(content) {
-				m.editEnvForm.CursorPos = len(content)
-			}
-			// Find end of current line
-			lineEnd := m.getLineEnd(m.editEnvForm.EnvContent, m.editEnvForm.CursorPos)
-			m.editEnvForm.CursorPos = lineEnd
-		default:
-			if isTextInputMsg(msg) {
-				// Insert character at cursor position
-				content := []rune(m.editEnvForm.EnvContent)
-				if m.editEnvForm.CursorPos > len(content) {
-					m.editEnvForm.CursorPos = len(content)
-				}
-				before := string(content[:m.editEnvForm.CursorPos])
-				after := string(content[m.editEnvForm.CursorPos:])
-				m.editEnvForm.EnvContent = before + key + after
-				m.editEnvForm.CursorPos++
-			}
-		}
-
-	case domain.ModalEditFile:
-		if key == "enter" {
-			m.activeModal = domain.ModalNone
-			cID := ""
-			if m.editFileForm.IsContainer && len(m.containers) > m.selectedIdx {
-				cID = m.containers[m.selectedIdx].ID
-			}
-			return m.dockerService.SaveFileContentCmd(m.editFileForm.FilePath, m.editFileForm.Content, m.editFileForm.IsContainer, cID)
-		} else if key == "backspace" {
-			if len(m.editFileForm.Content) > 0 {
-				m.editFileForm.Content = m.editFileForm.Content[:len(m.editFileForm.Content)-1]
-			}
-		} else if isTextInputMsg(msg) {
-			m.editFileForm.Content += key
-		}
-
-	case domain.ModalMoveFile:
-		if key == "enter" {
-			m.activeModal = domain.ModalNone
-			return m.dockerService.RenameLocalPathCmd(normalizeUserPath(m.moveFileForm.OldPath), m.moveFileForm.NewName)
-		} else if key == "backspace" {
-			if len(m.moveFileForm.NewName) > 0 {
-				m.moveFileForm.NewName = m.moveFileForm.NewName[:len(m.moveFileForm.NewName)-1]
-			}
-		} else if isTextInputMsg(msg) {
-			m.moveFileForm.NewName += key
-		}
-
-	case domain.ModalLimits:
-		switch key {
-		case "tab", "down", "up":
-			m.formActiveField = (m.formActiveField + 1) % 2
-		case "enter":
-			m.activeModal = domain.ModalNone
-			return m.dockerService.UpdateContainerLimitsCmd(m.limitsForm, m.systemStats.TotalMemory)
-		case "backspace":
-			m.updateFormField(&m.limitsForm.CPUInput, &m.limitsForm.MemoryInput, nil, nil, nil, "", true)
-		default:
-			if isTextInputMsg(msg) {
-				m.updateFormField(&m.limitsForm.CPUInput, &m.limitsForm.MemoryInput, nil, nil, nil, key, false)
-			}
-		}
-
-	case domain.ModalSaveLog:
-		switch key {
-		case "tab", "down", "up":
-			m.formActiveField = (m.formActiveField + 1) % 2
-		case "enter":
-			m.activeModal = domain.ModalNone
-			expandedDir := normalizeUserPath(m.saveLogForm.Directory)
-			expandedFileName := normalizeUserPath(m.saveLogForm.FileName)
-			fullPath := filepath.Join(expandedDir, expandedFileName)
-
-			// Check if this is a Dockerfile/Compose file save
-			if strings.HasPrefix(m.pendingViewOp, "save_") {
-				saveType := "dockerfile"
-				if strings.Contains(m.pendingViewOp, "compose") || strings.Contains(m.pendingViewOp, ".yml") {
-					saveType = "compose"
-				}
-				m.pendingViewOp = ""
-				if saveType == "compose" {
-					return m.dockerService.SaveComposeFileCmd(m.inspectContent, fullPath)
-				}
-				return m.dockerService.SaveDockerfileCmd(m.inspectContent, fullPath)
-			}
-
-			// Original log/.env/report save logic
-			switch m.saveLogForm.Kind {
-			case saveKindEnv:
-				return WriteEnvFileCmd(fullPath, m.envVarsForSave(m.saveLogForm.ContainerID))
-			case saveKindReport:
-				return m.saveReportToPathCmd(fullPath)
-			}
-			return m.dockerService.SaveContainerLogsToFileCmd(m.saveLogForm.ContainerID, fullPath)
-		case "backspace":
-			m.updateFormField(&m.saveLogForm.Directory, &m.saveLogForm.FileName, nil, nil, nil, "", true)
-		default:
-			if isTextInputMsg(msg) {
-				m.updateFormField(&m.saveLogForm.Directory, &m.saveLogForm.FileName, nil, nil, nil, key, false)
-			}
-		}
-
-	case domain.ModalPullImage:
-		switch key {
-		case "enter":
-			m.activeModal = domain.ModalNone
-			cmds := []tea.Cmd{
-				m.startOp(fmt.Sprintf("Pulling image '%s'", m.pullImageForm.ImageName)),
-				m.dockerService.PullImageCmd(m.pullImageForm),
-			}
-			return tea.Batch(cmds...)
-		case "backspace":
-			m.updateFormField(&m.pullImageForm.ImageName, nil, nil, nil, nil, "", true)
-		default:
-			if isTextInputMsg(msg) {
-				m.updateFormField(&m.pullImageForm.ImageName, nil, nil, nil, nil, key, false)
-			}
-		}
-
-	case domain.ModalScaleCompose:
-		switch key {
-		case "tab", "down", "up":
-			m.formActiveField = (m.formActiveField + 1) % 2
-		case "enter":
-			m.activeModal = domain.ModalNone
-			return m.dockerService.ScaleComposeServiceCmd(m.scaleComposeForm)
-		case "backspace":
-			m.updateFormField(&m.scaleComposeForm.ServiceName, &m.scaleComposeForm.Replicas, nil, nil, nil, "", true)
-		default:
-			if isTextInputMsg(msg) {
-				m.updateFormField(&m.scaleComposeForm.ServiceName, &m.scaleComposeForm.Replicas, nil, nil, nil, key, false)
-			}
-		}
-
-	case domain.ModalRunContainer:
-		switch key {
-		case "tab", "down":
-			m.formActiveField = (m.formActiveField + 1) % 5
-		case "up":
-			m.formActiveField = (m.formActiveField + 4) % 5
-		case "enter":
-			m.activeModal = domain.ModalNone
-			return m.dockerService.RunContainerCmd(m.runForm)
-		case "backspace":
-			m.updateFormField(&m.runForm.ImageName, &m.runForm.ContainerName, &m.runForm.PortBindings, &m.runForm.EnvVars, &m.runForm.VolumeMount, "", true)
-		default:
-			char := key
-			if key == "space" {
-				char = " "
-			}
-			if len([]rune(char)) == 1 {
-				m.updateFormField(&m.runForm.ImageName, &m.runForm.ContainerName, &m.runForm.PortBindings, &m.runForm.EnvVars, &m.runForm.VolumeMount, char, false)
-			}
-		}
-
-	case domain.ModalCreateNetwork:
-		switch key {
-		case "tab", "down":
-			m.formActiveField = (m.formActiveField + 1) % 3
-		case "up":
-			m.formActiveField = (m.formActiveField + 2) % 3
-		case "enter":
-			m.activeModal = domain.ModalNone
-			return m.dockerService.CreateNetworkCmd(m.createNetForm)
-		case "backspace":
-			m.updateFormField(&m.createNetForm.Name, &m.createNetForm.Driver, &m.createNetForm.Subnet, nil, nil, "", true)
-		default:
-			char := key
-			if key == "space" {
-				char = " "
-			}
-			if len([]rune(char)) == 1 {
-				m.updateFormField(&m.createNetForm.Name, &m.createNetForm.Driver, &m.createNetForm.Subnet, nil, nil, char, false)
-			}
-		}
-
-	case domain.ModalCreateVolume:
-		switch key {
-		case "tab", "down", "up":
-			m.formActiveField = (m.formActiveField + 1) % 2
-		case "enter":
-			m.activeModal = domain.ModalNone
-			return m.dockerService.CreateVolumeCmd(m.createVolForm)
-		case "backspace":
-			m.updateFormField(&m.createVolForm.Name, &m.createVolForm.Driver, nil, nil, nil, "", true)
-		default:
-			char := key
-			if key == "space" {
-				char = " "
-			}
-			if len([]rune(char)) == 1 {
-				m.updateFormField(&m.createVolForm.Name, &m.createVolForm.Driver, nil, nil, nil, char, false)
-			}
 		}
 	}
 

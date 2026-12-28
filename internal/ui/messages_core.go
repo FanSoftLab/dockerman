@@ -47,65 +47,12 @@ func (m *Model) handleCoreMessages(msg tea.Msg) (stop bool, cmds []tea.Cmd) {
 			m.activeModal = domain.ModalConnectivity
 		}
 
-	case copyStepMsg:
-		// Continue sequential copy
-		return true, []tea.Cmd{m.executeNextCopy(msg.Index)}
-
 	case docker.PullProgressMsg:
-		// Layer-progress stream from an image pull: surface the label in the
-		// footer op area and keep listening until the stream closes.
-		if msg.Label != "" && m.opRunning {
-			m.opLabel = msg.Label
-		}
 		if !msg.Finished && msg.Ch != nil {
 			cmds = append(cmds, docker.ListenPullProgressCmd(msg.Ch))
 		}
 
 	case docker.ActionResultMsg:
-		// Handle Dockerfile/Compose file view operations
-		if m.pendingViewOp != "" {
-			viewOp := m.pendingViewOp
-			m.pendingViewOp = ""
-			m.opRunning = false
-			m.opTotal = 0
-			m.opDone = 0
-			if msg.Err != nil {
-				m.notifyError("Cannot fetch file: " + msg.Err.Error() + ". Check path and daemon access.")
-			} else {
-				// Display in inspect modal with save hint
-				m.inspectTitle = "Dockerfile"
-				if viewOp == "compose" {
-					m.inspectTitle = "docker-compose.yml"
-				}
-				m.inspectContent = msg.Message
-				m.inspectViewport.SetContent(msg.Message)
-				m.inspectViewport.GotoTop()
-				m.activeModal = domain.ModalInspect
-				m.statusNotification = "Loaded - press [S] to save"
-			}
-			return true, cmds
-		}
-
-		// Multi-step operations (e.g. Disk Cleanup) report one result per step.
-		// Keep the progress bar alive until every step has reported back.
-		if m.opRunning && m.opTotal > 1 {
-			m.opDone++
-			if m.opDone < m.opTotal {
-				if msg.Err != nil {
-					m.notifyError("Cleanup step failed: " + msg.Err.Error() + ". Check daemon connection.")
-				} else {
-					m.statusNotification = msg.Message
-				}
-				// Refresh disk between cleanup steps so Storage numbers move.
-				cmds = append(cmds, m.dockerService.FetchDiskUsageCmdForce())
-				return true, cmds
-			}
-		}
-		// Any in-flight file operation has now completed; stop the progress
-		// animation regardless of success/failure.
-		m.opRunning = false
-		m.opTotal = 0
-		m.opDone = 0
 		if msg.Err != nil {
 			m.notifyError("Action failed: " + msg.Err.Error() + ". Check daemon connection.")
 		} else {
@@ -128,16 +75,14 @@ func (m *Model) handleCoreMessages(msg tea.Msg) (stop bool, cmds []tea.Cmd) {
 		cmds = append(cmds, tea.Tick(2*time.Second, func(t time.Time) tea.Msg {
 			return DiskRefreshTickMsg(t)
 		}))
-		if msg.Err == nil {
-			if m.currentSection == domain.SectionContainers {
-				if m.currentTab == domain.TabFiles {
-					// Re-fetch both panes so uploads/downloads/moves/deletes
-					// are reflected immediately (the container listing cache is
-					// bypassed here).
-					cmds = append(cmds, m.refreshFilePanesCmd())
-				} else {
-					cmds = append(cmds, m.loadContainerTabContentCmd())
-				}
+		if m.currentSection == domain.SectionContainers {
+			if m.currentTab == domain.TabFiles {
+				// Re-fetch both panes so uploads/downloads/moves/deletes
+				// are reflected immediately (the container listing cache is
+				// bypassed here). A failed batch can still change files.
+				cmds = append(cmds, m.refreshFilePanesCmd())
+			} else if msg.Err == nil {
+				cmds = append(cmds, m.loadContainerTabContentCmd())
 			}
 		}
 		// Do not short-circuit Update: a plain action result must still let the
@@ -160,7 +105,9 @@ func (m *Model) handleCoreMessages(msg tea.Msg) (stop bool, cmds []tea.Cmd) {
 
 	case docker.ContextSwitchMsg:
 		if msg.OK {
+			m.dropQueuedOps()
 			m.statusNotification = "Switched to context " + msg.Name + "; refreshing data..."
+			cmds = append(cmds, m.resetForNewDaemon())
 			cmds = append(cmds, m.refreshAllData()...)
 		} else {
 			m.notifyError("Cannot switch context: " + msg.Err.Error() + ". Check context name and daemon.")
@@ -300,8 +247,19 @@ func (m *Model) handleCoreMessages(msg tea.Msg) (stop bool, cmds []tea.Cmd) {
 
 	case docker.SystemStatsMsg:
 		if msg.Err != nil {
-			m.err = msg.Err
+			// A busy daemon misses this 3s poll now and then, so one miss says
+			// nothing. The next success restores the state.
+			m.statsMisses++
+			if m.statsMisses == 3 {
+				m.systemStats.Connected = false
+				m.notifyError("Docker does not respond: " + msg.Err.Error())
+				m.markDirty()
+			}
 		} else {
+			if m.statsMisses >= 3 {
+				m.notifyInfo("Docker responds again")
+			}
+			m.statsMisses = 0
 			m.systemStats = msg.Stats
 			// Sidebar counts are derived from already-loaded slices rather
 			// than re-fetched on every stats tick (see FetchSystemStatsCmd).

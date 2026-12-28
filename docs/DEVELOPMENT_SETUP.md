@@ -2,7 +2,7 @@
 
 ## Prerequisites
 
-- **Go 1.27+** — [Install Go](https://go.dev/doc/install)
+- **Go 1.27+** — [Install Go](https://go.dev/doc/install). `go.mod` sets the toolchain to 1.27.5 for its security fixes
 - **Docker** — Running Docker daemon for integration tests
 - **Make** — For build automation
 
@@ -86,8 +86,8 @@ go vet ./...
 ### Lint (requires golangci-lint)
 
 ```bash
-# Install golangci-lint
-go install github.com/golangci/golangci-lint/cmd/golangci-lint@latest
+# Install golangci-lint v2
+go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@latest
 
 # Run linter
 golangci-lint run
@@ -138,6 +138,8 @@ dockerman/
     ├── docker/               # Engine API + docker/compose CLI wrappers
     │   ├── client.go         # DockerClient = 6 role interfaces (System/Container/Image/Network/Volume/Events)
     │   ├── service.go        # DockerService: every UI action as an async tea.Cmd
+    │   ├── session.go        # current client, context switch, exec with exit code
+    │   ├── extract.go        # safe archive extraction, `ls` line parser
     │   ├── *_ext.go          # per-resource command groups
     │   ├── volumes_archive_security.go  # tar-slip pre-flight for volume restore
     │   └── types_v28_compat.go          # aliases bridging the docker v28 type reshuffle
@@ -146,6 +148,10 @@ dockerman/
         ├── update.go         # the update loop (message switch)
         ├── messages_*.go     # per-domain message handlers
         ├── section_keys.go   # per-section key routing
+        ├── ops.go            # task queue: conflicts, steps, progress, quit check
+        ├── tasks.go          # task list, stop, compose watch
+        ├── editor.go         # file editor: exact round trip of content
+        ├── sanitize.go       # removes unsafe terminal sequences
         ├── modal_keys.go modal_dispatch.go modal_view*.go
         ├── images.go volumes.go compose.go   # tabbed workspaces
         ├── tab_nav.go action_bar.go logpane.go logs_view.go

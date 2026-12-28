@@ -10,7 +10,9 @@ import "dockerman/internal/docker"
 import "dockerman/internal/domain"
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -92,6 +94,7 @@ type Model struct {
 	ToastState
 	palette PaletteState
 
+	// err is a startup failure. Later daemon errors must not end the session.
 	err error
 
 	// footerCache memoizes the rendered footer. computeLayout runs on every
@@ -200,6 +203,7 @@ func NewModel() *Model {
 			createNetForm:     domain.CreateNetworkForm{Name: "my_network", Driver: "bridge"},
 			createVolForm:     domain.CreateVolumeForm{Name: "my_volume", Driver: "local"},
 			opSpinner:         newOpSpinner(),
+			tasks:             newTaskControl(),
 			actionBarExpanded: true, // full action bar by default; '.' collapses
 		},
 		ComposeState: ComposeState{
@@ -308,7 +312,7 @@ func (m *Model) savePrefs() {
 	if err != nil {
 		return
 	}
-	_ = os.WriteFile(path, data, 0644)
+	_ = os.WriteFile(path, data, 0644) //nolint:gosec // preferences hold no secrets
 }
 
 // SavePrefs persists the current sort preferences and active section. It is the
@@ -443,37 +447,6 @@ func newOpSpinner() spinner.Model {
 // startOp marks a file operation as running, records its label, and returns the
 // command that drives the progress indicator (a spinner tick). Always starts
 // the spinner so both single-step and multi-step ops animate continuously.
-func (m *Model) startOp(label string) tea.Cmd {
-	m.opRunning = true
-	m.opLabel = label
-	m.opTotal = 1
-	m.opDone = 0
-	// Reset spinner so a fresh sequence begins for each operation.
-	m.opSpinner = newOpSpinner()
-	return m.opSpinner.Tick
-}
-
-// startOpSteps is like startOp but for multi-step batches (copy, cleanup, …).
-// total is the number of steps; the footer shows a determinate bar plus spinner.
-func (m *Model) startOpSteps(label string, total int) tea.Cmd {
-	cmd := m.startOp(label)
-	if total < 1 {
-		total = 1
-	}
-	m.opTotal = total
-	m.opDone = 0
-	return cmd
-}
-
-// startOperation runs a long-running operation behind the inline progress
-// indicator only: no modal, no raw command output. The footer progress bar
-// (spinner or step bar) communicates that work is in flight, and the status
-// line carries the completion summary.
-func (m *Model) startOperation(label string, opCmd tea.Cmd) tea.Cmd {
-	start := m.startOp(label)
-	return tea.Batch(opCmd, start)
-}
-
 func (m *Model) activeContainerID() string {
 	if c := m.getSelectedContainer(); c != nil {
 		return c.ID
@@ -740,6 +713,7 @@ func newModalTextArea(content string) textarea.Model {
 	ta.SetWidth(70)
 	ta.SetHeight(18)
 	ta.CharLimit = 0 // unlimited
+	ta.MaxHeight = 0 // the default stops Enter at 99 lines
 	ta.ShowLineNumbers = true
 	ta.Focus()
 	// Enter inserts a newline (default). Save is Ctrl+S / Ctrl+Enter.
@@ -1354,24 +1328,6 @@ func (m *Model) visibleListIndex(total, y, dataTop, selectedIdx int) int {
 	return idx
 }
 
-// visibleListIndexWithMax is like visibleListIndex but uses an explicit
-// maxLines window (needed for compose sub-lists that are shorter than the
-// main table height).
-func (m *Model) visibleListIndexWithMax(total, y, dataTop, selectedIdx, maxLines int) int {
-	if total <= 0 || y < dataTop {
-		return -1
-	}
-	if maxLines < 1 {
-		maxLines = 10
-	}
-	startIdx := calculateScrollOffset(selectedIdx, total, maxLines)
-	idx := startIdx + (y - dataTop)
-	if idx < 0 || idx >= total {
-		return -1
-	}
-	return idx
-}
-
 // splitDetailActive reports whether the master-detail panes should render for
 // the current section/tab. Off unless the user opts in via prefs, and below
 // the splitMinWorkspaceWidth floor it is suppressed: each pane would fall to
@@ -1699,38 +1655,34 @@ func (m *Model) executeConfirmAction() tea.Cmd {
 	var cmds []tea.Cmd
 	switch m.confirmData.Action {
 	case domain.ActionRemoveContainer:
-		cmds = append(cmds, m.startOp("Removing container "+m.confirmData.TargetName))
-		cmds = append(cmds, m.dockerService.RemoveContainerCmd(m.confirmData.TargetID))
+		cmds = append(cmds, m.startOp(opLifecycle, "Removing container "+m.confirmData.TargetName, m.dockerService.RemoveContainerCmd(m.confirmData.TargetID)))
 	case domain.ActionRemoveImage:
-		cmds = append(cmds, m.startOp("Removing image "+m.confirmData.TargetName))
-		cmds = append(cmds, m.dockerService.RemoveImageCmd(m.confirmData.TargetID))
+		cmds = append(cmds, m.startOp(opPlain, "Removing image "+m.confirmData.TargetName, m.dockerService.RemoveImageCmd(m.confirmData.TargetID)))
 	case domain.ActionRemoveVolume:
 		// TargetID carries a comma-separated list when the orphan-volumes modal
 		// confirmed a multi-selection.
 		names := strings.Split(m.confirmData.TargetID, ",")
-		cmds = append(cmds, m.startOp("Removing volume "+m.confirmData.TargetName))
+		remove := m.dockerService.RemoveVolumeCmd(m.confirmData.TargetID)
 		if len(names) > 1 {
-			cmds = append(cmds, m.dockerService.RemoveVolumesCmd(names))
-		} else {
-			cmds = append(cmds, m.dockerService.RemoveVolumeCmd(m.confirmData.TargetID))
+			remove = m.dockerService.RemoveVolumesCmd(names)
 		}
+		cmds = append(cmds, m.startOp(opLifecycle, "Removing volume "+m.confirmData.TargetName, remove))
 	case domain.ActionRemoveNetwork:
-		cmds = append(cmds, m.startOp("Removing network "+m.confirmData.TargetName))
-		cmds = append(cmds, m.dockerService.RemoveNetworkCmd(m.confirmData.TargetID))
+		cmds = append(cmds, m.startOp(opLifecycle, "Removing network "+m.confirmData.TargetName, m.dockerService.RemoveNetworkCmd(m.confirmData.TargetID)))
 	case domain.ActionPruneSystem:
-		cmds = append(cmds, m.startOperation("Pruning Docker resources", m.dockerService.PruneSystemCmd()))
+		cmds = append(cmds, m.startTask(opCleanup, "Pruning Docker resources", func(ctx context.Context) tea.Cmd {
+			return m.dockerService.PruneSystemCmd(ctx)
+		}))
 	case domain.ActionKillProcess:
 		if len(m.containers) > m.selectedIdx {
 			c := m.containers[m.selectedIdx]
-			cmds = append(cmds, m.startOp("Killing process "+m.confirmData.TargetName))
-			cmds = append(cmds, m.dockerService.KillContainerProcessCmd(c.ID, m.confirmData.TargetID))
+			cmds = append(cmds, m.startOp(opPlain, "Killing process "+m.confirmData.TargetName, m.dockerService.KillContainerProcessCmd(c.ID, m.confirmData.TargetID)))
 		}
 	case domain.ActionOverwriteFile:
 		return m.executeOverwriteAction()
 	case domain.ActionOverwriteBatch:
 		return m.executeCopyBatch()
 	case domain.ActionDeleteSelection:
-		cmds = append(cmds, m.startOp("Deleting selection"))
 		cmds = append(cmds, m.deletePendingCmd())
 		m.pendingDeletes = nil
 	case domain.ActionPruneBuildxSourceCache:
@@ -1740,93 +1692,113 @@ func (m *Model) executeConfirmAction() tea.Cmd {
 			m.statusNotification = docker.UnsupportedMsg("buildx")
 			return nil
 		}
-		cmds = append(cmds, m.startOperation("Cleaning build cache", m.dockerService.PruneBuildxSourceCacheCmd()))
+		cmds = append(cmds, m.startTask(opCacheCleanup, "Cleaning build cache", func(ctx context.Context) tea.Cmd {
+			return m.dockerService.PruneBuildxSourceCacheCmd(ctx)
+		}))
 	case domain.ActionPruneBuildxAll:
 		if docker.IsPodman() {
 			m.statusNotification = docker.UnsupportedMsg("buildx")
 			return nil
 		}
-		cmds = append(cmds, m.startOperation("Cleaning all build cache", m.dockerService.PruneBuildxAllCmd()))
+		cmds = append(cmds, m.startTask(opCacheCleanup, "Cleaning all build cache", func(ctx context.Context) tea.Cmd {
+			return m.dockerService.PruneBuildxAllCmd(ctx)
+		}))
 	case domain.ActionOpenCleanupForm:
 		m.openCleanupForm()
 	case domain.ActionUpdateImage:
 		// Single-image re-pull (Images section [u]). TargetID is the image ID.
-		cmds = append(cmds, m.startOp("Updating image "+m.confirmData.TargetName))
-		cmds = append(cmds, m.dockerService.ImageUpdateCmd(m.confirmData.TargetID))
+		cmds = append(cmds, m.startTask(opPlain, "Updating image "+m.confirmData.TargetName, func(ctx context.Context) tea.Cmd {
+			return m.dockerService.ImageUpdateCmd(ctx, m.confirmData.TargetID)
+		}))
 	case domain.ActionUpdateAllImages:
-		cmds = append(cmds, m.startOperation("Updating all images", m.dockerService.UpdateAllImagesCmd()))
+		cmds = append(cmds, m.startTask(opLifecycle, "Updating all images", func(ctx context.Context) tea.Cmd {
+			return m.dockerService.UpdateAllImagesCmd(ctx)
+		}))
 	case domain.ActionRestartAll:
-		cmds = append(cmds, m.startOperation("Restarting all containers", m.dockerService.RestartAllContainersCmd()))
+		cmds = append(cmds, m.startOp(opLifecycle, "Restarting all containers", m.dockerService.RestartAllContainersCmd()))
 	case domain.ActionRemoveStopped:
-		cmds = append(cmds, m.startOperation("Removing stopped containers", m.dockerService.RemoveStoppedContainersCmd()))
+		cmds = append(cmds, m.startTask(opCleanup, "Removing stopped containers", func(ctx context.Context) tea.Cmd {
+			return m.dockerService.RemoveStoppedContainersCmd(ctx)
+		}))
 	case domain.ActionPruneNetworks:
-		cmds = append(cmds, m.startOperation("Pruning unused networks", m.dockerService.PruneNetworksCmd()))
+		cmds = append(cmds, m.startTask(opCleanup, "Pruning unused networks", func(ctx context.Context) tea.Cmd {
+			return m.dockerService.PruneNetworksCmd(ctx)
+		}))
 	case domain.ActionPruneOrphanVolumes:
-		cmds = append(cmds, m.startOperation("Pruning orphan volumes", m.dockerService.PruneOrphanVolumesCmd()))
+		cmds = append(cmds, m.startTask(opCleanup, "Pruning orphan volumes", func(ctx context.Context) tea.Cmd {
+			return m.dockerService.PruneOrphanVolumesCmd(ctx)
+		}))
 
 	case domain.ActionManageRuntime:
 		// Batch the runtime-maintenance commands. The confirm modal already
 		// showed the risk + what is preserved, so this reuses the existing
 		// commands rather than inventing a new one.
-		cmds = append(cmds, m.startOp("Managing runtime (restart all, prune stopped/orphan)"))
-		cmds = append(cmds, m.dockerService.RestartAllContainersCmd())
-		cmds = append(cmds, m.dockerService.RemoveStoppedContainersCmd())
-		cmds = append(cmds, m.dockerService.PruneNetworksCmd())
-		cmds = append(cmds, m.dockerService.PruneOrphanVolumesCmd())
+		op := m.newTask(opCleanup, "Managing runtime (restart all, prune stopped/orphan)")
+		op.steps = []tea.Cmd{
+			m.dockerService.RestartAllContainersCmd(),
+			m.dockerService.RemoveStoppedContainersCmd(op.ctx),
+			m.dockerService.PruneNetworksCmd(op.ctx),
+			m.dockerService.PruneOrphanVolumesCmd(op.ctx),
+		}
+		cmds = append(cmds, m.submitOp(op))
 
 	// --- Phase 1 container lifecycle ---
 	case domain.ActionPauseContainer:
-		cmds = append(cmds, m.startOp("Pausing "+m.confirmData.TargetName))
-		cmds = append(cmds, m.dockerService.ContainerPauseCmd(m.confirmData.TargetID))
+		cmds = append(cmds, m.startOp(opLifecycle, "Pausing "+m.confirmData.TargetName, m.dockerService.ContainerPauseCmd(m.confirmData.TargetID)))
 	case domain.ActionUnpauseContainer:
-		cmds = append(cmds, m.startOp("Unpausing "+m.confirmData.TargetName))
-		cmds = append(cmds, m.dockerService.ContainerUnpauseCmd(m.confirmData.TargetID))
+		cmds = append(cmds, m.startOp(opLifecycle, "Unpausing "+m.confirmData.TargetName, m.dockerService.ContainerUnpauseCmd(m.confirmData.TargetID)))
 	case domain.ActionRecreateContainer:
-		cmds = append(cmds, m.startOp("Recreating "+m.confirmData.TargetName))
-		cmds = append(cmds, m.dockerService.ContainerRecreateCmd(m.confirmData.TargetID))
+		cmds = append(cmds, m.startOp(opLifecycle, "Recreating "+m.confirmData.TargetName, m.dockerService.ContainerRecreateCmd(m.confirmData.TargetID)))
 	case domain.ActionExportContainer:
 		path := filepath.Join(userHomeDir(), m.confirmData.TargetName+".tar")
-		cmds = append(cmds, m.startOp("Exporting "+m.confirmData.TargetName))
-		cmds = append(cmds, m.dockerService.ContainerExportCmd(m.confirmData.TargetID, path))
+		cmds = append(cmds, m.startTask(opPlain, "Exporting "+m.confirmData.TargetName, func(ctx context.Context) tea.Cmd {
+			return m.dockerService.ContainerExportCmd(ctx, m.confirmData.TargetID, path)
+		}))
 
 	// --- Phase 1 image lifecycle ---
 
 	case domain.ActionRemoveDangling:
-		cmds = append(cmds, m.startOp("Removing dangling images"))
-		cmds = append(cmds, m.dockerService.RemoveDanglingCmd())
+		cmds = append(cmds, m.startTask(opCleanup, "Removing dangling images", func(ctx context.Context) tea.Cmd {
+			return m.dockerService.RemoveDanglingCmd(ctx)
+		}))
 	case domain.ActionRemoveUnused:
-		cmds = append(cmds, m.startOp("Removing unused images"))
-		cmds = append(cmds, m.dockerService.RemoveUnusedCmd("", 0))
+		cmds = append(cmds, m.startTask(opCleanup, "Removing unused images", func(ctx context.Context) tea.Cmd {
+			return m.dockerService.RemoveUnusedCmd(ctx, "", 0)
+		}))
 
 	// --- Phase 1 volume data operations ---
 	case domain.ActionBackupVolume:
-		cmds = append(cmds, m.startOp("Backing up volume "+m.confirmData.TargetName))
-		cmds = append(cmds, m.dockerService.VolumeBackupCmd(m.confirmData.TargetID, ""))
+		cmds = append(cmds, m.startTask(opLifecycle, "Backing up volume "+m.confirmData.TargetName, func(ctx context.Context) tea.Cmd {
+			return m.dockerService.VolumeBackupCmd(ctx, m.confirmData.TargetID, "")
+		}))
 	case domain.ActionRestoreVolume:
-		cmds = append(cmds, m.startOp("Restoring volume "+m.confirmData.TargetName))
-		cmds = append(cmds, m.dockerService.VolumeRestoreCmd(m.confirmData.TargetID, ""))
+		cmds = append(cmds, m.startOp(opLifecycle, "Restoring volume "+m.confirmData.TargetName, m.dockerService.VolumeRestoreCmd(m.confirmData.TargetID, "")))
 
 	// --- Phase 1 compose lifecycle ---
 	case domain.ActionComposeRecreate:
-		cmds = append(cmds, m.startOp("Recreating stack "+m.confirmData.TargetName))
-		cmds = append(cmds, m.dockerService.ComposeRecreateCmd(m.confirmData.TargetID, m.confirmData.ConfigPath))
+		cmds = append(cmds, m.startOp(opLifecycle, "Recreating stack "+m.confirmData.TargetName, m.dockerService.ComposeRecreateCmd(m.confirmData.TargetID, m.confirmData.ConfigPath)))
 	case domain.ActionComposePull:
-		cmds = append(cmds, m.startOp("Pulling images for "+m.confirmData.TargetName))
-		cmds = append(cmds, m.dockerService.ComposePullCmd(m.confirmData.TargetID, m.confirmData.ConfigPath))
+		cmds = append(cmds, m.startTask(opLifecycle, "Pulling images for "+m.confirmData.TargetName, func(ctx context.Context) tea.Cmd {
+			return m.dockerService.ComposePullCmd(ctx, m.confirmData.TargetID, m.confirmData.ConfigPath)
+		}))
 	case domain.ActionComposeBuild:
-		cmds = append(cmds, m.startOp("Building stack "+m.confirmData.TargetName))
-		cmds = append(cmds, m.dockerService.ComposeBuildCmd(m.confirmData.TargetID, m.confirmData.ConfigPath))
+		cmds = append(cmds, m.startTask(opLifecycle, "Building stack "+m.confirmData.TargetName, func(ctx context.Context) tea.Cmd {
+			return m.dockerService.ComposeBuildCmd(ctx, m.confirmData.TargetID, m.confirmData.ConfigPath)
+		}))
 	case domain.ActionComposeUpdate:
-		cmds = append(cmds, m.startOp("Updating stack "+m.confirmData.TargetName))
-		cmds = append(cmds, m.dockerService.ComposeUpdateCmd(m.confirmData.TargetID, m.confirmData.ConfigPath))
+		cmds = append(cmds, m.startTask(opLifecycle, "Updating stack "+m.confirmData.TargetName, func(ctx context.Context) tea.Cmd {
+			return m.dockerService.ComposeUpdateCmd(ctx, m.confirmData.TargetID, m.confirmData.ConfigPath)
+		}))
 	case domain.ActionComposeWatch:
-		cmds = append(cmds, m.startOp("Starting compose watch for "+m.confirmData.TargetName))
-		cmds = append(cmds, m.dockerService.ComposeWatchCmd(m.confirmData.TargetID, m.confirmData.ConfigPath))
+		cmds = append(cmds, m.startWatch(m.confirmData.TargetID, m.confirmData.ConfigPath))
 	case domain.ActionComposeDown:
-		cmds = append(cmds, m.startOp("Stopping compose stack "+m.confirmData.TargetName))
-		cmds = append(cmds, m.dockerService.ComposeDownCmd(m.confirmData.TargetID, m.confirmData.ConfigPath))
+		cmds = append(cmds, m.startOp(opLifecycle, "Stopping compose stack "+m.confirmData.TargetName, m.dockerService.ComposeDownCmd(m.confirmData.TargetID, m.confirmData.ConfigPath)))
 	case domain.ActionRunCleanupPolicy:
-		cmds = append(cmds, m.runCleanupPolicyCmd(m.confirmData.TargetID)...)
+		cmds = append(cmds, m.runCleanupPolicyCmd(m.confirmData.TargetID))
+	case domain.ActionDiskCleanup:
+		return m.executeCleanup()
+	case domain.ActionQuit:
+		return tea.Quit
 	}
 	return tea.Batch(cmds...)
 }
@@ -1836,8 +1808,8 @@ func (m *Model) executeConfirmAction() tea.Cmd {
 // both enabled and scheduled. The policy limits must hold for every scope:
 // `system prune` cannot keep the last N images, so a system policy with image
 // limits prunes each resource type on its own.
-func (m *Model) runCleanupPolicyCmd(id string) []tea.Cmd {
-	var cmds []tea.Cmd
+func (m *Model) runCleanupPolicyCmd(id string) tea.Cmd {
+	var steps []tea.Cmd
 	var p *domain.CleanupPolicy
 	for i := range m.cleanupPolicies {
 		if m.cleanupPolicies[i].ID == id {
@@ -1846,36 +1818,34 @@ func (m *Model) runCleanupPolicyCmd(id string) []tea.Cmd {
 		}
 	}
 	if p == nil {
-		return cmds
+		return nil
 	}
+	op := m.newTask(opCleanup, "Cleanup policy: "+p.Name)
 	imageLimits := strings.TrimSpace(p.ImagesOlderThan) != "" || p.KeepLastImages > 0
 	pruneImages := p.HasScope(domain.ScopeImages)
 	if p.HasScope(domain.ScopeSystem) {
-		cmds = append(cmds, m.startOp("Running cleanup policy: system prune"))
 		if imageLimits {
-			cmds = append(cmds, m.dockerService.ContainersPruneUntilCmd(""), m.dockerService.PruneNetworksCmd())
+			steps = append(steps, m.dockerService.ContainersPruneUntilCmd(op.ctx, "", ""), m.dockerService.PruneNetworksCmd(op.ctx))
 			pruneImages = true
 		} else {
-			cmds = append(cmds, m.dockerService.PruneSystemCmd())
+			steps = append(steps, m.dockerService.PruneSystemCmd(op.ctx))
 		}
 	}
 	if pruneImages {
-		cmds = append(cmds, m.startOp("Running cleanup policy: prune images"))
-		cmds = append(cmds, m.dockerService.RemoveUnusedCmd(p.ImagesOlderThan, p.KeepLastImages))
+		steps = append(steps, m.dockerService.RemoveUnusedCmd(op.ctx, p.ImagesOlderThan, p.KeepLastImages))
 	}
 	if p.HasScope(domain.ScopeBuildx) {
-		cmds = append(cmds, m.startOp("Running cleanup policy: rotate build cache"))
 		if age := strings.TrimSpace(p.BuildCacheMaxAge); age != "" {
-			cmds = append(cmds, m.dockerService.BuildxPruneUntilCmd(age))
+			steps = append(steps, m.dockerService.BuildxPruneUntilCmd(op.ctx, age))
 		} else {
-			cmds = append(cmds, m.dockerService.PruneBuildxAllCmd())
+			steps = append(steps, m.dockerService.PruneBuildxAllCmd(op.ctx))
 		}
 	}
 	if p.HasScope(domain.ScopeVolumes) {
-		cmds = append(cmds, m.startOp("Running cleanup policy: prune orphan volumes"))
-		cmds = append(cmds, m.dockerService.PruneOrphanVolumesCmd())
+		steps = append(steps, m.dockerService.PruneOrphanVolumesCmd(op.ctx))
 	}
-	return cmds
+	op.steps = steps
+	return m.submitOp(op)
 }
 
 // openCleanupForm opens the disk-cleanup modal with optional filters empty
@@ -1929,45 +1899,11 @@ func (m *Model) openCleanupFormPreset(preset string) {
 	m.lastModalInit = domain.ModalNone // force re-init inputs
 }
 
-// executeOverwriteAction performs the file operation after user confirms overwrite.
+// executeOverwriteAction performs the local move that the user confirmed.
 func (m *Model) executeOverwriteAction() tea.Cmd {
-	var cmds []tea.Cmd
-	src := m.confirmData.SrcPath
-	dst := m.confirmData.DstPath
-	isContainer := m.confirmData.IsContainer
-	isMove := m.confirmData.IsMove
-	containerID := m.confirmData.ContainerID
-
-	if isContainer && containerID != "" && len(m.containers) > m.selectedIdx {
-		c := m.containers[m.selectedIdx]
-		if isMove {
-			cmd := m.dockerService.RenameContainerPathCmd(c.ID, src, filepath.Base(dst))
-			cmds = append(cmds, cmd, m.startOp(fmt.Sprintf("Moving %s → %s", filepath.Base(src), filepath.Base(dst))))
-			cmds = append(cmds, m.dockerService.ListContainerDirCmd(c.ID, m.containerPath))
-		} else {
-			// Copy container -> local or local -> container
-			if m.confirmData.IsMove { // This is actually copy for container
-				cmd := m.dockerService.DownloadFromContainerCmd(c.ID, src, filepath.Dir(dst))
-				cmds = append(cmds, cmd, m.startOp(fmt.Sprintf("Copying %s → local", filepath.Base(src))))
-			} else {
-				cmd := m.dockerService.UploadToContainerCmd(c.ID, src, filepath.Dir(dst))
-				cmds = append(cmds, cmd, m.startOp(fmt.Sprintf("Copying %s → container", filepath.Base(src))))
-			}
-		}
-	} else {
-		// Local file operations
-		if isMove {
-			cmd := m.dockerService.RenameLocalPathCmd(src, filepath.Base(dst))
-			cmds = append(cmds, cmd, m.startOp(fmt.Sprintf("Moving %s → %s", filepath.Base(src), filepath.Base(dst))))
-			cmds = append(cmds, m.dockerService.FetchLocalFilesCmd(m.localPath))
-		} else {
-			// For local copy, we'd need a copy command - for now just use rename as move
-			cmd := m.dockerService.RenameLocalPathCmd(src, filepath.Base(dst))
-			cmds = append(cmds, cmd, m.startOp(fmt.Sprintf("Moving %s → %s", filepath.Base(src), filepath.Base(dst))))
-			cmds = append(cmds, m.dockerService.FetchLocalFilesCmd(m.localPath))
-		}
-	}
-	return tea.Batch(cmds...)
+	src, dst := m.confirmData.SrcPath, m.confirmData.DstPath
+	return m.startOp(opPlain, fmt.Sprintf("Moving %s → %s", filepath.Base(src), filepath.Base(dst)),
+		m.dockerService.RenameLocalPathCmd(src, filepath.Base(dst)))
 }
 
 func (m *Model) submitModal() tea.Cmd {
@@ -1977,51 +1913,61 @@ func (m *Model) submitModal() tea.Cmd {
 		m.activeModal = domain.ModalNone
 		m.modalInputs = nil
 		m.lastModalInit = domain.ModalNone
-		return m.dockerService.RunContainerCmd(m.runForm)
+		return m.startOp(opLifecycle, "Creating container "+m.runForm.ContainerName, m.dockerService.RunContainerCmd(m.runForm))
 	case domain.ModalCreateNetwork:
 		m.activeModal = domain.ModalNone
 		m.modalInputs = nil
 		m.lastModalInit = domain.ModalNone
-		return m.dockerService.CreateNetworkCmd(m.createNetForm)
+		return m.startOp(opLifecycle, "Creating network "+m.createNetForm.Name, m.dockerService.CreateNetworkCmd(m.createNetForm))
 	case domain.ModalCreateVolume:
 		m.activeModal = domain.ModalNone
 		m.modalInputs = nil
 		m.lastModalInit = domain.ModalNone
-		return m.dockerService.CreateVolumeCmd(m.createVolForm)
+		return m.startOp(opLifecycle, "Creating volume "+m.createVolForm.Name, m.dockerService.CreateVolumeCmd(m.createVolForm))
 	case domain.ModalLimits:
 		m.activeModal = domain.ModalNone
 		m.modalInputs = nil
 		m.lastModalInit = domain.ModalNone
-		return m.dockerService.UpdateContainerLimitsCmd(m.limitsForm, m.systemStats.TotalMemory)
+		return m.startOp(opLifecycle, "Updating container limits", m.dockerService.UpdateContainerLimitsCmd(m.limitsForm, m.systemStats.TotalMemory))
 	case domain.ModalSaveLog:
 		m.activeModal = domain.ModalNone
 		m.modalInputs = nil
 		m.lastModalInit = domain.ModalNone
 		expandedDir := normalizeUserPath(m.saveLogForm.Directory)
-		expandedFile := normalizeUserPath(m.saveLogForm.FileName)
-		fullPath := filepath.Join(expandedDir, expandedFile)
-		// One prompt serves three destinations: container logs, a .env export
-		// (2.3) and the diagnostic report (2.5).
+		fullPath := expandPath(m.saveLogForm.FileName)
+		if !filepath.IsAbs(fullPath) {
+			fullPath = filepath.Join(expandedDir, fullPath)
+		}
+		// One prompt serves container logs, a .env export, the diagnostic
+		// report and the file shown in the inspect modal.
 		switch m.saveLogForm.Kind {
 		case saveKindEnv:
 			return WriteEnvFileCmd(fullPath, m.envVarsForSave(m.saveLogForm.ContainerID))
 		case saveKindReport:
 			return m.saveReportToPathCmd(fullPath)
+		case saveKindDockerfile:
+			return m.dockerService.SaveDockerfileCmd(m.inspectContent, fullPath)
+		case saveKindCompose:
+			return m.dockerService.SaveComposeFileCmd(m.inspectContent, fullPath)
 		}
-		return m.dockerService.SaveContainerLogsToFileCmd(m.saveLogForm.ContainerID, fullPath)
+		return m.startTask(opLifecycle, "Saving logs to "+fullPath, func(ctx context.Context) tea.Cmd {
+			return m.dockerService.SaveContainerLogsToFileCmd(ctx, m.saveLogForm.ContainerID, fullPath)
+		})
 	case domain.ModalPullImage:
 		m.activeModal = domain.ModalNone
 		m.modalInputs = nil
 		m.lastModalInit = domain.ModalNone
-		cmds = append(cmds, m.startOp(fmt.Sprintf("Pulling image '%s'", m.pullImageForm.ImageName)))
-		cmds = append(cmds, m.dockerService.PullImageCmd(m.pullImageForm))
+		cmds = append(cmds, m.startTask(opPlain, fmt.Sprintf("Pulling image '%s'", m.pullImageForm.ImageName), func(ctx context.Context) tea.Cmd {
+			return m.dockerService.PullImageCmd(ctx, m.pullImageForm)
+		}))
 		return tea.Batch(cmds...)
 	case domain.ModalScaleCompose:
 		m.activeModal = domain.ModalNone
 		m.modalInputs = nil
 		m.lastModalInit = domain.ModalNone
-		cmds = append(cmds, m.startOp(fmt.Sprintf("Scaling service '%s' to %s replicas", m.scaleComposeForm.ServiceName, m.scaleComposeForm.Replicas)))
-		cmds = append(cmds, m.dockerService.ScaleComposeServiceCmd(m.scaleComposeForm))
+		cmds = append(cmds, m.startTask(opLifecycle, fmt.Sprintf("Scaling service '%s' to %s replicas", m.scaleComposeForm.ServiceName, m.scaleComposeForm.Replicas), func(ctx context.Context) tea.Cmd {
+			return m.dockerService.ScaleComposeServiceCmd(ctx, m.scaleComposeForm)
+		}))
 		return tea.Batch(cmds...)
 	case domain.ModalMoveFile:
 		m.activeModal = domain.ModalNone
@@ -2032,7 +1978,7 @@ func (m *Model) submitModal() tea.Cmd {
 		if m.moveFileForm.IsContainer && len(m.containers) > m.selectedIdx {
 			c := m.containers[m.selectedIdx]
 			cmd := m.dockerService.RenameContainerPathCmd(c.ID, m.moveFileForm.OldPath, newName)
-			cmds = append(cmds, cmd, m.startOp(fmt.Sprintf("Renaming %s → %s", oldName, newName)))
+			cmds = append(cmds, m.startOp(opPlain, fmt.Sprintf("Renaming %s → %s", oldName, newName), cmd))
 			cmds = append(cmds, m.dockerService.ListContainerDirCmd(c.ID, m.containerPath))
 		} else {
 			// Check if destination file already exists (local move)
@@ -2053,7 +1999,7 @@ func (m *Model) submitModal() tea.Cmd {
 				return nil
 			}
 			cmd := m.dockerService.RenameLocalPathCmd(normalizeUserPath(m.moveFileForm.OldPath), newName)
-			cmds = append(cmds, cmd, m.startOp(fmt.Sprintf("Moving %s → %s", oldName, newName)))
+			cmds = append(cmds, m.startOp(opPlain, fmt.Sprintf("Moving %s → %s", oldName, newName), cmd))
 			cmds = append(cmds, m.dockerService.FetchLocalFilesCmd(m.localPath))
 		}
 		return tea.Batch(cmds...)
@@ -2064,8 +2010,7 @@ func (m *Model) submitModal() tea.Cmd {
 		if newName == "" || newName == m.renameForm.OldName {
 			return nil
 		}
-		cmds = append(cmds, m.startOp("Renaming container "+m.renameForm.OldName))
-		cmds = append(cmds, m.dockerService.ContainerRenameCmd(m.renameForm.ContainerID, newName))
+		cmds = append(cmds, m.startOp(opLifecycle, "Renaming container "+m.renameForm.OldName, m.dockerService.ContainerRenameCmd(m.renameForm.ContainerID, newName)))
 		return tea.Batch(cmds...)
 
 	case domain.ModalCommitContainer:
@@ -2074,8 +2019,7 @@ func (m *Model) submitModal() tea.Cmd {
 		if repo == "" {
 			return m.setStatus("Commit cancelled: repository is required")
 		}
-		cmds = append(cmds, m.startOp("Committing "+m.commitForm.ContainerName))
-		cmds = append(cmds, m.dockerService.ContainerCommitCmd(m.commitForm.ContainerID, repo, strings.TrimSpace(m.commitForm.Tag)))
+		cmds = append(cmds, m.startOp(opLifecycle, "Committing "+m.commitForm.ContainerName, m.dockerService.ContainerCommitCmd(m.commitForm.ContainerID, repo, strings.TrimSpace(m.commitForm.Tag))))
 		return tea.Batch(cmds...)
 
 	case domain.ModalImageTag:
@@ -2084,8 +2028,7 @@ func (m *Model) submitModal() tea.Cmd {
 		if target == "" {
 			return m.setStatus("Tag cancelled: target is required")
 		}
-		cmds = append(cmds, m.startOp("Tagging "+m.imageTagForm.SourceTag+" → "+target))
-		cmds = append(cmds, m.dockerService.ImageTagCmd(m.imageTagForm.SourceID, target))
+		cmds = append(cmds, m.startOp(opPlain, "Tagging "+m.imageTagForm.SourceTag+" → "+target, m.dockerService.ImageTagCmd(m.imageTagForm.SourceID, target)))
 		return tea.Batch(cmds...)
 
 	case domain.ModalImagePush:
@@ -2094,8 +2037,9 @@ func (m *Model) submitModal() tea.Cmd {
 		if ref == "" {
 			return m.setStatus("Push cancelled: reference is required")
 		}
-		cmds = append(cmds, m.startOp("Pushing "+ref))
-		cmds = append(cmds, m.dockerService.ImagePushCmd(ref))
+		cmds = append(cmds, m.startTask(opPlain, "Pushing "+ref, func(ctx context.Context) tea.Cmd {
+			return m.dockerService.ImagePushCmd(ctx, ref)
+		}))
 		return tea.Batch(cmds...)
 
 	case domain.ModalLogFilter:
@@ -2221,45 +2165,36 @@ func (m *Model) submitTextArea() tea.Cmd {
 		m.activeModal = domain.ModalNone
 		m.modalTextArea = textarea.Model{}
 		m.lastModalInit = domain.ModalNone
-		if len(m.containers) > m.selectedIdx {
-			c := m.containers[m.selectedIdx]
+		// The selection can move while the editor is open.
+		for _, c := range m.containers {
+			if c.ID != m.editEnvForm.ContainerID {
+				continue
+			}
 			fileName := fmt.Sprintf("%s.env", c.Name)
 			if err := writePrivateFile(fileName, []byte(strings.TrimSpace(content))); err != nil {
 				return func() tea.Msg { return docker.ActionResultMsg{Err: fmt.Errorf("failed to save env: %w", err)} }
 			}
 			return func() tea.Msg { return docker.ActionResultMsg{Message: "Environment saved to " + fileName} }
 		}
-		return func() tea.Msg { return docker.ActionResultMsg{Message: "No container selected; environment not saved"} }
+		return func() tea.Msg {
+			return docker.ActionResultMsg{Err: errors.New("the container no longer exists; environment not saved")}
+		}
 	case domain.ModalEditFile:
-		content := m.modalTextArea.Value()
+		if !m.editFileForm.Loaded {
+			return m.setStatus("The file is still loading")
+		}
+		content := decodeFromEditor(m.modalTextArea.Value(), m.editFileForm.CRLF)
 		m.activeModal = domain.ModalNone
 		m.modalTextArea = textarea.Model{}
 		m.lastModalInit = domain.ModalNone
-		cID := ""
-		if m.editFileForm.IsContainer && len(m.containers) > m.selectedIdx {
-			cID = m.containers[m.selectedIdx].ID
-		}
-		cmd := m.dockerService.SaveFileContentCmd(m.editFileForm.FilePath, content, m.editFileForm.IsContainer, cID)
+		f := m.editFileForm
+		cmd := m.startOp(opLifecycle, "Saving "+f.FilePath,
+			m.dockerService.SaveFileContentCmd(f.FilePath, content, f.IsContainer, f.ContainerID))
 		// A file edited from the volume browser returns to the listing.
 		m.returnToVolumeBrowse(domain.ModalEditFile)
 		return cmd
 	}
 	return nil
-}
-
-// isTextInputMsg reports whether msg carries insertable text for a hand-rolled
-// input: typed runes or a bracketed paste, which arrives as ONE KeyMsg holding
-// the whole clipboard with Paste=true. Control keys return false.
-func isTextInputMsg(msg tea.KeyMsg) bool {
-	if msg.Type != tea.KeyRunes || len(msg.Runes) == 0 {
-		return false
-	}
-	for _, r := range msg.Runes {
-		if r < 32 || r == 127 {
-			return false
-		}
-	}
-	return true
 }
 
 func (m *Model) updateFormField(f1, f2, f3, f4, f5 *string, char string, backspace bool) {
@@ -2322,41 +2257,72 @@ func (m *Model) toggleCleanupField() {
 	}
 }
 
-// cleanupCheckboxCount is the number of toggleable options after the text fields.
-const cleanupCheckboxCount = 9
-const cleanupTextFieldCount = 5
-const cleanupFieldTotal = cleanupTextFieldCount + cleanupCheckboxCount // 14
+// submitCleanup runs the cleanup form, and asks first when a selected scope
+// deletes volume data: that cannot be downloaded or built again.
+func (m *Model) submitCleanup() tea.Cmd {
+	f := m.cleanupForm
+	var deletes []string
+	if f.RunVolumesPrune {
+		scope := "all volumes that no container uses, named too"
+		if label := strings.TrimSpace(f.LabelFilter); label != "" {
+			scope += " (label " + label + ")"
+		}
+		deletes = append(deletes, scope)
+	}
+	if f.RunComposeDown {
+		deletes = append(deletes, "the volumes of Compose project '"+strings.TrimSpace(f.ProjectName)+"'")
+	}
+	if len(deletes) == 0 {
+		return m.executeCleanup()
+	}
+
+	msg := "This cleanup permanently deletes the data in " + strings.Join(deletes, ", and in ") + "."
+	if f.RunVolumesPrune && (f.RunSystemPrune || f.RunContainersPrune) {
+		msg += "\nIt removes stopped containers first, so their volumes are deleted too."
+	}
+	m.openConfirm(domain.ConfirmModalData{
+		Title:       "Delete Volume Data",
+		Message:     msg,
+		Action:      domain.ActionDiskCleanup,
+		TargetName:  "Disk Cleanup",
+		IsDangerous: true,
+		ShowRisk:    true,
+		Risk:        domain.RiskAggressive,
+	})
+	return nil
+}
 
 func (m *Model) executeCleanup() tea.Cmd {
 	m.activeModal = domain.ModalNone
 	f := m.cleanupForm
+	op := m.newTask(opCleanup, "Disk Cleanup")
 	var cmds []tea.Cmd
 
 	if f.RunSystemPrune {
-		cmds = append(cmds, m.dockerService.SystemPruneUntilCmd(f.Until))
+		cmds = append(cmds, m.dockerService.SystemPruneUntilCmd(op.ctx, f.Until, f.LabelFilter))
 	}
 	if f.RunContainersPrune {
-		cmds = append(cmds, m.dockerService.ContainersPruneUntilCmd(f.Until))
+		cmds = append(cmds, m.dockerService.ContainersPruneUntilCmd(op.ctx, f.Until, f.LabelFilter))
 	}
 	if f.RunImagesPrune {
-		cmds = append(cmds, m.dockerService.ImagesPruneCmd(f.Until, f.LabelFilter, f.DanglingOnly))
+		cmds = append(cmds, m.dockerService.ImagesPruneCmd(op.ctx, f.Until, f.LabelFilter, f.DanglingOnly))
 	}
 	if f.RunNetworksPrune {
-		cmds = append(cmds, m.dockerService.NetworksPruneCmd())
+		cmds = append(cmds, m.dockerService.NetworksPruneCmd(op.ctx, f.Until, f.LabelFilter))
 	}
 	if f.RunVolumesPrune {
-		cmds = append(cmds, m.dockerService.VolumesPruneCmd())
+		cmds = append(cmds, m.dockerService.VolumesPruneCmd(op.ctx, f.LabelFilter))
 	}
 	if f.RunBuildxUntil {
 		if docker.SupportsBuildx() {
-			cmds = append(cmds, m.dockerService.BuildxPruneUntilCmd(f.BuildCacheMaxAge))
+			cmds = append(cmds, m.dockerService.BuildxPruneUntilCmd(op.ctx, f.BuildCacheMaxAge))
 		} else {
 			m.statusNotification = docker.UnsupportedMsg("buildx")
 		}
 	}
 	if f.RunBuildxReserve {
 		if docker.SupportsBuildx() {
-			cmds = append(cmds, m.dockerService.BuildxPruneReserveCmd(f.ReservedSpace))
+			cmds = append(cmds, m.dockerService.BuildxPruneReserveCmd(op.ctx, f.ReservedSpace))
 		} else if m.statusNotification == "" {
 			m.statusNotification = docker.UnsupportedMsg("buildx")
 		}
@@ -2366,18 +2332,14 @@ func (m *Model) executeCleanup() tea.Cmd {
 	}
 
 	if len(cmds) == 0 {
-		m.opTotal = 0
-		m.opDone = 0
+		op.release()
 		return func() tea.Msg {
 			return docker.ActionResultMsg{Message: "No cleanup tasks selected"}
 		}
 	}
 
-	m.opRunning = true
-	m.opLabel = "Disk Cleanup"
-	m.opTotal = len(cmds)
-	m.opDone = 0
-	return tea.Batch(append([]tea.Cmd{m.opSpinner.Tick}, cmds...)...)
+	op.steps = cmds
+	return m.submitOp(op)
 }
 
 func (m *Model) refreshCurrentSectionCmd() tea.Cmd {
@@ -2772,7 +2734,7 @@ func selectedOrCurrent(sel map[int]bool, current, n int) []int {
 	return idxs
 }
 
-// deletePendingCmd builds a batched command that deletes every path stored in
+// deletePendingCmd starts an operation that deletes every path stored in
 // m.pendingDeletes (local or container paths, based on m.pendingDeleteCont).
 func (m *Model) deletePendingCmd() tea.Cmd {
 	var cmds []tea.Cmd
@@ -2788,8 +2750,12 @@ func (m *Model) deletePendingCmd() tea.Cmd {
 			cmds = append(cmds, m.dockerService.DeleteLocalPathCmd(p))
 		}
 	}
-	cmds = append(cmds, m.startOp(fmt.Sprintf("Deleting %d item(s)", len(m.pendingDeletes))))
-	return tea.Batch(cmds...)
+	n := len(m.pendingDeletes)
+	return m.submitOp(&operation{
+		label: fmt.Sprintf("Deleting %d item(s)", n),
+		steps: cmds,
+		done:  fmt.Sprintf("Deleted %d item(s)", n),
+	})
 }
 
 // refreshFilePanesCmd re-fetches both the container and local directory listings
@@ -2908,62 +2874,34 @@ func (m *Model) showBatchOverwriteConfirm(containerToLocal bool, conflicts, tota
 	})
 }
 
-// executeCopyBatch runs all pending copy operations sequentially and refreshes panes.
+// executeCopyBatch copies all pending items one after another.
 func (m *Model) executeCopyBatch() tea.Cmd {
-	if len(m.pendingCopies) == 0 {
+	c := m.getSelectedContainer()
+	items := m.pendingCopies
+	m.pendingCopies = nil
+	if len(items) == 0 || c == nil {
 		return nil
 	}
-
-	// Start the sequential copy process
-	return m.executeNextCopy(0)
-}
-
-// executeNextCopy runs the next copy operation in the queue.
-func (m *Model) executeNextCopy(index int) tea.Cmd {
-	if index >= len(m.pendingCopies) {
-		// All done - refresh panes
-		m.opRunning = false
-		m.opTotal = 0
-		m.opDone = 0
-		m.pendingCopies = nil
-		return tea.Batch(
-			m.refreshFilePanesCmd(),
-			m.setStatus(fmt.Sprintf("Copied %d item(s)", index)),
-		)
-	}
-
-	item := m.pendingCopies[index]
-	c := m.containers[m.selectedIdx]
-
-	// Update progress
-	m.opDone = index
-	m.opLabel = fmt.Sprintf("Copying %s (%d/%d)", item.fileName, index+1, len(m.pendingCopies))
-
-	var cmd tea.Cmd
-	if m.pendingCopyCont {
-		// Container → local
-		if item.isDir {
-			cmd = m.dockerService.DownloadDirectoryFromContainerCmd(c.ID, item.srcPath, filepath.Dir(item.dstPath))
-		} else {
-			cmd = m.dockerService.DownloadFromContainerCmd(c.ID, item.srcPath, filepath.Dir(item.dstPath))
-		}
-	} else {
-		// Local → container
-		if item.isDir {
-			cmd = m.dockerService.UploadDirectoryToContainerCmd(c.ID, item.srcPath, filepath.Dir(item.dstPath))
-		} else {
-			cmd = m.dockerService.UploadToContainerCmd(c.ID, item.srcPath, filepath.Dir(item.dstPath))
+	steps := make([]tea.Cmd, 0, len(items))
+	for _, item := range items {
+		dir := filepath.Dir(item.dstPath)
+		switch {
+		case m.pendingCopyCont && item.isDir:
+			steps = append(steps, m.dockerService.DownloadDirectoryFromContainerCmd(c.ID, item.srcPath, dir))
+		case m.pendingCopyCont:
+			steps = append(steps, m.dockerService.DownloadFromContainerCmd(c.ID, item.srcPath, dir))
+		case item.isDir:
+			steps = append(steps, m.dockerService.UploadDirectoryToContainerCmd(c.ID, item.srcPath, dir))
+		default:
+			steps = append(steps, m.dockerService.UploadToContainerCmd(c.ID, item.srcPath, dir))
 		}
 	}
-
-	// Chain the next copy after this one completes
-	return tea.Batch(cmd, func() tea.Msg {
-		return copyStepMsg{Index: index + 1}
+	return m.submitOp(&operation{
+		kind:  opLifecycle,
+		label: fmt.Sprintf("Copying %d item(s)", len(items)),
+		steps: steps,
+		done:  fmt.Sprintf("Copied %d item(s)", len(items)),
 	})
-}
-
-type copyStepMsg struct {
-	Index int
 }
 
 // renderStepBar draws a simple, display-safe determinate bar for multi-step
@@ -3032,8 +2970,6 @@ func listenLogStream(ch <-chan docker.LogChunkMsg, gen int) tea.Cmd {
 		return msg
 	}
 }
-
-const gutterW = 6
 
 func (m *Model) triggerInspectForSelected() tea.Cmd {
 	switch m.currentSection {
@@ -3363,101 +3299,6 @@ func (m *Model) sortCompose() {
 	})
 }
 
-// Helper functions for cursor positioning in domain.EditEnvForm
-func (m *Model) getLineStart(text string, pos int) int {
-	if pos > len(text) {
-		pos = len(text)
-	}
-	// Convert to runes to handle Unicode correctly
-	runes := []rune(text)
-	if pos > len(runes) {
-		pos = len(runes)
-	}
-	// Find start of current line (after last newline or start of string)
-	for i := pos - 1; i >= 0; i-- {
-		if runes[i] == '\n' {
-			return i + 1
-		}
-	}
-	return 0
-}
-
-func (m *Model) getLineEnd(text string, pos int) int {
-	if pos > len(text) {
-		pos = len(text)
-	}
-	// Convert to runes to handle Unicode correctly
-	runes := []rune(text)
-	if pos > len(runes) {
-		pos = len(runes)
-	}
-	// Find end of current line (before next newline or end of string)
-	for i := pos; i < len(runes); i++ {
-		if runes[i] == '\n' {
-			return i
-		}
-	}
-	return len(runes)
-}
-
-func (m *Model) getCursorPosUp(text string, pos int) int {
-	if pos > len(text) {
-		pos = len(text)
-	}
-	// Convert to runes to handle Unicode correctly
-	runes := []rune(text)
-	if pos > len(runes) {
-		pos = len(runes)
-	}
-	// Get current line start
-	lineStart := m.getLineStart(text, pos)
-	// Get previous line start
-	if lineStart == 0 {
-		return 0 // Already at first line
-	}
-	// Find start of previous line
-	prevLineStart := m.getLineStart(text, lineStart-1)
-	// Calculate column position in current line
-	column := pos - lineStart
-	// Return position in previous line at same column, or end of previous line if shorter
-	prevLineEnd := m.getLineEnd(text, prevLineStart)
-	targetPos := prevLineStart + column
-	if targetPos > prevLineEnd {
-		return prevLineEnd
-	}
-	return targetPos
-}
-
-func (m *Model) getCursorPosDown(text string, pos int) int {
-	if pos > len(text) {
-		pos = len(text)
-	}
-	// Convert to runes to handle Unicode correctly
-	runes := []rune(text)
-	if pos > len(runes) {
-		pos = len(runes)
-	}
-	// Get current line start
-	lineStart := m.getLineStart(text, pos)
-	// Get current line end
-	lineEnd := m.getLineEnd(text, lineStart)
-	// Calculate column position in current line
-	column := pos - lineStart
-	// Find start of next line
-	nextLineStart := lineEnd + 1
-	if nextLineStart >= len(runes) {
-		return len(runes) // Already at last line
-	}
-	// Find end of next line
-	nextLineEnd := m.getLineEnd(text, nextLineStart)
-	// Return position in next line at same column, or end of next line if shorter
-	targetPos := nextLineStart + column
-	if targetPos > nextLineEnd {
-		return nextLineEnd
-	}
-	return targetPos
-}
-
 func (m *Model) View() string {
 	if m.err != nil {
 		return fmt.Sprintf("\n  Error: %v\n\n  Press q to exit.\n", m.err)
@@ -3478,6 +3319,7 @@ func (m *Model) View() string {
 	baseLayout := lipgloss.JoinVertical(lipgloss.Left, headerView, mainContent, footerView)
 
 	// Cache the base layout (without overlays) for next frame.
+	baseLayout = stripUnsafeEscapes(baseLayout)
 	m.frameCache = baseLayout
 	m.frameCacheValid = true
 
@@ -3487,7 +3329,7 @@ func (m *Model) View() string {
 		baseLayout = m.composeModal(baseLayout, modal)
 	}
 
-	frame := m.composePalette(m.composeToasts(baseLayout))
+	frame := stripUnsafeEscapes(m.composePalette(m.composeToasts(baseLayout)))
 	if m.bellPending {
 		// Terminal bell for the last error notification: bubbletea v1 has no
 		// bell command, so the BEL rides the next frame once and clears.
@@ -4157,7 +3999,7 @@ func (m *Model) containerDetailBlock(wsWidth int) string {
 	if historyLen > 0 {
 		last := samples[historyLen-1]
 		// Use a hash of the last sample's time and net counters as generation
-		historyGen = uint64(last.Time.Unix()) ^ uint64(last.NetRx) ^ uint64(last.NetTx)
+		historyGen = uint64(last.Time.Unix()) ^ last.NetRx ^ last.NetTx
 	}
 
 	key := detailCacheKey{
@@ -4290,7 +4132,7 @@ func (m *Model) systemBodyLines(width int) []string {
 	)
 
 	// Aggregate container stats
-	containerLoad := ""
+	var containerLoad string
 	if m.allContainerRunning > 0 {
 		memPct := 0.0
 		if m.allContainerMemLimit > 0 {
@@ -4401,11 +4243,6 @@ func (m *Model) workspaceTopRow() int {
 // scroll budget and the click rows in step with the style.
 func (m *Model) systemTitleHeight() int {
 	return lipgloss.Height(m.styles.TableHeader.Render("SYSTEM"))
-}
-
-// systemFirstContentRow is the terminal row of the first scrollable System line.
-func (m *Model) systemFirstContentRow() int {
-	return m.workspaceTopRow() + m.systemTitleHeight()
 }
 
 // systemScrollRows is the number of System lines that fit on screen, i.e. the
@@ -4530,6 +4367,7 @@ type footerCacheKey struct {
 	alertsGen   int
 	filter      string
 	contextKeys string
+	watches     string
 }
 
 // detailCacheKey captures every input containerDetailBlock depends on.
@@ -4601,6 +4439,7 @@ func (m *Model) renderFooter() string {
 		width:       m.termWidth,
 		filter:      m.listFilterLabel(),
 		contextKeys: m.primaryFooterKeys(),
+		watches:     strings.Join(m.watchedProjects(), ", "),
 	}
 	key.alertsGen = m.alertsGen
 	if m.opRunning {
@@ -4646,6 +4485,10 @@ func (m *Model) buildFooter(key footerCacheKey) string {
 			}
 			line += m.styles.MutedText.Render(fmt.Sprintf("  ·  step %d/%d", step, key.opTotal))
 		}
+		hint := "  " + styleKeyHints(m.styles, "[Ctrl+X] Tasks")
+		if lipgloss.Width(line)+lipgloss.Width(hint) <= key.width-2 {
+			line += hint
+		}
 		return m.styles.Footer.Width(key.width).Render(line)
 	}
 
@@ -4665,6 +4508,9 @@ func (m *Model) buildFooter(key footerCacheKey) string {
 	filterChip := ""
 	if key.filter != "" {
 		filterChip = "  " + m.styles.KeyChip.Render("Filter:/"+key.filter)
+	}
+	if key.watches != "" {
+		filterChip += "  " + m.styles.KeyChip.Render("Watch:"+truncateString(key.watches, 24))
 	}
 	sortInd := m.sortIndicator()
 	if sortInd != "" {
@@ -4801,34 +4647,6 @@ func (m *Model) renderResourceHistoryPanel(width int) string {
 			m.sparkline(domain.DockerMemSeries(samples), sw/2),
 			m.styles.FieldValue.Render(fmt.Sprintf("%6.1f%%", last.DockerMem))),
 	}, "\n")
-}
-
-func (m *Model) renderReclaimableBar(width int) string {
-	du := m.diskUsage
-	dockerTotal := du.LayersSize + du.ImagesSize + du.ContainersSize + du.VolumesSize + du.BuildCacheSize
-	reclaimable := du.ImagesReclaimable + du.ContainersReclaimable + du.VolumesReclaimable + du.BuildCacheReclaimable
-	if reclaimable == 0 {
-		// Fall back to the SDK-derived aggregate when `docker system df` is
-		// unavailable (e.g. the CLI is not on PATH).
-		reclaimable = du.ReclaimableSpace
-	}
-	barWidth := width - 40
-	if barWidth < 10 {
-		barWidth = 10
-	}
-	if barWidth > 40 {
-		barWidth = 40
-	}
-	pct := 0.0
-	if dockerTotal > 0 {
-		pct = float64(reclaimable) / float64(dockerTotal) * 100
-	}
-	line := fmt.Sprintf("%s %s %s",
-		m.styles.FieldKey.Render("Reclaimable:"),
-		styledBar(m.styles, reclaimable, dockerTotal, barWidth),
-		m.styles.FieldValue.Render(fmt.Sprintf("%s of %s (%.1f%%)", formatBytes(reclaimable), formatBytes(dockerTotal), pct)),
-	)
-	return line
 }
 
 func (m *Model) renderResourceAlerts() string {
@@ -5177,8 +4995,10 @@ func (m *Model) openSaveDockerfileComposePrompt() tea.Cmd {
 
 	// Determine default filename based on content type
 	defaultName := "dockerfile"
+	kind := saveKindDockerfile
 	if strings.Contains(strings.ToLower(m.inspectTitle), "compose") {
 		defaultName = "docker-compose.yml"
+		kind = saveKindCompose
 	} else if strings.Contains(strings.ToLower(m.inspectTitle), "dockerfile") {
 		defaultName = "Dockerfile"
 	}
@@ -5193,19 +5013,18 @@ func (m *Model) openSaveDockerfileComposePrompt() tea.Cmd {
 	} else if m.currentSection == domain.SectionCompose && len(m.compose) > m.selectedIdx {
 		st := m.compose[m.selectedIdx]
 		defaultName = sanitizeFilename(st.Name) + ".docker-compose.yml"
+		kind = saveKindCompose
 	}
 
 	m.saveLogForm = domain.SaveLogForm{
 		Directory: userHomeDir(),
 		FileName:  defaultName,
-		Kind:      saveKindReport, // reuse the same form, but we'll handle it differently
+		Kind:      kind,
 	}
 	m.formActiveField = 0
 	m.modalInputs = nil
 	m.lastModalInit = domain.ModalNone
 	m.activeModal = domain.ModalSaveLog
-	// Store the content type for the save handler
-	m.pendingViewOp = "save_" + defaultName
 	return nil
 }
 
@@ -5243,10 +5062,9 @@ func (m *Model) orphanVolumeDataAction(key string) tea.Cmd {
 	case "X":
 		m.activeModal = domain.ModalNone
 		path := filepath.Join(userHomeDir(), vol.Name+"-export.tar.gz")
-		return tea.Batch(
-			m.startOp("Exporting volume "+vol.Name),
-			m.dockerService.VolumeExportCmd(vol.Name, path),
-		)
+		return m.startTask(opLifecycle, "Exporting volume "+vol.Name, func(ctx context.Context) tea.Cmd {
+			return m.dockerService.VolumeExportCmd(ctx, vol.Name, path)
+		})
 	}
 	return nil
 }
@@ -5272,7 +5090,7 @@ func (m *Model) renderContainerResourceHistory(width int) string {
 	var historyGen uint64
 	if len(samples) > 0 {
 		lastSample := samples[len(samples)-1]
-		historyGen = uint64(lastSample.Time.Unix()) ^ uint64(lastSample.NetRx) ^ uint64(lastSample.NetTx)
+		historyGen = uint64(lastSample.Time.Unix()) ^ lastSample.NetRx ^ lastSample.NetTx
 	}
 
 	key := sparklineCacheKey{
@@ -5434,7 +5252,7 @@ func (m *Model) runDiagnosticActionMode(a domain.DiagnosticAction, withOptions b
 		return m.refreshCurrentSectionCmd()
 	}
 	if a.Kind == domain.ActionGenerateReport {
-		return tea.Batch(m.startOp("Generating diagnostic report"), m.generateDiagnosticReportCmd())
+		return m.startOp(opPlain, "Generating diagnostic report", m.generateDiagnosticReportCmd())
 	}
 	// Disk Cleanup always opens the full form.
 	if a.Kind == domain.ActionOpenCleanupForm {
@@ -5535,6 +5353,7 @@ func (m *Model) primaryNetworkFor(c *domain.ContainerItem) string {
 }
 
 func (m *Model) Shutdown() {
+	m.StopTasks()
 	m.savePrefs()
 	if m.dockerService != nil {
 		m.dockerService.ResetLimits()

@@ -24,7 +24,7 @@ func (m *Model) diagnosticActionsList() []domain.DiagnosticAction {
 	all := []domain.DiagnosticAction{
 		{Key: "p", Label: pruneLabel, Desc: "Unused containers, networks and images (no volumes). Default: no age filter.", Risk: domain.RiskSafe, Kind: domain.ActionPruneSystem},
 		{Key: "b", Label: "Clean Build Cache", Desc: "builder prune: removes dangling/unused build cache.", Risk: domain.RiskSafe, Kind: domain.ActionPruneBuildxSourceCache},
-		{Key: "C", Label: "Remove Stopped", Desc: "Force-removes stopped/exited containers. Running stay.", Risk: domain.RiskModerate, Kind: domain.ActionRemoveStopped},
+		{Key: "C", Label: "Remove Stopped", Desc: "Removes stopped containers. Running and paused stay.", Risk: domain.RiskModerate, Kind: domain.ActionRemoveStopped},
 		{Key: "v", Label: "Prune Orphan Volumes", Desc: "Deletes volumes not attached to any container.", Risk: domain.RiskModerate, Kind: domain.ActionPruneOrphanVolumes},
 		{Key: "B", Label: "Clean ALL Build Cache", Desc: "builder prune -a: all unused build cache (not just dangling).", Risk: domain.RiskAggressive, Kind: domain.ActionPruneBuildxAll},
 		{Key: "l", Label: "Prune Networks", Desc: "Removes unused networks.", Risk: domain.RiskSafe, Kind: domain.ActionPruneNetworks},
@@ -507,16 +507,6 @@ func (m *Model) computeAlertObservations() []alertObservation {
 	return out
 }
 
-// computeAlerts keeps a flat string list for older call sites / tests.
-func (m *Model) computeAlerts() []string {
-	obs := m.computeAlertObservations()
-	out := make([]string, 0, len(obs))
-	for _, o := range obs {
-		out = append(out, o.Title)
-	}
-	return out
-}
-
 // hubGroup is a visual section in the Actions Hub (headers are not selectable).
 type hubGroup struct {
 	Title string
@@ -646,7 +636,7 @@ func (m *Model) recommendedActionKinds() map[domain.ActionType]bool {
 	severe := hostPct >= 90 || dockerOfHost >= 40
 
 	// Minimum reclaim before a disk action earns Recommended.
-	minFree := int64(100 * mb) // ~100 MiB — below this the win is noise
+	minFree := 100 * mb // ~100 MiB — below this the win is noise
 	if pressure {
 		minFree = 50 * mb
 	}
@@ -967,7 +957,7 @@ func (m *Model) sparkline(series []float64, width int) string {
 		if v > 100 {
 			v = 100
 		}
-		bi := int(v / 100 * float64(len(bars)-1) + 0.5)
+		bi := int(v/100*float64(len(bars)-1) + 0.5)
 		if bi < 0 {
 			bi = 0
 		}

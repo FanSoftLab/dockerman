@@ -3,6 +3,7 @@ package docker
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 )
@@ -323,7 +324,7 @@ func TestSanitizeDockerLogs(t *testing.T) {
 		header[5] = byte(size >> 16)
 		header[6] = byte(size >> 8)
 		header[7] = byte(size)
-		return append(header, []byte(data)...)
+		return slices.Concat(header, []byte(data))
 	}
 
 	tests := []struct {

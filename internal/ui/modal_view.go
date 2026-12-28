@@ -399,13 +399,16 @@ func (m *ModalView) RenderSaveLog(form domain.SaveLogForm, inputs []textinput.Mo
 	labels := []string{"Directory:*", "File Name:*"}
 	values := []string{form.Directory, form.FileName}
 	hint := "[ Tab ] Switch Field  |  [ Enter ] Save  |  [ Esc ] Cancel"
-	// One form, three destinations (logs / .env export / diagnostic report).
 	title := "Save Container Logs"
 	switch form.Kind {
 	case saveKindEnv:
 		title = "Export Environment (.env)"
 	case saveKindReport:
 		title = "Save Diagnostic Report"
+	case saveKindDockerfile:
+		title = "Save Dockerfile"
+	case saveKindCompose:
+		title = "Save Compose File"
 	}
 	return m.centerBox(m.textFormContent(title, labels, values, inputs, hint, termWidth), termWidth, termHeight)
 }
@@ -461,7 +464,7 @@ func (m *ModalView) RenderEditFile(form domain.EditFileForm, ta textarea.Model, 
 	ta.SetWidth(editorW)
 	ta.SetHeight(editorH)
 	content := ta.View()
-	hint := "[ Ctrl+S ] Save  |  [ Enter ] New Line  |  [ Esc ] Cancel"
+	hint := "[ Ctrl+S ] Save  |  [ Enter ] New Line  |  [ Tab ] Tab (⇥)  |  [ Esc ] Cancel"
 	body := fmt.Sprintf("%s\n\n%s\n\n%s",
 		m.styles.ModalTitle.Render("Edit File: "+form.FilePath),
 		content,
@@ -602,7 +605,7 @@ func (m *ModalView) RenderCleanup(form domain.CleanupForm, inputs []textinput.Mo
 		{form.RunImagesPrune, "Images prune", false},
 		{form.DanglingOnly, "  └ images: dangling only (off = all unused)", false},
 		{form.RunNetworksPrune, "Networks prune", false},
-		{form.RunVolumesPrune, "Volumes prune (orphans only)", false},
+		{form.RunVolumesPrune, "Volumes prune (all unused, named too - deletes data)", false},
 	}
 	if docker.SupportsBuildx() {
 		checkboxOpts = append(checkboxOpts,

@@ -134,10 +134,12 @@ func TestValidateVolumeArchive(t *testing.T) {
 	}
 }
 
+func init() { maxArchiveEntries = 1000 }
+
 func TestValidateVolumeArchive_EntryLimit(t *testing.T) {
 	dir := t.TempDir()
 	// Create archive with many entries
-	entries := make([]archiveEntry, 500_001)
+	entries := make([]archiveEntry, maxArchiveEntries+1)
 	for i := range entries {
 		entries[i] = archiveEntry{name: "file" + string(rune('a'+i%26)) + string(rune('0'+i%10)), typ: tar.TypeReg, body: "x"}
 	}
@@ -146,7 +148,7 @@ func TestValidateVolumeArchive_EntryLimit(t *testing.T) {
 	if err == nil {
 		t.Error("expected error for too many entries")
 	}
-	if err != nil && !containsString(err.Error(), "more than 500000 entries") {
+	if err != nil && !containsString(err.Error(), "more than 1000 entries") {
 		t.Errorf("unexpected error message: %v", err)
 	}
 }
@@ -376,14 +378,14 @@ func TestTarSlipPrevention(t *testing.T) {
 		{
 			name: "archive with too many entries rejected",
 			entries: func() []archiveEntry {
-				entries := make([]archiveEntry, 500_001)
+				entries := make([]archiveEntry, maxArchiveEntries+1)
 				for i := range entries {
 					entries[i] = archiveEntry{name: "file" + string(rune('a'+i%26)), typ: tar.TypeReg, body: "x"}
 				}
 				return entries
 			}(),
 			expectError: true,
-			errorMsg:    "more than 500000 entries",
+			errorMsg:    "more than 1000 entries",
 		},
 		{
 			name:        "non-gzip file rejected",

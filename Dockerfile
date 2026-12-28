@@ -3,7 +3,7 @@
 # Global ARGs - MUST NOT be used in system stage
 ARG BUILD_TARGET=cli
 ARG PLATFORMS=linux/amd64
-ARG GO_VERSION=1.27
+ARG GO_VERSION=1.27.5
 ARG APP_VERSION=dev
 ARG BUILD_TIME=unknown
 ARG BUILD_COMMIT=unknown

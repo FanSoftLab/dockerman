@@ -3,6 +3,9 @@
 
 .PHONY: help build test test-race test-cover lint fmt vet clean install check licenses
 
+# "go install" puts tools in GOPATH/bin, which is not always on PATH.
+GOLANGCI_LINT ?= $(or $(shell command -v golangci-lint 2>/dev/null),$(shell go env GOPATH)/bin/golangci-lint)
+
 # Default target
 help:
 	@echo "Dockerman - Terminal-based Docker management TUI"
@@ -75,7 +78,7 @@ vet:
 
 # Run golangci-lint
 lint:
-	golangci-lint run
+	$(GOLANGCI_LINT) run
 
 # Clean build artifacts
 clean:
@@ -104,16 +107,6 @@ check: fmt vet lint test
 # Run vulnerability scan
 vuln:
 	govulncheck ./...
-
-# Generate shell completions (requires built binary)
-completions: build
-	./dockerman completion bash > /tmp/dockerman.bash
-	./dockerman completion zsh > /tmp/dockerman.zsh
-	./dockerman completion fish > /tmp/dockerman.fish
-	@echo "Completions generated in /tmp/"
-	@echo "  bash: source /tmp/dockerman.bash"
-	@echo "  zsh:  source /tmp/dockerman.zsh"
-	@echo "  fish: source /tmp/dockerman.fish"
 
 # Development run
 run: build

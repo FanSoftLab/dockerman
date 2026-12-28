@@ -39,14 +39,14 @@ type (
 
 	// ContainerClient is container lifecycle, logs, stats, exec and filesystem access.
 	ContainerClient interface {
-		ContainerList(ctx context.Context, options container.ListOptions) ([]types.Container, error)
+		ContainerList(ctx context.Context, options container.ListOptions) ([]container.Summary, error)
 		ContainerLogs(ctx context.Context, containerID string, options container.LogsOptions) (io.ReadCloser, error)
 		ContainerStatsOneShot(ctx context.Context, containerID string) (container.StatsResponseReader, error)
-		ContainerTop(ctx context.Context, containerID string, args []string) (container.ContainerTopOKBody, error)
-		ContainerExecCreate(ctx context.Context, containerID string, config ExecConfig) (types.IDResponse, error)
+		ContainerTop(ctx context.Context, containerID string, args []string) (container.TopResponse, error)
+		ContainerExecCreate(ctx context.Context, containerID string, config ExecConfig) (container.ExecCreateResponse, error)
 		ContainerExecAttach(ctx context.Context, execID string, config ExecStartCheck) (types.HijackedResponse, error)
 		ContainerExecStart(ctx context.Context, execID string, check ExecStartCheck) error
-		ContainerUpdate(ctx context.Context, containerID string, config container.UpdateConfig) (container.ContainerUpdateOKBody, error)
+		ContainerUpdate(ctx context.Context, containerID string, config container.UpdateConfig) (container.UpdateResponse, error)
 		ContainerRemove(ctx context.Context, containerID string, options container.RemoveOptions) error
 		ContainersPrune(ctx context.Context, pruneFilters filters.Args) (ContainersPruneReport, error)
 		ContainerCreate(ctx context.Context, config *container.Config, hostConfig *container.HostConfig, networkingConfig *network.NetworkingConfig, platform *specs.Platform, containerName string) (container.CreateResponse, error)
@@ -55,11 +55,11 @@ type (
 		ContainerRestart(ctx context.Context, containerID string, options container.StopOptions) error
 		CopyFromContainer(ctx context.Context, containerID, srcPath string) (io.ReadCloser, ContainerPathStat, error)
 		CopyToContainer(ctx context.Context, containerID, path string, content io.Reader, options CopyToContainerOptions) error
-		ContainerInspect(ctx context.Context, containerID string) (types.ContainerJSON, error)
+		ContainerInspect(ctx context.Context, containerID string) (container.InspectResponse, error)
 		ContainerPause(ctx context.Context, containerID string) error
 		ContainerUnpause(ctx context.Context, containerID string) error
 		ContainerRename(ctx context.Context, containerID, newName string) error
-		ContainerCommit(ctx context.Context, containerID string, options container.CommitOptions) (types.IDResponse, error)
+		ContainerCommit(ctx context.Context, containerID string, options container.CommitOptions) (container.CommitResponse, error)
 		ContainerExport(ctx context.Context, containerID string) (io.ReadCloser, error)
 	}
 
@@ -69,7 +69,7 @@ type (
 		ImageRemove(ctx context.Context, imageID string, options ImageRemoveOptions) ([]image.DeleteResponse, error)
 		ImagesPrune(ctx context.Context, pruneFilters filters.Args) (ImagesPruneReport, error)
 		ImagePull(ctx context.Context, imageID string, options ImagePullOptions) (io.ReadCloser, error)
-		ImageInspectWithRaw(ctx context.Context, imageID string) (types.ImageInspect, []byte, error)
+		ImageInspectWithRaw(ctx context.Context, imageID string) (image.InspectResponse, []byte, error)
 		ImageHistory(ctx context.Context, imageID string, ops ...client.ImageHistoryOption) ([]image.HistoryResponseItem, error)
 		ImageTag(ctx context.Context, source, target string) error
 		ImageSearch(ctx context.Context, term string, options ImageSearchOptions) ([]registry.SearchResult, error)
@@ -122,28 +122,30 @@ var (
 
 var (
 	modifiedContainersLock sync.Mutex
-	modifiedContainers     = make(map[string]bool)
+	// modifiedContainers maps each ID to the client of its daemon: a context
+	// switch can come between the change and the reset.
+	modifiedContainers = make(map[string]DockerClient)
 )
 
 // TrackModifiedContainer records a container ID so its resource limits can be
 // reset on shutdown. Thread-safe.
-func TrackModifiedContainer(id string) {
+func TrackModifiedContainer(cli DockerClient, id string) {
 	modifiedContainersLock.Lock()
 	defer modifiedContainersLock.Unlock()
-	modifiedContainers[id] = true
+	modifiedContainers[id] = cli
 }
 
 // ResetAllContainerLimits resets CPU and memory limits on all containers that
 // were modified during the session. It is a best-effort operation; individual
 // failures are ignored so one stuck container cannot block the rest.
-func ResetAllContainerLimits(cli DockerClient) {
+func ResetAllContainerLimits() {
 	modifiedContainersLock.Lock()
 	defer modifiedContainersLock.Unlock()
 
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
-	for id := range modifiedContainers {
+	for id, cli := range modifiedContainers {
 		_, _ = cli.ContainerUpdate(ctx, id, container.UpdateConfig{
 			Resources: container.Resources{
 				Memory:   0,
@@ -154,9 +156,7 @@ func ResetAllContainerLimits(cli DockerClient) {
 }
 
 // ResetLimits restores any container resource limits that were applied during
-// the session. It is safe to call when no client is connected.
+// the session.
 func (d *DockerService) ResetLimits() {
-	if d.cli != nil {
-		ResetAllContainerLimits(d.cli)
-	}
+	ResetAllContainerLimits()
 }

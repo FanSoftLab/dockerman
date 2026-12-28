@@ -19,6 +19,7 @@ This guide covers:
 - Terminal rendering issues
 - Compose issues
 - Buildx cache prune errors (Podman)
+- Background tasks
 - Performance and lag
 - Configuration issues
 - Build issues
@@ -423,6 +424,36 @@ podman builder prune -a
 **Verification:**
 - In dockerman, the Diagnostics → Actions hub does not list the build cache actions with Podman
 - Run `podman builder prune -a` — should clean build cache without error
+
+---
+
+## Tasks
+
+### A task shows "Queued"
+
+It waits for a task that conflicts with it, for example another cleanup. It starts automatically.
+To remove it from the queue, press `Ctrl+X`, select it and press `x`.
+
+### "Cannot stop now"
+
+A stop midway could cause damage. For example, a volume restore first deletes the old data. Wait until the task ends.
+
+### "Stop compose watch first"
+
+Watch replaces containers at any time, so a cleanup could delete what it needs. In Compose, select the stack and press `W`, then start the cleanup again.
+
+### Cannot switch the Docker context
+
+A task or Compose Watch is running. Press `Ctrl+X` to see it. Wait until it ends or stop it, then switch the context.
+
+### "Docker does not respond"
+
+The daemon missed three status requests in a row. Dockerman continues to try and shows "Docker responds again" when the daemon is back.
+If the message stays, see [Daemon Connection Issues](#daemon-connection-issues).
+
+### "Cannot edit ...: use an external editor"
+
+The editor cannot keep the exact content of this file. See [File editor](./FEATURES.md#containers) for the limits.
 
 ---
 

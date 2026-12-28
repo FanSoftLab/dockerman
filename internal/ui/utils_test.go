@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/docker/docker/api/types"
+	"github.com/docker/docker/api/types/container"
 	"github.com/docker/docker/api/types/volume"
 	"gopkg.in/yaml.v3"
 )
@@ -211,16 +211,16 @@ func TestBuildVolumeItems_OrphanDetection(t *testing.T) {
 		{Name: "used-vol", Driver: "local", Mountpoint: "", UsageData: &volume.UsageData{Size: 1024}},
 		{Name: "orphan-vol", Driver: "local", Mountpoint: "", UsageData: &volume.UsageData{Size: 2048}},
 	}
-	containers := []types.Container{
+	containers := []container.Summary{
 		{
 			Names:   []string{"/web"},
 			Created: time.Date(2024, 1, 2, 0, 0, 0, 0, time.UTC).Unix(),
-			Mounts:  []types.MountPoint{{Type: "volume", Name: "used-vol"}},
+			Mounts:  []container.MountPoint{{Type: "volume", Name: "used-vol"}},
 		},
 		{
 			Names:   []string{"/api"},
 			Created: time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC).Unix(),
-			Mounts: []types.MountPoint{
+			Mounts: []container.MountPoint{
 				{Type: "volume", Name: "used-vol"},
 				{Type: "bind", Name: ""},
 			},
@@ -404,7 +404,7 @@ func TestHealthFromStatus(t *testing.T) {
 }
 
 func TestFormatContainerPorts(t *testing.T) {
-	ports := []types.Port{
+	ports := []container.Port{
 		{PublicPort: 8080, PrivatePort: 80, Type: "tcp"},
 		{PublicPort: 8080, PrivatePort: 80, Type: "tcp"}, // IPv4+IPv6 duplicate
 		{PrivatePort: 9000, Type: "tcp"},

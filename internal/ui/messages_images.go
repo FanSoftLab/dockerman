@@ -84,25 +84,19 @@ func (m *Model) handleImageMessages(msg tea.Msg) []tea.Cmd {
 		}
 
 	case docker.ImageUpdateMsg:
-		m.opRunning = false
-		m.opTotal = 0
-		m.opDone = 0
 		if msg.Err != nil {
 			m.notifyError("Cannot update images: " + msg.Err.Error() + ". Check daemon connection.")
 		} else {
-			m.statusNotification = msg.Message
+			m.notifyInfo(msg.Message)
 			cmds = append(cmds, m.dockerService.FetchImagesCmd())
 			cmds = append(cmds, m.dockerService.FetchDiskUsageCmdForce())
 		}
 
 	case docker.ImageRemoveMsg:
-		m.opRunning = false
-		m.opTotal = 0
-		m.opDone = 0
 		if msg.Err != nil {
 			m.notifyError("Cannot prune images: " + msg.Err.Error() + ". Check daemon connection.")
 		} else {
-			m.statusNotification = msg.Message
+			m.notifyInfo(msg.Message)
 			cmds = append(cmds, m.dockerService.FetchImagesCmd())
 			cmds = append(cmds, m.dockerService.FetchDiskUsageCmdForce())
 		}

@@ -52,6 +52,7 @@ func (m *Model) helpContent() string {
 	b.WriteString("  [←/→]          Previous / next tab (not in file browsers)\n")
 	b.WriteString("  [Esc]          Workspace → sidebar focus\n")
 	b.WriteString("  [Ctrl+K]       Command palette (fuzzy search)\n")
+	b.WriteString("  [Ctrl+X]       Tasks: progress, output, stop\n")
 	b.WriteString("  [?]            This help\n")
 	b.WriteString("  [/]            Quick-find filter on list sections\n")
 	b.WriteString("  [z]            Toggle master-detail split\n")
@@ -171,7 +172,7 @@ func (m *Model) helpCompose() string {
 	b.WriteString("COMPOSE — tabs: Details Config Logs Services Containers Images Volumes  ([ / ] switch)\n\n")
 	b.WriteString("  [u] Up     [d] Down    [R] Restart   [s] Scale   [l] Logs\n")
 	b.WriteString("  [v] Services modal   [p] Pull   [b] Build   [w] Recreate   [U] Update\n")
-	b.WriteString("  [W] Watch  [Enter] Inspect stack\n")
+	b.WriteString("  [W] Watch on/off  [Enter] Inspect stack\n")
 	b.WriteString("  [S] Sort column  [r] Sort direction  [/] Filter\n")
 	return b.String()
 }

@@ -14,8 +14,8 @@ var (
 	ColorActiveBorder = lipgloss.AdaptiveColor{Light: "#6C4FE0", Dark: "#8B6DF0"}
 	ColorAccent       = lipgloss.AdaptiveColor{Light: "#6C4FE0", Dark: "#8B6DF0"}
 	// Version — cool teal, distinct from violet accent so the build tag pops.
-	ColorVersion      = lipgloss.AdaptiveColor{Light: "#0F7A8A", Dark: "#4ECFCF"}
-	ColorDanger       = lipgloss.AdaptiveColor{Light: "#B3413E", Dark: "#CC615E"}
+	ColorVersion = lipgloss.AdaptiveColor{Light: "#0F7A8A", Dark: "#4ECFCF"}
+	ColorDanger  = lipgloss.AdaptiveColor{Light: "#B3413E", Dark: "#CC615E"}
 
 	// Monochrome scale (grays) — canvas, text, hairline borders, subtle surfaces.
 	// Slightly warmer muted and deeper selected surface for better hierarchy.

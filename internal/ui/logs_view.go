@@ -17,10 +17,13 @@ import (
 const logBufferCap = 5000
 
 // sanitizeLogLine makes a raw log line safe to measure and draw: carriage
-// returns are dropped, tabs become 4 spaces and other control characters
-// (except ESC, which starts color codes) are removed. Without this, width
+// returns are dropped, tabs become 4 spaces and other control characters and
+// escape sequences (except colors) are removed. Without this, width
 // math and the terminal disagree and wrapped rows drift.
 func sanitizeLogLine(s string) string {
+	if strings.IndexByte(s, 0x1b) >= 0 || strings.IndexByte(s, 0xc2) >= 0 {
+		s = stripUnsafeEscapes(s)
+	}
 	clean := true
 	for i := 0; i < len(s); i++ {
 		if c := s[i]; c < 0x20 && c != 0x1b || c == 0x7f {

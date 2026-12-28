@@ -836,16 +836,6 @@ func (m *Model) composeListMove(delta int) tea.Cmd {
 	return nil
 }
 
-func clampDir(delta int) int {
-	if delta < 0 {
-		return -1
-	}
-	if delta > 0 {
-		return 1
-	}
-	return 0
-}
-
 func (m *Model) ensureComposeSubSelection() {
 	st := m.selectedCompose()
 	if st == nil {
@@ -1697,25 +1687,6 @@ func (m *Model) composeLogFilterSummary() string {
 		return ""
 	}
 	return " | " + strings.Join(parts, " ")
-}
-
-// wrapLogLine wraps a single log line to the given width, preserving color codes.
-func (m *Model) wrapLogLine(s string, width int) []string {
-	if width <= 0 {
-		return []string{s}
-	}
-	var result []string
-	for len(s) > width {
-		result = append(result, s[:width])
-		s = s[width:]
-	}
-	if s != "" {
-		result = append(result, s)
-	}
-	if len(result) == 0 {
-		result = []string{""}
-	}
-	return result
 }
 
 // handleComposeLogKeys handles keyboard input for the Compose Logs tab.

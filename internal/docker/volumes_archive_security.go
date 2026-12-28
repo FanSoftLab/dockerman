@@ -26,6 +26,11 @@ import (
 // inside it once resolved.
 const volumeRoot = "/data"
 
+// Archive limits. Tests lower the entry limit to stay fast.
+var maxArchiveEntries = 500_000
+
+const maxArchiveBytes = int64(1) << 37
+
 // validateVolumeArchive streams path through gzip+tar and rejects any entry
 // whose name or link target could escape volumeRoot. Hard limits (entry count
 // and decompressed bytes) also cap decompression-bomb DoS.
@@ -43,10 +48,6 @@ func validateVolumeArchive(path string) error {
 	defer closeWithLog(gz)
 
 	tr := tar.NewReader(gz)
-	const (
-		maxEntries  = 500_000
-		maxTotalLen = 1 << 37 // 128 GiB decompressed
-	)
 	entries, total := 0, int64(0)
 	for {
 		hdr, err := tr.Next()
@@ -58,11 +59,11 @@ func validateVolumeArchive(path string) error {
 		}
 		entries++
 		total += hdr.Size
-		if entries > maxEntries {
-			return fmt.Errorf("archive has more than %d entries", maxEntries)
+		if entries > maxArchiveEntries {
+			return fmt.Errorf("archive has more than %d entries", maxArchiveEntries)
 		}
-		if total > maxTotalLen {
-			return fmt.Errorf("archive exceeds %d GiB uncompressed", maxTotalLen>>30)
+		if total > maxArchiveBytes {
+			return fmt.Errorf("archive exceeds %d GiB uncompressed", maxArchiveBytes>>30)
 		}
 		if err := checkEntry(hdr); err != nil {
 			return err

@@ -3,9 +3,7 @@ package docker
 import (
 	"context"
 	"fmt"
-	"io"
 	"strings"
-	"time"
 
 	"github.com/charmbracelet/bubbletea"
 	"github.com/docker/docker/api/types/container"
@@ -13,39 +11,35 @@ import (
 	"github.com/docker/docker/api/types/volume"
 )
 
-func (d *DockerService) UpdateAllImagesCmd() tea.Cmd {
+func (d *DockerService) UpdateAllImagesCmd(ctx context.Context) tea.Cmd {
 	return func() tea.Msg {
 		if err := d.ensureClient(); err != nil {
 			return ActionResultMsg{Err: err}
 		}
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+		ctx, cancel := context.WithTimeout(ctx, longOpTimeout)
 		defer cancel()
-		images, err := d.cli.ImageList(ctx, ImageListOptions{All: true})
+		images, err := d.api().ImageList(ctx, ImageListOptions{All: true})
 		if err != nil {
 			return ActionResultMsg{Err: err}
 		}
 		seen := map[string]bool{}
-		var lastErr error
 		count := 0
+		var failures []string
 		for _, img := range images {
-			repo := ""
-			if len(img.RepoTags) > 0 && img.RepoTags[0] != "<none>:<none>" {
-				repo = img.RepoTags[0]
-			} else if len(img.RepoDigests) > 0 {
-				repo = strings.Split(img.RepoDigests[0], "@")[0]
-			}
-			if repo == "" || seen[repo] {
-				continue
-			}
-			seen[repo] = true
-			if err := pullImageRef(ctx, d, repo); err != nil {
-				lastErr = err
-			} else {
+			for _, ref := range imageTags(img) {
+				if seen[ref] {
+					continue
+				}
+				seen[ref] = true
+				if err := pullImageRef(ctx, d, ref); err != nil {
+					failures = append(failures, fmt.Sprintf("%s (%v)", ref, err))
+					continue
+				}
 				count++
 			}
 		}
-		if lastErr != nil {
-			return ActionResultMsg{Err: fmt.Errorf("updated %d images; last error: %w", count, lastErr)}
+		if len(failures) > 0 {
+			return ActionResultMsg{Err: fmt.Errorf("updated %d image(s), %d failed: %s", count, len(failures), strings.Join(failures, ", "))}
 		}
 		return ActionResultMsg{Message: fmt.Sprintf("Updated %d images", count)}
 	}
@@ -56,56 +50,73 @@ func (d *DockerService) RestartAllContainersCmd() tea.Cmd {
 		if err := d.ensureClient(); err != nil {
 			return ActionResultMsg{Err: err}
 		}
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+		ctx, cancel := context.WithTimeout(context.Background(), longOpTimeout)
 		defer cancel()
-		containers, err := d.cli.ContainerList(ctx, container.ListOptions{All: true})
+		containers, err := d.api().ContainerList(ctx, container.ListOptions{All: true})
 		if err != nil {
 			return ActionResultMsg{Err: err}
 		}
 		n := 0
+		var failures []string
 		for _, c := range containers {
 			if c.State == "running" {
-				if err := d.cli.ContainerRestart(ctx, c.ID, container.StopOptions{}); err == nil {
-					n++
+				if err := d.api().ContainerRestart(ctx, c.ID, container.StopOptions{}); err != nil {
+					failures = append(failures, fmt.Sprintf("%s (%v)", containerLabel(c.Names, c.ID), err))
+					continue
 				}
+				n++
 			}
+		}
+		if len(failures) > 0 {
+			return ActionResultMsg{Err: fmt.Errorf("restarted %d container(s), %d failed: %s", n, len(failures), strings.Join(failures, ", "))}
 		}
 		return ActionResultMsg{Message: fmt.Sprintf("Restarted %d containers", n)}
 	}
 }
 
-func (d *DockerService) RemoveStoppedContainersCmd() tea.Cmd {
+func (d *DockerService) RemoveStoppedContainersCmd(ctx context.Context) tea.Cmd {
 	return func() tea.Msg {
 		if err := d.ensureClient(); err != nil {
 			return ActionResultMsg{Err: err}
 		}
-		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+		ctx, cancel := context.WithTimeout(ctx, longOpTimeout)
 		defer cancel()
-		containers, err := d.cli.ContainerList(ctx, container.ListOptions{All: true})
+		containers, err := d.api().ContainerList(ctx, container.ListOptions{All: true})
 		if err != nil {
 			return ActionResultMsg{Err: err}
 		}
 		n := 0
+		var failures []string
 		for _, c := range containers {
-			if c.State != "running" {
-				if err := d.cli.ContainerRemove(ctx, c.ID, container.RemoveOptions{Force: true}); err == nil {
-					n++
-				}
+			// Paused and restarting containers are alive. Without Force the
+			// daemon also refuses one that started after the list was read.
+			switch c.State {
+			case "exited", "created", "dead":
+			default:
+				continue
 			}
+			if err := d.api().ContainerRemove(ctx, c.ID, container.RemoveOptions{}); err != nil {
+				failures = append(failures, fmt.Sprintf("%s (%v)", containerLabel(c.Names, c.ID), err))
+				continue
+			}
+			n++
+		}
+		if len(failures) > 0 {
+			return ActionResultMsg{Err: fmt.Errorf("removed %d container(s), %d failed: %s", n, len(failures), strings.Join(failures, ", "))}
 		}
 		return ActionResultMsg{Message: fmt.Sprintf("Removed %d stopped containers", n)}
 	}
 }
 
-func (d *DockerService) PruneNetworksCmd() tea.Cmd {
+func (d *DockerService) PruneNetworksCmd(ctx context.Context) tea.Cmd {
 	return func() tea.Msg {
 		if err := d.ensureClient(); err != nil {
 			return ActionResultMsg{Err: err}
 		}
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		ctx, cancel := context.WithTimeout(ctx, longOpTimeout)
 		defer cancel()
 		pruneFilters := filters.NewArgs()
-		report, err := d.cli.NetworksPrune(ctx, pruneFilters)
+		report, err := d.api().NetworksPrune(ctx, pruneFilters)
 		if err != nil {
 			return ActionResultMsg{Err: err}
 		}
@@ -113,18 +124,18 @@ func (d *DockerService) PruneNetworksCmd() tea.Cmd {
 	}
 }
 
-func (d *DockerService) PruneOrphanVolumesCmd() tea.Cmd {
+func (d *DockerService) PruneOrphanVolumesCmd(ctx context.Context) tea.Cmd {
 	return func() tea.Msg {
 		if err := d.ensureClient(); err != nil {
 			return ActionResultMsg{Err: err}
 		}
-		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+		ctx, cancel := context.WithTimeout(ctx, longOpTimeout)
 		defer cancel()
-		vols, err := d.cli.VolumeList(ctx, volume.ListOptions{})
+		vols, err := d.api().VolumeList(ctx, volume.ListOptions{})
 		if err != nil {
 			return ActionResultMsg{Err: err}
 		}
-		containers, err := d.cli.ContainerList(ctx, container.ListOptions{All: true})
+		containers, err := d.api().ContainerList(ctx, container.ListOptions{All: true})
 		if err != nil {
 			return ActionResultMsg{Err: err}
 		}
@@ -137,12 +148,18 @@ func (d *DockerService) PruneOrphanVolumesCmd() tea.Cmd {
 			}
 		}
 		n := 0
+		var failures []string
 		for _, v := range vols.Volumes {
 			if !used[v.Name] {
-				if err := d.cli.VolumeRemove(ctx, v.Name, false); err == nil {
-					n++
+				if err := d.api().VolumeRemove(ctx, v.Name, false); err != nil {
+					failures = append(failures, fmt.Sprintf("%s (%v)", v.Name, err))
+					continue
 				}
+				n++
 			}
+		}
+		if len(failures) > 0 {
+			return ActionResultMsg{Err: fmt.Errorf("pruned %d orphan volume(s), %d failed: %s", n, len(failures), strings.Join(failures, ", "))}
 		}
 		return ActionResultMsg{Message: fmt.Sprintf("Pruned %d orphan volumes", n)}
 	}
@@ -150,11 +167,17 @@ func (d *DockerService) PruneOrphanVolumesCmd() tea.Cmd {
 
 // pullImageRef pulls a single image reference, discarding the stream.
 func pullImageRef(ctx context.Context, d *DockerService, ref string) error {
-	rc, err := d.cli.ImagePull(ctx, ref, ImagePullOptions{})
+	rc, err := d.api().ImagePull(ctx, ref, ImagePullOptions{})
 	if err != nil {
 		return err
 	}
 	defer closeWithLog(rc)
-	_, _ = io.Copy(io.Discard, rc)
-	return nil
+	return drainPull(rc)
+}
+
+func containerLabel(names []string, id string) string {
+	if len(names) > 0 {
+		return strings.TrimPrefix(names[0], "/")
+	}
+	return id
 }

@@ -7,7 +7,7 @@ Dockerman runs on Linux and macOS. It does not support Windows.
 - A Docker or Podman daemon that you can reach through its API socket
 - The `docker` or `podman` CLI on `PATH`. Compose, shell and some cleanup actions use it
 - A terminal with 256-color support (recommended)
-- To build from source: Go 1.27 or later
+- To build from source: Go 1.27 or later. The build uses Go 1.27.5; an older 1.27 release downloads it automatically
 
 ## Build from Source
 

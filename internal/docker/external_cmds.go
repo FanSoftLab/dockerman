@@ -70,7 +70,7 @@ func LookPathFirst(candidates ...string) string {
 // RunVulnScanCmd runs `trivy image` or `grype` against a reference ONLY when the
 // binary is installed. If neither is available it returns a clear notice. This
 // is a deferred, optional hook — no hard dependency is added.
-func (d *DockerService) RunVulnScanCmd(imageRef string) tea.Cmd {
+func (d *DockerService) RunVulnScanCmd(ctx context.Context, imageRef string) tea.Cmd {
 	return func() tea.Msg {
 		bin := LookPathFirst("trivy", "grype")
 		if bin == "" {
@@ -87,10 +87,13 @@ func (d *DockerService) RunVulnScanCmd(imageRef string) tea.Cmd {
 		}
 		args = append(args, imageRef)
 		var out, errb bytes.Buffer
-		cmd := exec.Command(bin, args...)
+		cmd := interruptible(exec.CommandContext(ctx, bin, args...))
 		cmd.Stdout = &out
 		cmd.Stderr = &errb
 		if err := cmd.Run(); err != nil {
+			if ctx.Err() != nil {
+				return InspectLoadedMsg{Err: ctx.Err()}
+			}
 			msg := out.String()
 			if msg == "" {
 				msg = errb.String()
@@ -177,9 +180,7 @@ func (d *DockerService) ConnectContextCmd(name string) tea.Cmd {
 		if _, err := newCli.Ping(ctx); err != nil {
 			return ContextSwitchMsg{Name: name, OK: false, Err: fmt.Errorf("context endpoint unreachable: %w", err)}
 		}
-		// Success: swap the client. Keep the old one only implicitly; on panic
-		// we never reached here.
-		d.cli = newCli
+		d.switchClient(newCli, ep)
 		return ContextSwitchMsg{Name: name, OK: true}
 	}
 }

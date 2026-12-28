@@ -79,6 +79,8 @@ func (m *Model) renderActiveModal() string {
 		return m.modalView.RenderEnvManager(m.envManager, m.termWidth, m.termHeight)
 	case domain.ModalContexts:
 		return m.modalView.RenderContexts(m.contexts, m.contextSel, m.termWidth, m.termHeight)
+	case domain.ModalTasks:
+		return m.modalView.RenderTasks(m.ops, m.taskSel, m.termWidth, m.termHeight)
 	case domain.ModalCleanupPolicy:
 		return m.modalView.RenderCleanupPolicy(m.cleanupPolicies, m.cleanupPolicySel, m.diskUsage, m.termWidth, m.termHeight)
 	case domain.ModalHelp:
@@ -86,7 +88,6 @@ func (m *Model) renderActiveModal() string {
 	}
 	return ""
 }
-
 
 // composeModal overlays a centered modal box onto base (the already-rendered
 // main layout) without wiping the underlying interface. The area around the
@@ -168,4 +169,3 @@ func plainVisible(s string) string {
 	}
 	return b.String()
 }
-

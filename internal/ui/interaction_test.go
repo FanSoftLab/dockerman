@@ -183,15 +183,6 @@ func TestSystemWheelAndClickFocusOnly(t *testing.T) {
 	}
 }
 
-func rowForAction(rows map[int]int, action int) (int, bool) {
-	for row, idx := range rows {
-		if idx == action {
-			return row, true
-		}
-	}
-	return 0, false
-}
-
 // ---------------------------------------------------------------------------
 // Tasks 3 + 4: the Diagnostics container tab and its socket list
 // ---------------------------------------------------------------------------
@@ -419,7 +410,7 @@ func TestParseLsLongOutput(t *testing.T) {
 drwxr-xr-x    4 root     root          4096 Aug 22 06:00 .
 drwxr-xr-x    1 root     root          4096 Aug 21 11:12 ..
 -rw-r--r--    1 root     root          1024 Aug 22 06:01 dump.sql
-drwxr-xr-x    2 999      999           4096 Jul  4 2024  pg_wal
+drwxr-xr-x    2 999      999           4096 Jul  4  2024 pg_wal
 lrwxrwxrwx    1 root     root            11 Aug 22 06:02 latest -> dump.sql
 -rw-r--r--    1 root     root            42 Aug 22 06:03 my notes.txt
 `

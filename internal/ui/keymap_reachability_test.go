@@ -8,15 +8,6 @@ import (
 	"dockerman/internal/domain"
 )
 
-func imageTestModel() *Model {
-	m := newTestModel()
-	m.currentSection = domain.SectionImages
-	m.currentFocus = domain.FocusWorkspace
-	m.images = []domain.ImageItem{{ID: "abc", Tag: "alpine"}}
-	m.selectedIdx = 0
-	return m
-}
-
 // TestImageSortKeyReachable guards the fixed S/F conflict: on Images the
 // Docker Hub search moved to [F], so the advertised global [S] Sort col must
 // reach the global sort handler instead of being swallowed by the search.
@@ -52,8 +43,8 @@ func TestImageDockerfileKeyReachable(t *testing.T) {
 	if !handled || cmd == nil {
 		t.Fatal("[D] on Images Details must open the Dockerfile viewer")
 	}
-	if m.pendingViewOp != "dockerfile" {
-		t.Errorf("pendingViewOp = %q, want dockerfile", m.pendingViewOp)
+	if len(m.ops) != 1 || m.ops[0].view != "Dockerfile" {
+		t.Errorf("ops = %+v, want one Dockerfile view operation", m.ops)
 	}
 
 	// From the Containers tab, [D] first jumps to the Details tab.

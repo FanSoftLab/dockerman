@@ -43,6 +43,21 @@ type Model struct {
 5. Handler processes result → updates state
 6. `View()` renders new frame
 
+## Task Queue
+
+`internal/ui/ops.go` owns every user-visible task. Start one with `m.startOp(kind, label, steps...)`; do not return a long-running service command directly.
+
+- **Kind** decides what can overlap: `opPlain`, `opLifecycle`, `opCacheCleanup`, `opCleanup`, `opExclusive`. See `conflictsWith`
+- A task that conflicts with an earlier one waits in `m.ops`
+- **Steps** run one after another. A failed step does not stop the next ones
+- Each result returns as `opResultMsg` with the task ID, so one task cannot end another. The inner message then goes through `Update()`
+- To let the user stop a task, use `m.startTask` (or `m.newTask` for many steps) and pass its context to each step that is safe to interrupt. Use `m.startOp` if a stop midway can lose data
+- Engine commands from `CommandContext` get SIGINT when the context ends, and a kill after `InterruptGrace`
+- Write host files with `writeWhole`, so an interrupted task leaves no partial file
+- Compose Watch is a task without an end. It has its own footer mark, and a cleanup is refused while it runs
+- `StopTasks()` interrupts the tasks on quit and waits for them
+- `opRunning`, `opLabel`, `opTotal` and `opDone` are derived for the footer. Do not set them in message handlers
+
 ## Docker Service
 
 `DockerService` calls the daemon through `DockerClient` (`internal/docker/client.go`). `DockerClient` combines six role interfaces, so tests can use a mock:
@@ -56,6 +71,9 @@ type Model struct {
 
 Some operations run the `docker` or `podman` CLI instead: compose, shell, system prune, and volume backup and restore.
 `runtime.go` detects the engine and builds these commands.
+
+Get the client with `d.api()`, not from the `cli` field: a context switch can replace it at any time.
+`switchClient` changes the client and the CLI host together.
 
 ## Adding New Features
 
@@ -82,6 +100,8 @@ Some operations run the `docker` or `podman` CLI instead: compose, shell, system
   the buffer size
 - `handleTabNavKeys` (`internal/ui/tab_nav.go`) runs before the per-tab key
   handlers. No tab can capture `[` / `]`, `Tab` or `←` / `→`
+- `View()` passes each frame through `stripUnsafeEscapes` (`internal/ui/sanitize.go`), so
+  text from containers cannot control the terminal
 - The workspace frame fits the terminal exactly; `frame_fit_test.go` checks it
 
 ## Error Handling

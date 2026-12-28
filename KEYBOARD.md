@@ -18,9 +18,10 @@ Press `?` in dockerman to see the keys for the current section and tab.
 | `Ctrl+R` | Refresh the current section |
 | `?` | Help cheatsheet for the current section and tab |
 | `Ctrl+K` | Command palette |
+| `Ctrl+X` | Tasks: see progress and Watch output, stop a task with `x` |
 | `.` | Expand / collapse the action bar (starts compact on terminals shorter than 32 rows) |
 | `z` | Split view on / off (needs a wide terminal) |
-| `q` / `Ctrl+C` | Quit |
+| `q` / `Ctrl+C` | Quit. Dockerman asks first if tasks run |
 
 Some tabs use `g` for a different action. For example, `g` in Logs goes to a line number.
 
@@ -118,6 +119,17 @@ The left pane shows local files. The right pane shows container files.
 | `D` | Compare the local file with the container file |
 | `Ctrl+R` | Reload both panes |
 
+### File editor
+
+These keys also work when you edit a file from the volume browser.
+
+| Key | Action |
+|-----|--------|
+| `Ctrl+S` | Save |
+| `Enter` | New line |
+| `Tab` | Insert a tab. It shows as `⇥` |
+| `Esc` | Close without saving |
+
 ### Diagnostics tab
 
 | Key | Action |
@@ -209,7 +221,7 @@ These keys work on the Details and Configuration tabs. Other tabs change some of
 | `p` | Pull images |
 | `b` | Build |
 | `U` | Update (pull, then up) |
-| `W` | Watch |
+| `W` | Start / stop Watch |
 | `s` | Scale a service |
 | `l` | Load logs |
 | `v` | Open the services window |
@@ -255,7 +267,7 @@ These keys work on the Details and Configuration tabs. Other tabs change some of
 | `c` | Disk cleanup form |
 | `p` | Prune stopped containers, unused networks and unused images |
 | `b` / `B` | Clean the build cache / all build cache (Docker only) |
-| `C` | Switch the Docker context (Docker only) |
+| `C` | Switch the Docker context (Docker only). Not possible while a task runs |
 
 ## Diagnostics
 
@@ -267,8 +279,8 @@ These keys work on every Diagnostics tab. `Enter` also runs the selected action 
 |-----|--------|
 | `Enter` | Run the action selected in the Actions hub |
 | `p` | Prune stopped containers, unused networks and unused images |
-| `C` | Remove stopped containers |
-| `v` | Remove orphan volumes |
+| `C` | Remove stopped containers. Paused and restarting containers stay |
+| `v` | Remove orphan volumes, also named ones |
 | `l` | Remove unused networks |
 | `b` / `B` | Clean the build cache / all build cache (Docker only) |
 | `P` | Update all images |

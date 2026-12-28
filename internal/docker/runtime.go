@@ -50,6 +50,7 @@ var (
 	runtimeOnce   sync.Once
 	runtimeEngine Engine
 	runtimeCLI    string // binary name: "docker" or "podman"
+	runtimeHostMu sync.RWMutex
 	runtimeHost   string // DOCKER_HOST used for the SDK client (may be empty = default)
 
 	// buildxProbe is resolved once: SupportsBuildx used to exec
@@ -81,7 +82,16 @@ func CLI() string {
 // client, or empty when the default socket is fine.
 func RuntimeHost() string {
 	DetectRuntime()
+	runtimeHostMu.RLock()
+	defer runtimeHostMu.RUnlock()
 	return runtimeHost
+}
+
+func setRuntimeHost(host string) {
+	DetectRuntime()
+	runtimeHostMu.Lock()
+	runtimeHost = host
+	runtimeHostMu.Unlock()
 }
 
 // IsPodman reports whether the active engine is Podman.
@@ -163,7 +173,7 @@ func ErrUnsupported(feature string) error {
 func CommandContext(ctx context.Context, args ...string) *exec.Cmd {
 	cmd := exec.CommandContext(ctx, CLI(), args...)
 	cmd.Env = engineCLIEnv()
-	return cmd
+	return interruptible(cmd)
 }
 
 // Command builds an *exec.Cmd without a context.
@@ -405,7 +415,7 @@ func probeEngine(host string) (Engine, string) {
 	if err != nil {
 		return EngineUnknown, preferredCLI(EngineDocker)
 	}
-	defer cli.Close()
+	defer closeWithLog(cli)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()

@@ -11,14 +11,14 @@ import (
 // policy would reclaim based on current disk usage.
 func ExampleEstimateCleanupBytes() {
 	d := DiskUsageInfo{
-		ImagesSize:        5 * 1024 * 1024 * 1024, // 5 GiB
-		ContainersSize:    512 * 1024 * 1024,      // 512 MiB
-		VolumesSize:       2 * 1024 * 1024 * 1024, // 2 GiB
-		BuildCacheSize:    3 * 1024 * 1024 * 1024, // 3 GiB
+		ImagesSize:            5 * 1024 * 1024 * 1024, // 5 GiB
+		ContainersSize:        512 * 1024 * 1024,      // 512 MiB
+		VolumesSize:           2 * 1024 * 1024 * 1024, // 2 GiB
+		BuildCacheSize:        3 * 1024 * 1024 * 1024, // 3 GiB
 		ImagesReclaimable:     2 * 1024 * 1024 * 1024, // 2 GiB reclaimable
-		ContainersReclaimable: 256 * 1024 * 1024,    // 256 MiB reclaimable
+		ContainersReclaimable: 256 * 1024 * 1024,      // 256 MiB reclaimable
 		VolumesReclaimable:    512 * 1024 * 1024,      // 512 MiB reclaimable
-		BuildCacheReclaimable: 1024 * 1024 * 1024,   // 1 GiB reclaimable
+		BuildCacheReclaimable: 1024 * 1024 * 1024,     // 1 GiB reclaimable
 	}
 
 	p := CleanupPolicy{

@@ -18,12 +18,14 @@ dockerman/
     ├── docker/                  # Engine API + compose CLI wrappers
     │   ├── client.go            # DockerClient = System|Container|Image|Network|Volume|Events role interfaces
     │   ├── service.go           # DockerService: UI actions as async tea.Cmd factories
+    │   ├── session.go extract.go   # client switch, exec, safe archive extraction
     │   ├── *_ext.go             # per-resource command groups
     │   ├── volumes_archive_security.go   # tar-slip pre-flight for restore
     │   └── types_v28_compat.go  # docker client v28 type aliases + stats wire structs
     └── ui/                      # Bubble Tea terminal interface
         ├── model.go model_state.go      # Model + embedded state structs
         ├── update.go                    # message loop
+        ├── ops.go tasks.go editor.go sanitize.go  # task queue and list, file editor, terminal output filter
         ├── messages_{images,logs,containers,files,events,volumes,core}.go
         ├── section_keys.go modal_keys.go modal_dispatch.go modal_view*.go
         ├── images.go volumes.go compose.go  # tabbed workspaces

@@ -315,6 +315,7 @@ const (
 	ModalAlerts
 	ModalCleanupPolicy
 	ModalContexts
+	ModalTasks
 	ModalHelp
 )
 
@@ -380,6 +381,8 @@ const (
 	// volumes) behind a single risk-confirmed action from the System hub.
 	ActionManageRuntime
 	ActionRemoveNetwork
+	ActionQuit
+	ActionDiskCleanup
 )
 
 // RiskLevel categorizes how destructive/irreversible a cleanup action is so the
@@ -680,6 +683,13 @@ type EditFileForm struct {
 	FilePath    string
 	Content     string
 	IsContainer bool
+	// ContainerID is fixed when the editor opens: the selection can move while
+	// the user types.
+	ContainerID string
+	// Loaded is false until the content arrives. An unloaded form must not save.
+	Loaded bool
+	// CRLF restores Windows line endings on save.
+	CRLF bool
 }
 
 type ViewFileModal struct {
@@ -714,7 +724,7 @@ type CleanupForm struct {
 	RunContainersPrune bool // docker container prune -f
 	RunImagesPrune     bool // docker image prune -f (+ -a unless DanglingOnly)
 	RunNetworksPrune   bool // docker network prune -f
-	RunVolumesPrune    bool // docker volume prune -f (orphans only)
+	RunVolumesPrune    bool // docker volume prune -f --all (orphans only)
 	RunComposeDown     bool // compose down --remove-orphans -v --rmi local
 	DanglingOnly       bool // when RunImagesPrune: only dangling images
 }
@@ -807,7 +817,6 @@ type ImageSearchResult struct {
 	Description string
 	Stars       int
 	Official    bool
-	Automated   bool
 }
 
 // NetworkConnectivityResult is one probe outcome.

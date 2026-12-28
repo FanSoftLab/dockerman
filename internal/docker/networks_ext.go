@@ -45,7 +45,7 @@ func (d *DockerService) NetworkConnectivityCmd(networkName, srcContainer string)
 		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 		defer cancel()
 
-		net, err := d.cli.NetworkInspect(ctx, networkName, NetworkInspectOptions{})
+		net, err := d.api().NetworkInspect(ctx, networkName, NetworkInspectOptions{})
 		if err != nil {
 			return ConnectivityMsg{Network: networkName, Err: fmt.Errorf("failed to inspect network %s: %w", networkName, err)}
 		}
@@ -146,7 +146,7 @@ func (d *DockerService) NetworkConnectivityCmd(networkName, srcContainer string)
 func (d *DockerService) connectivityTargets(ctx context.Context, net network.Inspect, networkName string) []connTarget {
 	var targets []connTarget
 	for id := range net.Containers {
-		c, cerr := d.cli.ContainerInspect(ctx, id)
+		c, cerr := d.api().ContainerInspect(ctx, id)
 		if cerr != nil {
 			continue
 		}

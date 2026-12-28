@@ -72,7 +72,6 @@ func (t *TableView) row(s string, selected bool) string {
 func (t *TableView) header(s string) string {
 	bodyW := t.width - 1
 	if bodyW < 1 {
-		bodyW = t.width
 		return t.styles.TableHeader.Render(padLine(s, t.width))
 	}
 	return t.styles.TableHeader.Render(" " + padLine(s, bodyW))
@@ -476,14 +475,6 @@ func sumInts(a []int) int {
 // Uses pre-computed spaceCache to avoid repeated allocations.
 func writeGap(b *strings.Builder) {
 	b.WriteString(spaceCache[colGap])
-}
-
-// selectionMark returns a left-edge indicator for the active row.
-func (t *TableView) selectionMark(selected bool) string {
-	if selected {
-		return t.styles.AccentText.Render("▌")
-	}
-	return " "
 }
 
 func (t *TableView) RenderImages(images []domain.ImageItem, selectedIdx int) string {

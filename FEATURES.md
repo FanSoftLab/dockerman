@@ -30,6 +30,17 @@ You can also set CPU, memory and PID limits and the restart policy.
 When Dockerman quits, it sets CPU and memory limits back to unlimited on each container that you changed.
 This also removes limits that the container had before you changed it.
 
+**Recreate** starts a new container with the same configuration, then removes the old one. If the new container does not start, Dockerman restores the old one. Volumes are kept, also anonymous ones.
+
+**File editor**: a tab shows as `⇥` and stays a tab in the saved file. The editor refuses a file that it cannot keep exact:
+
+- A file larger than 1 MiB
+- A binary file
+- A file with more than 10,000 lines
+- A file with mixed line endings, or with the `⇥` character
+
+In a container, a saved file keeps its owner and permissions. You cannot edit a symbolic link there; edit its target.
+
 **Logs on busy containers**: lines arrive in batches, and Dockerman draws only the visible rows.
 
 ## Images
@@ -84,6 +95,10 @@ To remove all unused networks, use the Actions hub in Diagnostics.
 - **Service**: start, stop, restart, build and rebuild
 - **Analysis**: check the compose file for problems
 
+Watch starts the services and then syncs or rebuilds them when files change. It needs a `develop.watch` section in the compose file.
+It runs until you press `W` again or quit Dockerman. The footer shows `Watch:` with the stack name, and `Ctrl+X` shows the last output.
+You cannot start a cleanup that deletes containers, images, networks or volumes while Watch runs. A build cache cleanup can run.
+
 Dockerman finds stacks from container labels and from compose files on disk, so it also lists stopped stacks.
 See [`DOCKERMAN_COMPOSE_PATHS`](./CONFIGURATION.md#compose-file-search) to change the search directories.
 
@@ -94,6 +109,8 @@ A live stream of daemon events. You can pause it, clear it, or filter it by cont
 ## System
 
 Host CPU, memory and disk use, and engine information. From this section you can edit alert thresholds, open cleanup policies and switch the Docker context.
+
+You can switch the context only when no task runs. All sections, Events and container logs then use the new context.
 
 ## Diagnostics
 
@@ -107,7 +124,39 @@ Host CPU, memory and disk use, and engine information. From this section you can
 Risk labels are `[Safe]`, `[Moderate]` and `[Aggressive]`.
 Before a cleanup action runs, Dockerman shows what it removes and what it keeps.
 
+The **Disk Cleanup** form (`c`) combines several cleanups and accepts age and label filters.
+
+- The volumes scope is off by default. It deletes every volume that no container uses, also named volumes
+- Volumes have no age filter
+- Dockerman asks before a cleanup that deletes volumes, also with the Compose down scope
+
+> **Caution**: Disk Cleanup removes stopped containers before volumes. If you select both, it also deletes the volumes of those containers.
+
 You can also generate a diagnostic report and save it to a file.
+
+## Tasks
+
+Dockerman runs long actions in the background, so you can continue to work.
+
+- Tasks that conflict run one after another. Two cleanups never run at the same time, and a cleanup does not run together with an action that changes containers or volumes
+- Other tasks run at the same time
+- The footer shows the current task, its step and the number of other tasks
+- If one step of a task fails, the next steps still run. The last message shows how many steps failed
+- If you quit while tasks run or wait, Dockerman asks first
+- Most long tasks stop after 30 minutes if the daemon does not respond
+
+Press `Ctrl+X` to see all tasks. Select one and press `x` to stop it:
+
+| Task | What happens |
+|------|--------------|
+| Waits in the queue | It does not start |
+| Pull, push, build, prune, compose up / restart / update / scale, image save, export, volume backup, vulnerability scan | It stops at once |
+| Copy or delete of many items | It stops after the current item |
+| Volume restore, recreate, remove, one file copy to or from a container | It cannot stop, because an incomplete result could cause damage |
+
+Work that is already done stays. For example, a stopped cleanup does not restore deleted images, and a stopped `compose up` can leave some services started.
+A stopped backup or export leaves no partial file, and an earlier file with the same name stays.
+If you quit, Dockerman stops the tasks that can stop.
 
 ## Mouse
 

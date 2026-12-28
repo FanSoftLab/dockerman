@@ -63,24 +63,18 @@ func (m *Model) handleFileBrowserMessages(msg tea.Msg) []tea.Cmd {
 			// Safety net: extension looked text-like but content is binary.
 			m.statusNotification = "File looks binary, cannot open as text: " + msg.FilePath
 			m.volumeBrowseReturn = false
-			if m.activeModal == domain.ModalEditFile || m.activeModal == domain.ModalViewFile {
+			if m.activeModal == domain.ModalViewFile {
 				m.activeModal = domain.ModalNone
 			}
 		} else {
-			if m.activeModal == domain.ModalEditFile {
-				m.editFileForm.Content = msg.Content
-				if m.lastModalInit == domain.ModalEditFile {
-					m.modalTextArea.SetValue(msg.Content)
-				}
-			} else {
-				m.viewFileModal = domain.ViewFileModal{
-					FilePath: msg.FilePath,
-					Content:  msg.Content,
-				}
-				m.inspectViewport.SetContent(msg.Content)
-				m.inspectViewport.GotoTop()
-				m.activeModal = domain.ModalViewFile
+			content := msg.Content
+			if msg.Truncated {
+				content += docker.TruncationNote
 			}
+			m.viewFileModal = domain.ViewFileModal{FilePath: msg.FilePath, Content: content}
+			m.inspectViewport.SetContent(content)
+			m.inspectViewport.GotoTop()
+			m.activeModal = domain.ModalViewFile
 		}
 	}
 	return cmds

@@ -14,6 +14,7 @@ import "dockerman/internal/domain"
 import "dockerman/internal/docker"
 
 import (
+	"context"
 	"path/filepath"
 	"strings"
 
@@ -173,10 +174,8 @@ func (m *Model) volumeBrowseEdit() tea.Cmd {
 		m.statusNotification = "Editing is not supported for binary file: " + f.Name
 		return nil
 	}
-	m.editFileForm = domain.EditFileForm{FilePath: path, IsContainer: false}
 	m.volumeBrowseReturn = true
-	m.activeModal = domain.ModalEditFile
-	return m.dockerService.ReadFileContentCmd(path, false, "")
+	return m.openEditor(domain.EditFileForm{FilePath: path})
 }
 
 // volumeBrowseCopy copies the highlighted file out of the volume ([c] into the
@@ -193,11 +192,9 @@ func (m *Model) volumeBrowseCopy(destDir string) tea.Cmd {
 	if destDir == "" {
 		destDir = userHomeDir()
 	}
-	return tea.Batch(
-		m.startOp("Copying "+f.Name+" to "+destDir),
-		m.dockerService.VolumeCopyFileCmd(
-			m.volumeBrowseName, m.volumeBrowseMount, joinSub(m.volumeBrowseSub, f.Name), destDir, m.volumeBrowseHelper),
-	)
+	return m.startTask(opPlain, "Copying "+f.Name+" to "+destDir, func(ctx context.Context) tea.Cmd {
+		return m.dockerService.VolumeCopyFileCmd(ctx, m.volumeBrowseName, m.volumeBrowseMount, joinSub(m.volumeBrowseSub, f.Name), destDir, m.volumeBrowseHelper)
+	})
 }
 
 // volumeBrowseModeLabel describes the current access mode for the modal header.

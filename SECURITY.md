@@ -61,6 +61,8 @@ The check does not reject device files, FIFOs or sockets.
 
 The code is in `internal/docker/volumes_archive_security.go`. The tests are in `volumes_archive_security_test.go` in the same directory.
 
+**Downloads from containers** are extracted with `os.Root`. A path or a symbolic link in the archive cannot lead a write outside the destination directory. The code is in `internal/docker/extract.go`.
+
 ### 2. File Permissions
 
 | File | Permissions |
@@ -71,6 +73,7 @@ The code is in `internal/docker/volumes_archive_security.go`. The tests are in `
 | Volume backups and exports | Set by the temporary `alpine` container |
 | `.env` exports and diagnostic reports | 0600, also when the file already exists |
 | `prefs.json` | 0644, less your umask |
+| Files that you edit in a container | Owner and permissions are kept |
 
 ### 3. External Commands
 
@@ -79,20 +82,27 @@ It passes arguments to the CLI as a list, without a host shell.
 
 Volume backup, restore and export run a shell script in a temporary `alpine` container. Dockerman quotes the file name in that script.
 
-### 4. Daemon Socket Access
+Commands inside a container (list, rename, delete, kill) also run without a shell.
+
+### 4. Terminal Output
+
+Logs, names and labels come from containers and are not trusted. Dockerman removes all control sequences from them except colors, so they cannot change your clipboard or the terminal title, or move the cursor.
+The code is in `internal/ui/sanitize.go`.
+
+### 5. Daemon Socket Access
 
 - **Read-only operations** (list, inspect, logs): No elevated privileges needed
 - **Write operations** (start, stop, remove, exec): Require socket write access
 - **Socket permissions**: Respects existing `docker.sock` permissions (typically `root:docker` or rootless user)
 - **No privilege escalation**: Dockerman does not request additional capabilities
 
-### 5. Podman Rootless Support
+### 6. Podman Rootless Support
 
 - Detects rootless Podman socket at `$XDG_RUNTIME_DIR/podman/podman.sock`
 - Runs with user's UID/GID (no root required)
 - Compose operations run `podman compose`
 
-### 6. Supply Chain
+### 7. Supply Chain
 
 - `go.mod` and `go.sum` pin the dependency versions and checksums
 - `make vuln` runs `govulncheck`. Run it before a pull request

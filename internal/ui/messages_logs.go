@@ -35,6 +35,9 @@ func (m *Model) handleLogMessages(msg tea.Msg) (stop bool, cmds []tea.Cmd) {
 		}
 
 	case docker.LogStreamStartedMsg:
+		if msg.Gen < m.logGen {
+			break // stopped or replaced while it was opening
+		}
 		m.logStreamCh = msg.Ch
 		m.logStreamContainer = msg.ContainerID
 		m.logGen = msg.Gen
