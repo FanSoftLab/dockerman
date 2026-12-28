@@ -6,6 +6,8 @@ refactors live in commit history.
 
 ## [Unreleased]
 
+## [1.4.0] - 2026-12-28
+
 ### Added
 - **Task queue**: Tasks that conflict now run one after another. For example, a volume cleanup waits until the build cache cleanup ends. Before, the daemon could reject the second cleanup. The footer shows the current task and the number of other tasks.
 - **Stop a task**: `Ctrl+X` shows all tasks, and `x` stops the selected one. Tasks that could lose data, such as a volume restore, cannot stop midway.
@@ -218,6 +220,10 @@ refactors live in commit history.
 ---
 
 ## Upgrade Notes
+
+### From 1.3.x to 1.4.0
+- The volumes scope in Disk Cleanup also deletes named volumes that no container uses. Dockerman asks before it does so.
+- To build or lint, use Go 1.27.5 and golangci-lint v2.
 
 ### From 1.2.x to 1.3.0
 - A scheduled cleanup policy runs only if it is also enabled. Check your scheduled policies.
